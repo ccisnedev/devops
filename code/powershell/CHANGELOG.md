@@ -4,6 +4,50 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [7.0.0] - 2026-11-28
+
+Release de ruptura. **Un proyecto que hoy despliega con una variable SQLCMD vacia empezara a
+fallar** hasta que su env file la declare.
+
+### Changed
+
+- **BREAKING: `Invoke-SqlPackage -Plan`, `-Script` y `-Apply` abortan cuando falta una variable
+  SQLCMD.** Hasta ahora el cmdlet pasaba a sqlpackage cada `SQLVAR_<Nombre>` del env file como
+  `/v:<Nombre>=<valor>` y no validaba nada. Si el `.sqlproj` declara
+  `<SqlCmdVariable Include="X">` y el env file no trae `SQLVAR_X`, el dacpac guarda la variable
+  con valor vacio y sqlpackage **no falla**: publica los objetos con `''` en lugar de `$(X)`. El
+  DeployReport lo confirma: cero errores, y el plan altera el objeto con la cadena vacia.
+
+  El contrato es el dacpac. Despues de compilar y antes de llamar a sqlpackage (sin conectarse a la
+  base), el cmdlet lee las variables que declara el `model.xml` del dacpac y exige que cada una
+  tenga `SQLVAR_<Nombre>` no vacia en el env file de `-EnvFile`:
+
+  ```text
+  Faltan variables SQLCMD en .env.uat: SQLVAR_ApiBaseUrl, SQLVAR_ArchivosHost. Las declara el .sqlproj; agréguelas al env file.
+  ```
+
+  - El error lista **todas** las que faltan y nombra el env file.
+  - Una variable presente pero vacia cuenta como faltante. Si el dacpac trae un valor por defecto
+    no vacio para ella, se respeta y no se exige.
+  - Un `SQLVAR_*` del env file que el dacpac no declara solo advierte; sqlpackage lo ignora.
+  - En `-Plan`, si el proyecto tiene `.env.example` y le falta alguna `SQLVAR_<Nombre>` declarada,
+    advierte. No aborta, y no compara el resto de las claves.
+  - `-Init`, `-Extract`, `-Export` e `-Import` no pasan `/v:` y no cambian.
+
+  **Como adaptarse:**
+
+  1. Corra `Invoke-SqlPackage -Plan -EnvFile <archivo>`: el error nombra las variables que faltan.
+  2. Agregue `SQLVAR_<Nombre>=<valor>` por cada una a cada env file que use (`.env`, `.env.uat`,
+     `.env.production`, y el secreto de CI si el env file llega por ahi).
+  3. Agreguelas tambien a `.env.example`, sin valor, para que el siguiente proyecto las vea.
+
+  Nota: con `Microsoft.Build.Sql`, el `model.xml` del dacpac guarda las variables con `Value=""`
+  aunque el `.sqlproj` declare `<DefaultValue>`; en la practica, toda variable declarada debe
+  venir del env file.
+
+  Helpers privados nuevos en `SqlPackageHelpers.ps1`: `Get-DacpacSqlCmdVariable` y
+  `Test-SqlCmdVariableContract`. Los cubre `test/InvokeSqlPackage.SqlCmdVariables.Tests.ps1`.
+
 ## [6.10.0] - 2026-11-26
 
 ### Added
