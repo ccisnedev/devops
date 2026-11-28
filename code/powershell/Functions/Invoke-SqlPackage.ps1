@@ -190,6 +190,9 @@ function Invoke-SqlPackage {
                     $dacpacPath = Find-DacpacPath
                     if (-not (Test-Path $dacpacPath)) { throw "No se encontró $dacpacPath" }
 
+                    # Contrato de variables SQLCMD (7.0.0): antes de sqlpackage y sin conectarse a la base.
+                    Test-SqlCmdVariableContract -DacpacPath $dacpacPath -EnvVars $envVars -EnvFile $EnvFile -ProjectRoot (Get-Location).Path
+
                     # Crear directorio de salida si está configurado y no existe
                     $outputDir = "."
                     if ($config.deployReport -and $config.deployReport.outputDir) {
@@ -279,6 +282,9 @@ function Invoke-SqlPackage {
                     $dacpacPath = Find-DacpacPath
                     if (-not (Test-Path $dacpacPath)) { throw "No se encontró $dacpacPath" }
 
+                    # Contrato de variables SQLCMD (7.0.0): antes de sqlpackage y sin conectarse a la base.
+                    Test-SqlCmdVariableContract -DacpacPath $dacpacPath -EnvVars $envVars -EnvFile $EnvFile -ProjectRoot (Get-Location).Path -WarnExample
+
                     $reportPath = Join-Path $outputDir "deploy_report_$(Get-Date -Format 'yyyyMMdd_HHmmss').xml"
 
                     Write-Host "  Generando reporte de cambios..." -ForegroundColor Cyan
@@ -337,6 +343,9 @@ function Invoke-SqlPackage {
 
                     $dacpacPath = Find-DacpacPath
                     if (-not (Test-Path $dacpacPath)) { throw "No se encontró $dacpacPath" }
+
+                    # Contrato de variables SQLCMD (7.0.0): antes de sqlpackage y sin conectarse a la base.
+                    Test-SqlCmdVariableContract -DacpacPath $dacpacPath -EnvVars $envVars -EnvFile $EnvFile -ProjectRoot (Get-Location).Path
 
                     $scriptPath = Join-Path $outputDir "deploy_script_$(Get-Date -Format 'yyyyMMdd_HHmmss').sql"
 

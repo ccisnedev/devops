@@ -229,6 +229,139 @@ function Find-DacpacPath {
 
 <#
 .SYNOPSIS
+    Lista las variables SQLCMD que declara un .dacpac.
+
+.DESCRIPTION
+    Un .dacpac es un zip. Su model.xml declara las variables en
+    <CustomData Category="SqlCmdVariables"> con un <Metadata Name="X" Value="..."/> por variable.
+    Value es el valor por defecto; vacio quiere decir que la variable no trae ninguno.
+
+    El archivo declara un namespace por defecto, asi que se filtra por LocalName.
+
+.PARAMETER DacpacPath
+    Ruta al .dacpac.
+
+.OUTPUTS
+    PSCustomObject[] con Name y Default. Vacio si el dacpac no declara variables.
+#>
+function Get-DacpacSqlCmdVariable {
+    [CmdletBinding()]
+    [OutputType([pscustomobject[]])]
+    param(
+        [Parameter(Mandatory)][string]$DacpacPath
+    )
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+    $zip = $null
+    try {
+        $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $DacpacPath).Path)
+        $entry = $zip.GetEntry('model.xml')
+        if (-not $entry) { throw "no contiene model.xml" }
+        $reader = [System.IO.StreamReader]::new($entry.Open())
+        try { [xml]$model = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    }
+    catch {
+        throw "No se pudo leer el model.xml de '$DacpacPath': $($_.Exception.Message)"
+    }
+    finally {
+        if ($zip) { $zip.Dispose() }
+    }
+
+    $header = @($model.DocumentElement.ChildNodes | Where-Object { $_.LocalName -eq 'Header' })[0]
+    if (-not $header) { return @() }
+
+    $bloques = @($header.ChildNodes | Where-Object {
+        $_.LocalName -eq 'CustomData' -and $_.GetAttribute('Category') -eq 'SqlCmdVariables'
+    })
+
+    $variables = foreach ($b in $bloques) {
+        foreach ($m in @($b.ChildNodes | Where-Object { $_.LocalName -eq 'Metadata' })) {
+            [pscustomobject]@{ Name = $m.GetAttribute('Name'); Default = $m.GetAttribute('Value') }
+        }
+    }
+
+    return @($variables)
+}
+
+<#
+.SYNOPSIS
+    Verifica que el env file provea todas las variables SQLCMD que declara el dacpac.
+
+.DESCRIPTION
+    sqlpackage no falla cuando una variable declarada llega sin valor: el dacpac la guarda vacia
+    y los objetos se publican con '' en lugar de $(Variable). El contrato es el dacpac: por cada
+    variable que declara, el env file debe traer SQLVAR_<Nombre> no vacia, salvo que el dacpac
+    traiga un valor por defecto no vacio.
+
+    - Faltan variables: error que las lista todas y nombra el env file.
+    - SQLVAR_* que el dacpac no declara: advertencia.
+    - Con -WarnExample, un .env.example sin alguna SQLVAR_ declarada: advertencia. Solo se mira
+      SQLVAR_*; el resto de las claves no se compara.
+
+.PARAMETER DacpacPath
+    Ruta al .dacpac ya compilado.
+
+.PARAMETER EnvVars
+    Variables del env file (Read-DotEnv).
+
+.PARAMETER EnvFile
+    Nombre del env file, para el mensaje.
+
+.PARAMETER ProjectRoot
+    Directorio del proyecto, donde se busca .env.example.
+
+.PARAMETER WarnExample
+    Compara tambien con .env.example (se usa en -Plan).
+#>
+function Test-SqlCmdVariableContract {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$DacpacPath,
+        [Parameter(Mandatory)][AllowNull()][hashtable]$EnvVars,
+        [Parameter(Mandatory)][string]$EnvFile,
+        [Parameter()][string]$ProjectRoot = '.',
+        [Parameter()][switch]$WarnExample
+    )
+
+    $declaradas = @(Get-DacpacSqlCmdVariable -DacpacPath $DacpacPath)
+    $envMap = if ($EnvVars) { $EnvVars } else { @{} }
+
+    # Los nombres de variable SQLCMD no distinguen mayusculas.
+    $provistas = @{}
+    foreach ($k in $envMap.Keys) {
+        if ("$k" -like 'SQLVAR_*') { $provistas[("$k".Substring(7)).ToLowerInvariant()] = "$($envMap[$k])" }
+    }
+
+    $faltan = @($declaradas | Where-Object {
+        $valor = $provistas[$_.Name.ToLowerInvariant()]
+        [string]::IsNullOrWhiteSpace($valor) -and [string]::IsNullOrWhiteSpace($_.Default)
+    } | ForEach-Object { "SQLVAR_$($_.Name)" })
+
+    if ($faltan.Count -gt 0) {
+        throw "Faltan variables SQLCMD en ${EnvFile}: $($faltan -join ', '). Las declara el .sqlproj; agréguelas al env file."
+    }
+
+    $nombresDeclarados = @($declaradas | ForEach-Object { $_.Name.ToLowerInvariant() })
+    $sobrantes = @($envMap.Keys | Where-Object { "$_" -like 'SQLVAR_*' -and ("$_".Substring(7)).ToLowerInvariant() -notin $nombresDeclarados } | Sort-Object)
+    if ($sobrantes.Count -gt 0) {
+        Write-Warning "El env file $EnvFile trae variables que el dacpac no declara: $($sobrantes -join ', '). sqlpackage las ignora."
+    }
+
+    if ($WarnExample) {
+        $ejemplo = Join-Path $ProjectRoot '.env.example'
+        if (Test-Path -LiteralPath $ejemplo) {
+            $clavesEjemplo = @(Get-DotEnvKeys -Lines (Get-Content -LiteralPath $ejemplo) | ForEach-Object { $_.ToLowerInvariant() })
+            $sinEjemplo = @($declaradas | Where-Object { "sqlvar_$($_.Name)".ToLowerInvariant() -notin $clavesEjemplo } | ForEach-Object { "SQLVAR_$($_.Name)" })
+            if ($sinEjemplo.Count -gt 0) {
+                Write-Warning "Al .env.example le faltan variables SQLCMD que declara el dacpac: $($sinEjemplo -join ', '). Agréguelas para documentarlas."
+            }
+        }
+    }
+}
+
+<#
+.SYNOPSIS
     Compone el mensaje de un fallo de sqlpackage, incluyendo lo que dijo.
 
 .DESCRIPTION
