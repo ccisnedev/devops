@@ -7,3 +7,6 @@ cleanrooms/
 docs/requisitions/
 # MACSS — local workspace (git-ignored)
 .macss/
+
+# Resultados de Pester (traen usuario y máquina)
+testResults.xml
