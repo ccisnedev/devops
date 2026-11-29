@@ -213,6 +213,20 @@ Describe 'Invoke-SqlPackage aplica el contrato de variables SQLCMD' {
             $dir
         }
         $script:envBase = "DB_SERVER=srv`nDB_USER=u`nDB_PASSWORD=p`n"
+
+        # Pester solo simula comandos que existen. En el runner de CI no hay sqlpackage (ni,
+        # a veces, dotnet): se definen funciones vacias para que Mock tenga que reemplazar.
+        $script:stubs = @()
+        foreach ($cmd in 'dotnet', 'sqlpackage') {
+            if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) {
+                New-Item -Path "function:global:$cmd" -Value { } | Out-Null
+                $script:stubs += $cmd
+            }
+        }
+    }
+
+    AfterAll {
+        foreach ($cmd in $script:stubs) { Remove-Item "function:global:$cmd" -ErrorAction SilentlyContinue }
     }
 
     BeforeEach {
