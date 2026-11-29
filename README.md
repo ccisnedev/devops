@@ -45,6 +45,7 @@ PSDevOps/
 | Cmdlet | Descripción | Documentación |
 |--------|-------------|---------------|
 | `Invoke-FlutterBuild` | Build de aplicaciones Flutter | `Get-Help Invoke-FlutterBuild` |
+| `New-FlutterFlavorAssets` | Ícono, nombre y lista de ambientes de cada flavor, desde `flavors.json` | `Get-Help New-FlutterFlavorAssets` |
 | `Invoke-SqlPackage` | Gestión declarativa de BD SQL Server | `Get-Help Invoke-SqlPackage` |
 | `Publish-FlutterWeb` | Compilar y desplegar Flutter Web (`-Init`, `-Publish`, `-DeployReport`) | `Get-Help Publish-FlutterWeb` |
 | `Publish-NodeApi` | Desplegar API Node.js/TypeScript (`-Init`, `-Publish`, `-DeployReport`) | `Get-Help Publish-NodeApi` |

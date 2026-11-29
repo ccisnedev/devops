@@ -46,7 +46,7 @@ Invoke-FlutterBuild -Apk -EnvFile .env.uat
 Compila el APK de uat: dart-defines de .env.uat y el flavor de MACSS_FLUTTER_FLAVOR.
 
 .NOTES
-Versión: 1.2.0
+Versión: 1.2.1
 Autor: @ccisnedev
 #>
 function Invoke-FlutterBuild {
@@ -154,7 +154,7 @@ function Invoke-FlutterBuild {
             $builtApk = Resolve-FlutterApkOutput -OutputDir "./build/app/outputs/flutter-apk" `
                 -Flavor $flavorName -SplitPerAbi:$SplitPerAbi
             Move-Item -Path $builtApk -Destination "./release/$apkName"
-            Write-Host "APK generado exitosamente ./$apkName" -ForegroundColor Green
+            Write-Host "APK generado exitosamente ./release/$apkName" -ForegroundColor Green
         }
 
         # Compilar para Web
@@ -163,8 +163,8 @@ function Invoke-FlutterBuild {
             flutter build web @defineArgs
             if ($LASTEXITCODE -ne 0) { throw "flutter build web falló (código $LASTEXITCODE)." }
 
-            # Mover y renombrar la carpeta
-            Move-Item -Path "./build/web" -Destination "./release/app_${name}_v${version}_web"
+            # Mover y renombrar la carpeta, reemplazando la anterior (ver Move-FlutterBuildFolder).
+            Move-FlutterBuildFolder -Source './build/web' -Destination "./release/app_${name}_v${version}_web"
         }
 
         # Compilar para Windows
@@ -173,8 +173,8 @@ function Invoke-FlutterBuild {
             flutter build windows @defineArgs
             if ($LASTEXITCODE -ne 0) { throw "flutter build windows falló (código $LASTEXITCODE)." }
 
-            # Mover y renombrar la carpeta
-            Move-Item -Path "./build/windows" -Destination "./release/app_${name}_v${version}_windows"
+            # Mover y renombrar la carpeta, reemplazando la anterior (ver Move-FlutterBuildFolder).
+            Move-FlutterBuildFolder -Source './build/windows' -Destination "./release/app_${name}_v${version}_windows"
         }
 
         # Abrir carpeta release en Windows (solo si hay GUI disponible)

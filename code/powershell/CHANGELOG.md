@@ -4,6 +4,45 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [7.1.0] - 2026-11-28
+
+### Added
+
+- **`New-FlutterFlavorAssets`: el ícono, el nombre y la lista de ambientes de cada flavor salen de
+  `flavors.json`.** Una app Flutter con flavors (dev, uat, demo...) necesita, por cada uno, el
+  ícono en 5 tamaños, el nombre visible y, del lado de Dart, la lista de ambientes válidos. Hecho a
+  mano son 7 archivos por ambiente y por app. Con el cmdlet, agregar un ambiente es una línea:
+
+  ```json
+  { "nombre": "Impulsa", "icono": "assets/icon/icon.png",
+    "flavors": { "uat": { "etiqueta": "UAT", "color": "#FFB300" } } }
+  ```
+
+  - Ícono: el de prod con una etiqueta del color y texto del ambiente, **centrada abajo**. En una
+    esquina la recortaba la máscara del launcher (Samsung redondea las esquinas, Pixel lo hace
+    círculo): se leía "DEMC" y "CIRIOŃ" en un Samsung real.
+  - Nombre: `android/app/src/<ambiente>/res/values/strings.xml` con "<nombre> <etiqueta>".
+  - Dart: `lib/app/ambientes.g.dart` (o la clave `dart`) con `ambientesValidos` y el color de la
+    cinta de cada ambiente.
+  - Valida el json antes de escribir nada: nombres en minúsculas y dígitos (son sufijo del
+    applicationId), `prod` fuera de la lista, colores `#RRGGBB`.
+  - Avisa si la app tiene ícono adaptativo (solo genera el clásico) o carpetas de ambientes que ya
+    no están en el json.
+  - Solo Windows (System.Drawing). Lo generado se versiona: compilar no depende del cmdlet.
+
+### Fixed
+
+- **`Invoke-FlutterBuild -Web` / `-Windows` dejaba el build anterior donde se esperaba el nuevo.**
+  Move-Item sobre una carpeta destino que ya existe no la reemplaza: mete el build nuevo dentro
+  (`release/app_x_v1.36.0_web/web`) y deja arriba el anterior, sin error. Compilar la web de uat y
+  luego la de prod con la misma versión dejaba la de uat en `release/app_x_v1.36.0_web`. Ahora la
+  carpeta anterior se borra antes de mover. `Publish-FlutterWeb` no estaba afectado: limpia la
+  carpeta antes de compilar.
+- **`Invoke-FlutterBuild -Apk` sin `MACSS_FLUTTER_FLAVOR` en un proyecto con flavors** fallaba con
+  "No se encontro el APK esperado ... app-release.apk" sin decir por qué. Ahora el error agrega
+  "El proyecto tiene flavors: declare MACSS_FLUTTER_FLAVOR en el env file."
+- El mensaje de éxito del APK mostraba `./app_x.apk` en lugar de `./release/app_x.apk`.
+
 ## [7.0.1] - 2026-11-28
 
 Primera 7.x publicada: la 7.0.0 no llego a PSGallery porque sus pruebas fallaban en el runner.
