@@ -56,8 +56,9 @@ function New-FlavorIconBitmap {
     # Ícono de 1024 px: el de prod con una etiqueta de color centrada abajo. Va centrada y no en una
     # esquina porque cada launcher recorta el ícono con su forma (Samsung redondea las esquinas,
     # Pixel lo hace círculo); también sube un poco para quedar dentro del círculo.
+    # Sin -BaseIcon dibuja solo la etiqueta sobre fondo transparente (capa del ícono adaptativo).
     param(
-        [Parameter(Mandatory)][string]$BaseIcon,
+        [string]$BaseIcon,
         [Parameter(Mandatory)][string]$Etiqueta,
         [Parameter(Mandatory)][string]$ColorHex,
         [Parameter(Mandatory)][System.Drawing.FontFamily]$Family,
@@ -68,8 +69,10 @@ function New-FlavorIconBitmap {
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     try {
         $g.SmoothingMode = 'AntiAlias'; $g.InterpolationMode = 'HighQualityBicubic'; $g.TextRenderingHint = 'AntiAlias'
-        $base = [System.Drawing.Image]::FromFile($BaseIcon)
-        try { $g.DrawImage($base, 0, 0, $n, $n) } finally { $base.Dispose() }
+        if ($BaseIcon) {
+            $base = [System.Drawing.Image]::FromFile($BaseIcon)
+            try { $g.DrawImage($base, 0, 0, $n, $n) } finally { $base.Dispose() }
+        }
 
         $h = 220; $marginX = 170; $marginBottom = 140; $pad = 40; $maxW = $n - 2 * $marginX
         # Más grande que ~74% del alto y GDI+ no dibuja el texto: no cabe en la etiqueta.
@@ -101,6 +104,52 @@ function New-FlavorIconBitmap {
         }
     } finally { $g.Dispose() }
     return $bmp
+}
+
+# Tamaños de la capa del ícono adaptativo (108dp por densidad).
+$script:FlavorAdaptiveSizes = [ordered]@{
+    'drawable-mdpi' = 108; 'drawable-hdpi' = 162; 'drawable-xhdpi' = 216; 'drawable-xxhdpi' = 324; 'drawable-xxxhdpi' = 432
+}
+
+function New-FlavorAdaptiveLabelBitmap {
+    # Capa de 108dp, transparente, con la etiqueta. El launcher muestra solo los 72dp centrales y
+    # los recorta con su máscara; la etiqueta ocupa esos 72dp en las mismas proporciones que en el
+    # ícono clásico, así queda igual de visible: lienzo de 1536 px con la de 1024 en el centro.
+    param(
+        [Parameter(Mandatory)][string]$Etiqueta,
+        [Parameter(Mandatory)][string]$ColorHex,
+        [Parameter(Mandatory)][System.Drawing.FontFamily]$Family,
+        [System.Drawing.FontStyle]$Style = [System.Drawing.FontStyle]::Regular
+    )
+    $label = New-FlavorIconBitmap -Etiqueta $Etiqueta -ColorHex $ColorHex -Family $Family -Style $Style
+    $bmp = [System.Drawing.Bitmap]::new(1536, 1536)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try { $g.DrawImage($label, 256, 256, 1024, 1024) } finally { $g.Dispose(); $label.Dispose() }
+    return $bmp
+}
+
+function ConvertTo-FlavorAdaptiveIconXml {
+    # El <adaptive-icon> de main con la etiqueta encima del foreground: el fondo, el foreground y el
+    # monochrome quedan como estaban. Acepta <foreground android:drawable="..."/> y un drawable
+    # dentro de <foreground>...</foreground> (p. ej. el <inset> de flutter_launcher_icons).
+    param([Parameter(Mandatory)][string]$Xml, [Parameter(Mandatory)][string]$LabelDrawable)
+    $etiqueta = "            <item android:drawable=`"@drawable/$LabelDrawable`" />"
+    $m = [regex]::Match($Xml, '(?s)<foreground\s+android:drawable="([^"]+)"\s*/>')
+    if ($m.Success) {
+        $capas = "            <item android:drawable=`"$($m.Groups[1].Value)`" />`n$etiqueta"
+    } else {
+        $m = [regex]::Match($Xml, '(?s)<foreground\s*>(.*?)</foreground>')
+        if (-not $m.Success) { throw 'El ícono adaptativo no tiene <foreground>: no se puede agregar la etiqueta.' }
+        # Reindenta el drawable original para que quede dentro del <item>.
+        $lineas = @($m.Groups[1].Value -split "`r?`n" | Where-Object { $_.Trim() })
+        $sangria = ($lineas | ForEach-Object { $_.Length - $_.TrimStart().Length } | Measure-Object -Minimum).Minimum
+        $interno = ($lineas | ForEach-Object { (' ' * 16) + $_.Substring($sangria) }) -join "`n"
+        $capas = "            <item>`n$interno`n            </item>`n$etiqueta"
+    }
+    $foreground = "<foreground>`n        <layer-list>`n$capas`n        </layer-list>`n    </foreground>"
+    $xml = $Xml.Remove($m.Index, $m.Length).Insert($m.Index, $foreground)
+    $xml = $xml -replace '(<\?xml[^>]*\?>)', "`$1`n<!-- GENERADO por New-FlutterFlavorAssets (macss-devops) desde el ícono adaptativo de main. No editar a mano. -->"
+    return ($xml -replace "`r`n", "`n")
 }
 
 function Save-FlavorIconResized {

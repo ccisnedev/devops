@@ -31,8 +31,11 @@ una línea en el json y volver a ejecutar este cmdlet. Lo generado se versiona: 
 depende del cmdlet.
 
 La etiqueta usa assets/fonts/Montserrat-ExtraBold.ttf si la app la tiene; si no, Arial Bold.
-Solo dibuja el ícono clásico: si la app tiene ícono adaptativo (mipmap-anydpi-v26) avisa, porque
-Android 8+ mostrará ese y no el generado.
+
+Si la app tiene ícono adaptativo (android/app/src/main/res/mipmap-anydpi-v26/<ícono>.xml), que es
+el que muestra Android 8+, cada ambiente recibe además su propio <ícono>.xml: el de main con la
+etiqueta como una capa más del foreground (drawable-*/<ícono>_etiqueta.png). El fondo y el
+foreground de main no cambian. Para Android 7 y anteriores queda el ícono clásico de `icono`.
 
 Requiere Windows: usa System.Drawing (GDI+).
 
@@ -48,7 +51,7 @@ New-FlutterFlavorAssets -Path code/app
 Lo mismo, para la app de code/app.
 
 .NOTES
-Versión: 1.0.0
+Versión: 1.1.0
 Autor: @ccisnedev
 #>
 function New-FlutterFlavorAssets {
@@ -76,9 +79,11 @@ function New-FlutterFlavorAssets {
     if ($manifest -notmatch 'android:label="@string/app_name"') {
         Write-Warning 'El AndroidManifest.xml no usa android:label="@string/app_name": el nombre de cada ambiente no se verá.'
     }
-    if (Test-Path (Join-Path $appRoot 'android/app/src/main/res/mipmap-anydpi-v26')) {
-        Write-Warning 'La app tiene ícono adaptativo (mipmap-anydpi-v26): este cmdlet solo genera el ícono clásico y Android 8+ mostrará el adaptativo, sin etiqueta.'
-    }
+    # Ícono adaptativo (Android 8+): si main lo tiene, el flavor necesita el suyo; si no, Android
+    # mostraría el de main, sin etiqueta, aunque el flavor traiga los PNG clásicos.
+    $adaptivePath = Join-Path $appRoot "android/app/src/main/res/mipmap-anydpi-v26/$iconName.xml"
+    $adaptiveXml = if (Test-Path $adaptivePath) { [IO.File]::ReadAllText($adaptivePath) } else { $null }
+    $labelDrawable = "${iconName}_etiqueta"
 
     $fonts = [System.Drawing.Text.PrivateFontCollection]::new()
     try {
@@ -100,6 +105,18 @@ function New-FlutterFlavorAssets {
                 }
                 $icon.Save((Join-Path $preview "icon_$($f.Name).png"), [System.Drawing.Imaging.ImageFormat]::Png)
             } finally { $icon.Dispose() }
+
+            if ($adaptiveXml) {
+                $capa = New-FlavorAdaptiveLabelBitmap -Etiqueta $f.Etiqueta -ColorHex $f.Color -Family $family -Style $style
+                try {
+                    foreach ($s in $script:FlavorAdaptiveSizes.GetEnumerator()) {
+                        Save-FlavorIconResized -Source $capa -Pixels $s.Value -Path (Join-Path $res "$($s.Key)/$labelDrawable.png")
+                    }
+                } finally { $capa.Dispose() }
+                New-Item -ItemType Directory -Force (Join-Path $res 'mipmap-anydpi-v26') | Out-Null
+                [IO.File]::WriteAllText((Join-Path $res "mipmap-anydpi-v26/$iconName.xml"),
+                    (ConvertTo-FlavorAdaptiveIconXml -Xml $adaptiveXml -LabelDrawable $labelDrawable), $utf8)
+            }
 
             New-Item -ItemType Directory -Force (Join-Path $res 'values') | Out-Null
             $label = [System.Security.SecurityElement]::Escape("$($config.Nombre) $($f.Etiqueta)")
