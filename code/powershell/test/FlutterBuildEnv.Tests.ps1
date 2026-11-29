@@ -20,7 +20,7 @@ Describe 'Get-FlutterBuildEnv' {
         { Get-FlutterBuildEnv -Path (Join-Path $TestDrive '.env.nope') } | Should -Throw '*.env.nope*'
     }
 
-    It 'pasa como defines todas las claves salvo las MACSS_*' {
+    It 'pasa como defines todas las claves salvo las MACSS_*, excepto el flavor' {
         $f = New-EnvFile @(
             '# comentario',
             'APP_ENV=uat',
@@ -29,8 +29,14 @@ Describe 'Get-FlutterBuildEnv' {
             'MACSS_FLUTTER_FLAVOR=uat'
         )
         $r = Get-FlutterBuildEnv -Path $f
-        @($r.Defines.Keys) | Should -Be @('APP_ENV', 'IMPULSA_BASE_URL')
+        @($r.Defines.Keys) | Should -Be @('APP_ENV', 'IMPULSA_BASE_URL', 'MACSS_FLUTTER_FLAVOR')
         $r.Defines['IMPULSA_BASE_URL'] | Should -Be 'https://api-uat.example.com'
+        $r.Defines['MACSS_FLUTTER_FLAVOR'] | Should -Be 'uat'
+    }
+
+    It 'sin flavor, ninguna MACSS_* llega a los defines' {
+        $r = Get-FlutterBuildEnv -Path (New-EnvFile @('API_URL=x', 'MACSS_DEPLOY_SSH_ALIAS=uat', 'MACSS_FLUTTER_FLAVOR='))
+        @($r.Defines.Keys) | Should -Be @('API_URL')
     }
 
     It 'toma el flavor de MACSS_FLUTTER_FLAVOR' {
@@ -138,6 +144,17 @@ Describe 'Test-FlutterEnvContract' {
         $p | Should -HaveCount 1
         $p[0] | Should -BeLike '*FOTOS_URL*'
         $p[0] | Should -Not -BeLike '*valor-que-no-debe-salir*'
+    }
+
+    It 'si .env.example declara MACSS_FLUTTER_FLAVOR, el env file tiene que traerla' {
+        Set-Content -Path (Join-Path $script:root '.env.example') -Value @('API_URL=', 'MACSS_FLUTTER_FLAVOR=', 'MACSS_DEPLOY_SSH_ALIAS=') -Encoding UTF8
+        $sin = Get-FlutterBuildEnv -Path (New-EnvFile @('API_URL=https://x'))
+        $p = @(Test-FlutterEnvContract -ProjectRoot $script:root -BuildEnv $sin)
+        $p | Should -HaveCount 1
+        $p[0] | Should -BeLike '*MACSS_FLUTTER_FLAVOR*'
+        $p[0] | Should -Not -BeLike '*MACSS_DEPLOY_SSH_ALIAS*'
+        $con = Get-FlutterBuildEnv -Path (New-EnvFile @('API_URL=https://x', 'MACSS_FLUTTER_FLAVOR=prod'))
+        @(Test-FlutterEnvContract -ProjectRoot $script:root -BuildEnv $con) | Should -HaveCount 0
     }
 
     It 'env file completo: ningun problema' {

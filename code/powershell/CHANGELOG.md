@@ -17,6 +17,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   main no cambian. Acepta `<foreground android:drawable="..."/>` y un drawable anidado (el
   `<inset>` de flutter_launcher_icons).
 
+### Changed
+
+- **`MACSS_FLUTTER_FLAVOR` llega a la app como dart-define** (`Invoke-FlutterBuild` y
+  `Publish-FlutterWeb`, en todas las plataformas). Es el ambiente: la app lo lee para la cinta y
+  el guard, y ya no necesita una clave propia con el mismo valor (`AMBIENTE`). Es la única
+  `MACSS_*` que entra al binario. Si el `.env.example` la declara, el contrato la exige con valor.
+  ADR 0018 §9.
+
 ## [7.1.0] - 2026-11-28
 
 ### Added

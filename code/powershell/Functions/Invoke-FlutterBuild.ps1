@@ -20,9 +20,10 @@ Compila la aplicación en modo APK con la opción --split-per-abi.
 
 .PARAMETER EnvFile
 Env file del entorno (.env, .env.uat, .env.demo, .env.production). Sus claves, salvo las
-MACSS_*, llegan al build como dart-defines (`String.fromEnvironment`). Si declara
-MACSS_FLUTTER_FLAVOR, el APK se compila con `--flavor` y su nombre lleva el flavor
-(app_<nombre>_v<versión>_<flavor>.apk). Lo que entra en el binario se puede leer
+MACSS_*, llegan al build como dart-defines (`String.fromEnvironment`). MACSS_FLUTTER_FLAVOR es el
+ambiente: el APK se compila con `--flavor` y su nombre lo lleva
+(app_<nombre>_v<versión>_<flavor>.apk), y además llega como dart-define en todas las plataformas
+(es la única MACSS_* que entra al binario: la app la lee para la cinta). Lo que entra en el binario se puede leer
 descompilándolo: las claves con nombre de secreto (KEY, SECRET, PASSWORD) producen un aviso.
 Sin -EnvFile el build es el de siempre, salvo que el proyecto tenga `.env.example`: entonces la
 app declara variables y el cmdlet falla antes de compilar. Con -EnvFile, también falla si falta o

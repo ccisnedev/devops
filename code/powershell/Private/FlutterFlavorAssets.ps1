@@ -173,7 +173,7 @@ function ConvertTo-FlavorDart {
 // GENERADO por New-FlutterFlavorAssets (macss-devops) desde flavors.json. No editar a mano.
 import 'dart:ui';
 
-/// Valores válidos de AMBIENTE: prod y los ambientes de flavors.json.
+/// Valores válidos de MACSS_FLUTTER_FLAVOR: prod y los ambientes de flavors.json.
 const ambientesValidos = {$validos};
 
 /// Color de la cinta de cada ambiente: el mismo de la etiqueta de su ícono.
