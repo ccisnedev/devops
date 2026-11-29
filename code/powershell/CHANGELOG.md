@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [7.0.1] - 2026-11-28
+
+Primera 7.x publicada: la 7.0.0 no llego a PSGallery porque sus pruebas fallaban en el runner.
+
+### Fixed
+
+- Las pruebas de `Invoke-SqlPackage` con variables SQLCMD fallaban en el runner de CI, que no
+  tiene `sqlpackage`: Pester solo simula comandos que existen. Ahora definen funciones vacias de
+  `dotnet` y `sqlpackage` cuando no estan instaladas y las retiran al terminar. Sin cambios en
+  el cmdlet.
+
 ## [7.0.0] - 2026-11-28
 
 Release de ruptura. **Un proyecto que hoy despliega con una variable SQLCMD vacia empezara a
