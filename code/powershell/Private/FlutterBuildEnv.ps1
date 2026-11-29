@@ -6,6 +6,7 @@
 #   New-FlutterDefineFile     — escribe los defines a un JSON temporal para --dart-define-from-file.
 #   Resolve-FlutterApkOutput  — encuentra el APK que dejo Gradle (el nombre cambia con el flavor).
 #   Test-FlutterEnvContract   — compara el env file con el .env.example del proyecto (contrato).
+#   Move-FlutterBuildFolder   — mueve build/web o build/windows a release/, reemplazando el anterior.
 #
 # Las claves MACSS_* son de las herramientas (destino de despliegue, flavor) y nunca llegan al
 # binario. Todo lo demas SI llega, y un binario de Flutter se puede descompilar: por eso las
@@ -108,7 +109,35 @@ function Resolve-FlutterApkOutput {
     $found = @(Get-ChildItem -LiteralPath $OutputDir -Filter '*.apk' -ErrorAction SilentlyContinue |
                ForEach-Object Name)
     $list = if ($found.Count) { $found -join ', ' } else { '(ninguno)' }
-    throw "No se encontro el APK esperado '$expected'. APKs en la carpeta: $list"
+    # Sin flavor pero Gradle dejo uno con flavor: el proyecto tiene flavors (y default-flavor en
+    # pubspec.yaml) y al env file le falta MACSS_FLUTTER_FLAVOR.
+    $hint = if (-not $Flavor -and ($found | Where-Object { $_ -match '^app-(arm64-v8a-)?[a-z][a-z0-9]*-release\.apk$' -and $_ -ne 'app-arm64-v8a-release.apk' })) {
+        ' El proyecto tiene flavors: declare MACSS_FLUTTER_FLAVOR en el env file.'
+    } else { '' }
+    throw "No se encontro el APK esperado '$expected'. APKs en la carpeta: $list.$hint"
+}
+
+function Move-FlutterBuildFolder {
+    <#
+    .SYNOPSIS
+        Mueve una carpeta de build (build/web, build/windows) a release/, reemplazando la anterior.
+    .DESCRIPTION
+        Move-Item sobre una carpeta destino que ya existe NO la reemplaza: mete el origen dentro
+        (release/app_x_v1_web/web) y deja arriba el build anterior, sin error. Compilar uat y
+        despues prod con la misma version dejaba la web de uat donde se esperaba la de prod.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Source,
+        [Parameter(Mandatory)][string]$Destination
+    )
+
+    if (Test-Path -LiteralPath $Destination) {
+        Write-Host "Reemplazando el build anterior: $Destination" -ForegroundColor Yellow
+        Remove-Item -LiteralPath $Destination -Recurse -Force
+    }
+    Move-Item -LiteralPath $Source -Destination $Destination
+    Write-Host "Build generado en $Destination" -ForegroundColor Green
 }
 
 function Test-FlutterEnvContract {

@@ -36,6 +36,8 @@ Describe 'Invoke-FlutterBuild' {
                 New-Item -ItemType File -Path "$out/app$flavor-release.apk" -Force | Out-Null
             } elseif ($argList[1] -eq 'web') {
                 New-Item -ItemType Directory -Path 'build/web' -Force | Out-Null
+                # Marca de que build salio: el APP_ENV con que se compilo.
+                Set-Content -Path 'build/web/main.dart.js' -Value "$($json.APP_ENV)"
             }
             $global:LASTEXITCODE = 0
         }
@@ -86,6 +88,31 @@ Describe 'Invoke-FlutterBuild' {
         $script:calls[0].Args | Should -Not -Contain '--flavor'
         $script:calls[0].Defines.APP_ENV | Should -Be 'uat'
         Test-Path 'release/app_demoapp_v1.2.3_web' | Should -BeTrue
+    }
+
+    It 'web: un segundo build con la misma version reemplaza al anterior, no se anida dentro' {
+        # Move-Item sobre una carpeta existente metia el build nuevo en ..._web\web y dejaba
+        # arriba el anterior: la web de uat quedaba donde se esperaba la de prod.
+        Set-Content -Path '.env.uat' -Value @('APP_ENV=uat') -Encoding UTF8
+        Set-Content -Path '.env.production' -Value @('APP_ENV=prod') -Encoding UTF8
+        Invoke-FlutterBuild -Web -EnvFile .env.uat 6>$null
+        Invoke-FlutterBuild -Web -EnvFile .env.production 6>$null
+
+        (Get-Content 'release/app_demoapp_v1.2.3_web/main.dart.js') | Should -Be 'prod'
+        Test-Path 'release/app_demoapp_v1.2.3_web/web' | Should -BeFalse
+        Test-Path 'build/web' | Should -BeFalse
+    }
+
+    It 'sin MACSS_FLUTTER_FLAVOR en un proyecto con flavors, el error lo dice' {
+        # Con default-flavor en pubspec.yaml, flutter build apk sin --flavor deja app-dev-release.apk.
+        Mock -ModuleName macss-devops flutter {
+            New-Item -ItemType Directory -Path 'build/app/outputs/flutter-apk' -Force | Out-Null
+            New-Item -ItemType File -Path 'build/app/outputs/flutter-apk/app-dev-release.apk' -Force | Out-Null
+            $global:LASTEXITCODE = 0
+        }
+        Set-Content -Path '.env.uat' -Value @('APP_ENV=uat') -Encoding UTF8
+        { Invoke-FlutterBuild -Apk -EnvFile .env.uat 6>$null } |
+            Should -Throw '*app-dev-release.apk*declare MACSS_FLUTTER_FLAVOR*'
     }
 
     It 'avisa si una clave parece un secreto, sin bloquear' {
