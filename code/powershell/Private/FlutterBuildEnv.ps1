@@ -8,8 +8,8 @@
 #   Test-FlutterEnvContract   — compara el env file con el .env.example del proyecto (contrato).
 #   Move-FlutterBuildFolder   — mueve build/web o build/windows a release/, reemplazando el anterior.
 #
-# Las claves MACSS_* son de las herramientas (destino de despliegue, flavor) y nunca llegan al
-# binario. Todo lo demas SI llega, y un binario de Flutter se puede descompilar: por eso las
+# Las claves MACSS_* son de las herramientas (destino de despliegue) y no llegan al binario,
+# salvo MACSS_FLUTTER_FLAVOR: es el ambiente y la app lo lee. Todo lo demas SI llega, y un binario de Flutter se puede descompilar: por eso las
 # claves con nombre de secreto producen un aviso.
 
 # Nombres que delatan un secreto. Solo avisan: el nombre no prueba nada (KEYBOARD_LAYOUT no
@@ -53,6 +53,9 @@ function Get-FlutterBuildEnv {
     foreach ($key in ($vars.Keys | Where-Object { $_ -notlike 'MACSS_*' } | Sort-Object)) {
         $defines[$key] = [string]$vars[$key]
     }
+    # La unica MACSS_* que llega al binario: el flavor ES el ambiente, y la app lo necesita para
+    # la cinta y para el guard (en web no hay --flavor, solo este define). No es un secreto.
+    if ($flavor) { $defines['MACSS_FLUTTER_FLAVOR'] = $flavor }
     $secretLike = @($defines.Keys | Where-Object { $_ -match $script:FlutterSecretLikeKeyPattern })
 
     return [pscustomobject]@{
@@ -168,8 +171,9 @@ function Test-FlutterEnvContract {
     $examplePath = Join-Path $ProjectRoot '.env.example'
     if (-not (Test-Path -LiteralPath $examplePath -PathType Leaf)) { return @() }
 
+    # MACSS_FLUTTER_FLAVOR entra al contrato si la app la declara: es la que lee el ambiente.
     $required = @(Get-DotEnvKeys -Lines @(Get-Content -LiteralPath $examplePath) |
-                  Where-Object { $_ -notlike 'MACSS_*' })
+                  Where-Object { $_ -notlike 'MACSS_*' -or $_ -eq 'MACSS_FLUTTER_FLAVOR' })
     if ($required.Count -eq 0) { return @() }
 
     if (-not $BuildEnv) {

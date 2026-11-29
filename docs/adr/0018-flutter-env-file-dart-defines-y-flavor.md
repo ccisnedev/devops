@@ -70,6 +70,14 @@ Flutter resuelve las dos cosas por separado:
    cuando la app adopta variables, sin depender de que alguien recuerde el flag. Un valor vacío
    cuenta como ausente: en Flutter no hay forma de distinguir «vacío a propósito» de «no llegó».
 
+9. **`MACSS_FLUTTER_FLAVOR` también llega como dart-define (7.2.0).** Es el ambiente de la app,
+   no solo el flavor de Gradle: la app lo lee (`String.fromEnvironment('MACSS_FLUTTER_FLAVOR')`)
+   para la cinta de ambiente y para comprobar que coincide con el flavor real (`appFlavor`). En
+   web no hay `--flavor` y este define es la única forma de saberlo. Es la única `MACSS_*` que
+   entra al binario: un nombre de ambiente no es un secreto. Antes las apps declaraban además una
+   clave propia (`AMBIENTE`) con el mismo valor: dos claves para un solo dato, que podían divergir.
+   Si el `.env.example` declara `MACSS_FLUTTER_FLAVOR`, entra al contrato (§8).
+
 Los nombres de los archivos siguen la convención de las APIs: `.env` (dev local), `.env.uat`,
 `.env.demo`, `.env.production`. Se versiona solo `.env.example`.
 

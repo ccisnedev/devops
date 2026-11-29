@@ -115,12 +115,82 @@ Describe 'New-FlutterFlavorAssets' {
         { New-FlutterFlavorAssets -Path $app 6>$null } | Should -Throw '*flavors.json*'
     }
 
-    It 'avisa por carpetas de ambientes que ya no están en flavors.json y por el ícono adaptativo' {
+    It 'avisa por carpetas de ambientes que ya no están en flavors.json' {
         $app = New-FlavorProject
-        New-Item -ItemType Directory "$app/android/app/src/viejo", "$app/android/app/src/main/res/mipmap-anydpi-v26" -Force | Out-Null
+        New-Item -ItemType Directory "$app/android/app/src/viejo" -Force | Out-Null
         New-FlutterFlavorAssets -Path $app -WarningVariable w -WarningAction SilentlyContinue 6>$null
         ($w -join "`n") | Should -BeLike '*src/viejo no está en flavors.json*'
-        ($w -join "`n") | Should -BeLike '*ícono adaptativo*'
+    }
+
+    It 'sin ícono adaptativo en main no genera el del flavor' {
+        $app = New-FlavorProject
+        New-FlutterFlavorAssets -Path $app 6>$null
+        Test-Path "$app/android/app/src/dev/res/mipmap-anydpi-v26" | Should -BeFalse
+    }
+}
+
+Describe 'New-FlutterFlavorAssets — ícono adaptativo' {
+    BeforeAll {
+        function New-AdaptiveProject([string]$Foreground) {
+            $app = New-FlavorProject
+            New-Item -ItemType Directory "$app/android/app/src/main/res/mipmap-anydpi-v26" -Force | Out-Null
+            Set-Content "$app/android/app/src/main/res/mipmap-anydpi-v26/launcher_icon.xml" -Encoding UTF8 -Value @"
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@color/ic_launcher_background"/>
+  $Foreground
+  <monochrome android:drawable="@drawable/mono"/>
+</adaptive-icon>
+"@
+            return $app
+        }
+    }
+
+    It 'con un drawable dentro de foreground (flutter_launcher_icons) agrega la etiqueta como capa y conserva lo demás' {
+        $app = New-AdaptiveProject @'
+<foreground>
+      <inset android:drawable="@drawable/ic_launcher_foreground" android:inset="16%" />
+  </foreground>
+'@
+        New-FlutterFlavorAssets -Path $app 6>$null
+        [xml]$x = Get-Content "$app/android/app/src/dev/res/mipmap-anydpi-v26/launcher_icon.xml" -Raw
+        $ns = @{ a = 'http://schemas.android.com/apk/res/android' }
+        $items = $x.'adaptive-icon'.foreground.'layer-list'.item
+        $items | Should -HaveCount 2
+        $items[0].inset.GetAttribute('drawable', $ns.a) | Should -Be '@drawable/ic_launcher_foreground'
+        $items[0].inset.GetAttribute('inset', $ns.a) | Should -Be '16%'
+        $items[1].GetAttribute('drawable', $ns.a) | Should -Be '@drawable/launcher_icon_etiqueta'
+        $x.'adaptive-icon'.background.GetAttribute('drawable', $ns.a) | Should -Be '@color/ic_launcher_background'
+        $x.'adaptive-icon'.monochrome.GetAttribute('drawable', $ns.a) | Should -Be '@drawable/mono'
+    }
+
+    It 'con foreground android:drawable también' {
+        $app = New-AdaptiveProject '<foreground android:drawable="@mipmap/fg"/>'
+        New-FlutterFlavorAssets -Path $app 6>$null
+        [xml]$x = Get-Content "$app/android/app/src/uat/res/mipmap-anydpi-v26/launcher_icon.xml" -Raw
+        $items = $x.'adaptive-icon'.foreground.'layer-list'.item
+        $items[0].GetAttribute('drawable', 'http://schemas.android.com/apk/res/android') | Should -Be '@mipmap/fg'
+        $items[1].GetAttribute('drawable', 'http://schemas.android.com/apk/res/android') | Should -Be '@drawable/launcher_icon_etiqueta'
+    }
+
+    It 'la capa de la etiqueta mide 108dp por densidad, es transparente y la etiqueta queda en la zona visible' {
+        $app = New-AdaptiveProject '<foreground android:drawable="@mipmap/fg"/>'
+        New-FlutterFlavorAssets -Path $app 6>$null
+        foreach ($s in @{ 'drawable-mdpi' = 108; 'drawable-hdpi' = 162; 'drawable-xhdpi' = 216; 'drawable-xxhdpi' = 324; 'drawable-xxxhdpi' = 432 }.GetEnumerator()) {
+            $img = [System.Drawing.Image]::FromFile("$app/android/app/src/dev/res/$($s.Key)/launcher_icon_etiqueta.png")
+            try { $img.Width | Should -Be $s.Value } finally { $img.Dispose() }
+        }
+        $png = "$app/android/app/src/dev/res/drawable-xxxhdpi/launcher_icon_etiqueta.png"
+        # 432 px = 108dp; los 72dp visibles van de 72 a 360 px. La etiqueta del clásico (y=682 de 1024)
+        # cae en y = 72 + 682 * 288 / 1024 = 264.
+        Get-PixelArgb $png 216 264 | Should -Be ([System.Drawing.ColorTranslator]::FromHtml('#7CC800').ToArgb())
+        (Get-PixelArgb $png 216 100) -band 0xFF000000 | Should -Be 0   # arriba: transparente
+        (Get-PixelArgb $png 216 380) -band 0xFF000000 | Should -Be 0   # fuera de la zona visible
+    }
+
+    It 'falla con un mensaje claro si el adaptativo no tiene foreground' {
+        $app = New-AdaptiveProject ''
+        { New-FlutterFlavorAssets -Path $app 6>$null } | Should -Throw '*<foreground>*'
     }
 
     It 'es idempotente: ejecutarlo dos veces deja los mismos archivos' {

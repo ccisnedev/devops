@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [7.2.0] - 2026-11-29
+
+### Added
+
+- **`New-FlutterFlavorAssets`: ícono adaptativo por flavor.** Si la app tiene
+  `android/app/src/main/res/mipmap-anydpi-v26/<ícono>.xml` (el que muestra Android 8+), cada
+  ambiente recibe su propio `<ícono>.xml`: el de main con la etiqueta como una capa más del
+  foreground, en `drawable-*/<ícono>_etiqueta.png` (108dp, transparente). Antes solo generaba el
+  ícono clásico y avisaba: en Android 8+ el launcher mostraba el ícono de main, sin etiqueta, y
+  DEV, UAT y prod se veían iguales (pasó en gruppi). El fondo, el foreground y el monochrome de
+  main no cambian. Acepta `<foreground android:drawable="..."/>` y un drawable anidado (el
+  `<inset>` de flutter_launcher_icons).
+
+### Changed
+
+- **`MACSS_FLUTTER_FLAVOR` llega a la app como dart-define** (`Invoke-FlutterBuild` y
+  `Publish-FlutterWeb`, en todas las plataformas). Es el ambiente: la app lo lee para la cinta y
+  el guard, y ya no necesita una clave propia con el mismo valor (`AMBIENTE`). Es la única
+  `MACSS_*` que entra al binario. Si el `.env.example` la declara, el contrato la exige con valor.
+  ADR 0018 §9.
+
 ## [7.1.0] - 2026-11-28
 
 ### Added

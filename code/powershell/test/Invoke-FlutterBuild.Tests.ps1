@@ -55,7 +55,7 @@ Describe 'Invoke-FlutterBuild' {
         Test-Path 'release/app_demoapp_v1.2.3.apk' | Should -BeTrue
     }
 
-    It 'con -EnvFile pasa los defines sin las claves MACSS_* y el flavor al APK' {
+    It 'con -EnvFile pasa los defines y el flavor (como --flavor y como define), sin las demas MACSS_*' {
         Set-Content -Path '.env.uat' -Encoding UTF8 -Value @(
             'APP_ENV=uat', 'IMPULSA_BASE_URL=https://api-uat.example.com',
             'MACSS_FLUTTER_FLAVOR=uat', 'MACSS_DEPLOY_SSH_ALIAS=uat')
@@ -66,7 +66,7 @@ Describe 'Invoke-FlutterBuild' {
         $call.Args[[array]::IndexOf($call.Args, '--flavor') + 1] | Should -Be 'uat'
         $call.Defines.APP_ENV | Should -Be 'uat'
         $call.Defines.IMPULSA_BASE_URL | Should -Be 'https://api-uat.example.com'
-        $call.Defines.PSObject.Properties.Name | Should -Not -Contain 'MACSS_FLUTTER_FLAVOR'
+        $call.Defines.MACSS_FLUTTER_FLAVOR | Should -Be 'uat'
         $call.Defines.PSObject.Properties.Name | Should -Not -Contain 'MACSS_DEPLOY_SSH_ALIAS'
     }
 
