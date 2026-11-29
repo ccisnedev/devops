@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Genera, desde flavors.json, el ícono, el nombre y la lista de ambientes de cada flavor de una app Flutter.
 

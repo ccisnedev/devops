@@ -1,4 +1,4 @@
-# New-FlutterFlavorAssets.Tests.ps1
+﻿# New-FlutterFlavorAssets.Tests.ps1
 # Lo que genera New-FlutterFlavorAssets desde flavors.json: íconos, strings.xml y ambientes.g.dart.
 # Usa System.Drawing de verdad (sin mocks): el runner de CI es Windows.
 

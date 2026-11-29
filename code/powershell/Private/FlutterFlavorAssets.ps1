@@ -1,4 +1,4 @@
-# FlutterFlavorAssets.ps1
+﻿# FlutterFlavorAssets.ps1
 # Helpers de New-FlutterFlavorAssets: leer flavors.json y dibujar el ícono de cada ambiente.
 # Usan System.Drawing (GDI+), que solo existe en Windows.
 
