@@ -155,7 +155,7 @@ function Publish-CloudRun {
     if (-not $clean -and -not $AllowDirty -and $mode -eq 'Apply') {
         throw 'Hay cambios sin commit en esta carpeta. Lo que se despliega debe ser un commit; use -AllowDirty solo para pruebas.'
     }
-    $version = Get-CloudRunVersion -Path $config.version_file
+    $version = Get-CloudRunVersion -Path $config.version_file -Pattern $config.version_pattern
     $sha = (& git rev-parse --short=7 HEAD 2>$null | Out-String).Trim()
     if (-not $sha) { throw 'Publish-CloudRun necesita un repositorio git con al menos un commit.' }
     if (-not $clean) { $sha = "$sha-dirty" }

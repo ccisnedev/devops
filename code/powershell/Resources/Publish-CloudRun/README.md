@@ -52,7 +52,8 @@ Claves de `cloudrun.yaml`:
 |---|---|---|
 | `service` | sí | Nombre del servicio y prefijo de cada revisión. |
 | `template` | sí | Ruta de la plantilla del servicio. |
-| `version_file` | sí | `pubspec.yaml` o `package.json`, de donde se lee la versión. |
+| `version_file` | sí | Archivo de donde se lee la versión: `pubspec.yaml` o `package.json`, o cualquier archivo de texto si se declara `version_pattern`. |
+| `version_pattern` | no | Expresión regular con un grupo de captura que es la versión, para cuando la versión es una constante del código. Debe coincidir una sola vez en `version_file`. |
 | `dockerfile` | no | Por omisión `Dockerfile`. |
 | `context` | no | Contexto de construcción, por omisión `.`. |
 | `verify` | no | Lista de rutas que la candidata debe responder con 2xx antes de recibir tráfico. Con `version: true` el campo `version` de la respuesta debe ser el desplegado. Sin lista se verifica `/`. |

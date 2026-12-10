@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [8.1.0] - 2026-12-10
+
+### Added
+
+- `Publish-CloudRun`: `version_pattern` en `cloudrun.yaml`. Lee la versión de cualquier archivo de texto con una expresión regular de un grupo de captura, para servicios cuya versión es una constante del código y no la del paquete.
+
 ## [8.0.1] - 2026-12-10
 
 ### Fixed
