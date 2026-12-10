@@ -90,13 +90,30 @@ Describe 'Get-CloudRunVersion' {
 
     BeforeAll {
         function Get-VersionOf {
-            param([string]$FileName, [string]$Content)
+            param([string]$FileName, [string]$Content, [string]$Pattern)
             $dir = Join-Path ([IO.Path]::GetTempPath()) ("cr-test-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
             New-Item -ItemType Directory -Path $dir | Out-Null
             $path = Join-Path $dir $FileName
             Set-Content -LiteralPath $path -Value $Content
-            InModuleScope macss-devops -Parameters @{ P = $path } { param($P) Get-CloudRunVersion -Path $P }
+            InModuleScope macss-devops -Parameters @{ P = $path; R = $Pattern } { param($P, $R) Get-CloudRunVersion -Path $P -Pattern $R }
         }
+    }
+
+    It 'lee la versión de una constante del código con version_pattern' {
+        $dart = "import 'x.dart';`nconst String _serviceVersion = '2.42.0';`nvoid main() {}"
+        Get-VersionOf 'server.dart' $dart "_serviceVersion\s*=\s*'([^']+)'" | Should -Be '2.42.0'
+    }
+
+    It 'falla si version_pattern no coincide' {
+        { Get-VersionOf 'server.dart' 'void main() {}' "_serviceVersion\s*=\s*'([^']+)'" } | Should -Throw '*No se pudo leer la versión*'
+    }
+
+    It 'falla si version_pattern coincide más de una vez' {
+        { Get-VersionOf 'server.dart' "v = '1.0.0';`nv = '2.0.0';" "v = '([^']+)'" } | Should -Throw '*una sola vez*'
+    }
+
+    It 'falla si version_pattern no tiene grupo de captura' {
+        { Get-VersionOf 'server.dart' "v = '1.0.0';" "v = '[^']+'" } | Should -Throw '*grupo de captura*'
     }
 
     It 'lee la versión de pubspec.yaml' {

@@ -39,14 +39,27 @@ function Read-CloudRunConfig {
 function Get-CloudRunVersion {
     <#
     .SYNOPSIS
-        Versión del componente, leída de su archivo de versión (pubspec.yaml o package.json).
+        Versión del componente, leída de su archivo de versión.
+    .DESCRIPTION
+        Sin -Pattern entiende pubspec.yaml y package.json. Con -Pattern (`version_pattern`
+        en cloudrun.yaml) lee la versión de cualquier archivo de texto: la expresión
+        regular debe tener un grupo de captura, y ese grupo es la versión. Sirve cuando
+        la versión es una constante del código y no la del paquete.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Path)
+    param([Parameter(Mandatory)][string]$Path, [string]$Pattern)
 
     $raw = Get-Content -LiteralPath $Path -Raw
     $version = $null
-    if ($Path -like '*.json') { $version = ($raw | ConvertFrom-Json).version }
+    if ($Pattern) {
+        $found = [regex]::Matches($raw, $Pattern, 'Multiline')
+        if ($found.Count -gt 1) { throw "version_pattern coincide $($found.Count) veces en '$Path'; debe coincidir una sola vez." }
+        if ($found.Count -eq 1) {
+            if ($found[0].Groups.Count -lt 2) { throw "version_pattern debe tener un grupo de captura con la versión." }
+            $version = $found[0].Groups[1].Value
+        }
+    }
+    elseif ($Path -like '*.json') { $version = ($raw | ConvertFrom-Json).version }
     elseif ($raw -match '(?m)^version:\s*["'']?([^\s"''#]+)') { $version = $Matches[1] }
     if (-not $version) { throw "No se pudo leer la versión de '$Path'." }
     return ($version -split '\+')[0]
