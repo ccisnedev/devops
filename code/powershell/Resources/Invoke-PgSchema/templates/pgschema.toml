@@ -1,0 +1,7 @@
+# Configuración de pgschema (serie 2.x); la lee desde esta carpeta.
+# Generado por: Invoke-PgSchema -Init
+[ignore]
+# pgschema trabaja de a un esquema. Declarar aquí todos los esquemas de pgschema.yaml
+# hace que las claves foráneas entre esquemas se resuelvan sin copiar los demás a la
+# base de planificación.
+schemas = ["<esquema_a>", "<esquema_b>"]

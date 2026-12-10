@@ -1,0 +1,45 @@
+# pgschema.yaml: identidad de la base y cómo se despliega.
+# Generado por: Invoke-PgSchema -Init
+#
+# Este archivo SÍ se versiona y no cambia por ambiente. A qué instancia se apunta y con
+# quién lo dice el env file (-EnvFile); aquí no van credenciales ni el destino.
+
+# Nombre de la base. Es identidad del proyecto: no puede venir del env file (ADR 0011).
+database: <base>
+
+# Imagen de pgschema, fijada por digest (obligatorio: una etiqueta puede cambiar de
+# contenido sin aviso). Para actualizar, resuelva el digest de la versión elegida.
+image: pgplex/pgschema@sha256:8a9392341f7b91af2307b03772717a5b0c701c196488852a849402ed50686e11
+
+# Imagen del PostgreSQL efímero que usa pgschema para planificar. Opcional.
+plan_image: postgres:16
+
+# Imagen del Cloud SQL Auth Proxy. Opcional: si se omite, el cmdlet usa su versión por omisión.
+# proxy_image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.26.0
+
+# Rol dueño de todos los objetos. Quien despliega es miembro y actúa como él.
+# Si se declara, tras aplicar se verifica que ningún objeto tenga otro dueño. Opcional.
+owner_role: <base>_owner
+
+# Script que ejecuta -Bootstrap con el administrador de la instancia: roles, dueños,
+# esquemas y permisos de esquema, que pgschema no gestiona. Debe ser idempotente.
+init: init.sql
+
+# Tiempo máximo de espera por un bloqueo de la base al aplicar. Opcional.
+lock_timeout: 30s
+
+# Esquemas en orden de dependencia: un esquema que referencia a otro va después de él.
+# Cada archivo es la declaración completa del esquema (CREATE TABLE, etc.).
+schemas:
+  - name: <esquema_a>
+    file: <esquema_a>/main.sql
+  - name: <esquema_b>
+    file: <esquema_b>/main.sql
+
+# Variables de psql que recibe init.sql y de qué clave del env file sale cada una.
+# Las que el ambiente no define no se pasan (por ejemplo, las contraseñas en la nube).
+init_vars:
+  deploy: PGUSER
+  deploy_password: PGPASSWORD
+  app: PGINIT_APP_USER
+  app_password: PGINIT_APP_PASSWORD

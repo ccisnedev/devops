@@ -4,6 +4,46 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [8.0.0] - 2026-12-10
+
+### Added
+
+- **`Publish-CloudRun`: despliegue de un servicio de Cloud Run** con `-Plan`, `-Apply` y
+  `-Rollback`. El servicio se declara en un YAML versionado (`deploy/service.yaml`) y el env file
+  aporta los valores del ambiente. `-Apply` construye la imagen, la sube y la cita por digest, crea
+  la revisión sin tráfico con la etiqueta `candidata`, la verifica con las rutas de
+  `cloudrun.yaml` y solo entonces le da tráfico (`-Traffic`, 100 por omisión). La revisión que
+  atendía queda con la etiqueta `anterior`, que es a la que vuelve `-Rollback`. Si la candidata no
+  verifica, queda con 0 % y el servicio sigue como estaba. Ver ADR 0020.
+- **`Invoke-PgSchema`: destino Cloud SQL.** Si el env file declara `CLOUDSQL_INSTANCE` y
+  `DEPLOY_SERVICE_ACCOUNT`, el cmdlet abre el Cloud SQL Auth Proxy con un token de esa cuenta
+  (suplantada por quien ejecuta, persona o CI) y entra con autenticación IAM, sin contraseña.
+- **`Invoke-PgSchema -Bootstrap`:** ejecuta el `init.sql` del proyecto (roles, esquemas, permisos de
+  esquema: lo que pgschema no gestiona) con el administrador de la instancia.
+- **`Invoke-PgSchema`: un despliegue a la vez por base** (candado consultivo), verificación
+  posterior (replan sin cambios, sin índices inválidos, todo a nombre de `owner_role`) y lista de
+  los pasos del plan que pueden perder datos o acceso. La lista informa y no frena: el control es
+  la revisión del plan real.
+
+### Changed
+
+- **BREAKING: `Invoke-PgSchema -Init` genera los archivos del proyecto** (`pgschema.yaml`,
+  `pgschema.toml`, `init.sql`, `.env.example`) y ya no escribe un `.env`. `Publish-CloudRun -Init`
+  hace lo propio con `cloudrun.yaml`, `deploy/service.yaml` y `.env.example` (ADR 0002).
+- **BREAKING: `Invoke-PgSchema` se reescribió para pgschema 2.x y corre todo en contenedores.**
+  pgschema, la base de planificación y el proxy se levantan en una red efímera por invocación; la
+  imagen de pgschema se fija por digest en `pgschema.yaml`. Requiere Docker (y `gcloud` para
+  Cloud SQL); ya no usa WSL ni un pgschema instalado. El proyecto declara en `pgschema.yaml` la
+  base (`database`), los esquemas en orden de dependencia, `owner_role` e `init`. El env file dice
+  solo a qué instancia se apunta. Un esquema que referencia tablas de otro que todavía no está
+  aplicado se planifica al llegar su turno (plan diferido). Ver ADR 0019.
+
+### Removed
+
+- **BREAKING: `Invoke-PgSchema -Dump` y `-Script`**, y las claves `PGSCHEMA_PLAN_*` del env file
+  (la base de planificación ya no es del proyecto). Se borran sin andamiaje porque no quedan
+  llamadores (ADR 0012).
+
 ## [7.2.0] - 2026-11-29
 
 ### Added

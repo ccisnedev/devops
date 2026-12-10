@@ -1,382 +1,256 @@
 ﻿function Invoke-PgSchema {
     <#
     .SYNOPSIS
-        Ejecuta acciones de pgschema para despliegue declarativo de esquemas PostgreSQL.
+        Despliegue declarativo de esquemas PostgreSQL con pgschema.
 
     .DESCRIPTION
-        Cmdlet que envuelve pgschema CLI (ejecutado vía WSL) con configuración declarativa
-        via pgschema.yaml. Soporta las acciones: Init, Dump, Plan, Apply y Script.
+        Lleva la base al estado que declaran los archivos del repositorio. Se ejecuta
+        desde la carpeta de la base (code/db), donde vive pgschema.yaml, y hace lo mismo
+        a mano y en CI: lo único que cambia entre ambientes es el env file.
 
-        pgschema trabaja schema-por-schema. El archivo pgschema.yaml define una lista
-        de schemas, y el cmdlet itera sobre todos ellos (o sobre uno si se usa -Schema).
+            Invoke-PgSchema -Init
+            Invoke-PgSchema -Bootstrap -EnvFile .env.production
+            Invoke-PgSchema -Plan      -EnvFile .env.production
+            Invoke-PgSchema -Apply     -EnvFile .env.production [-AutoApprove]
 
-        Las credenciales se leen del archivo .env (gitignored), usando variables PG* estándar.
-        Los parámetros de esquema se leen de pgschema.yaml (versionado).
+        pgschema.yaml (versionado) dice qué base es, qué esquemas tiene y en qué orden,
+        y fija la imagen de pgschema por digest. El env file dice a qué instancia se
+        apunta y con quién:
 
-        Debe ejecutarse desde el directorio db/ del proyecto (donde está pgschema.yaml).
+            PostgreSQL directo   PGHOST, PGPORT, PGUSER, PGPASSWORD
+            Cloud SQL            CLOUDSQL_INSTANCE, DEPLOY_SERVICE_ACCOUNT, PGUSER
 
-        Referencia: https://www.pgschema.com
+        En Cloud SQL se entra con autenticación IAM suplantando la cuenta de despliegue,
+        por un Cloud SQL Auth Proxy que el cmdlet levanta y elimina. No hay contraseña:
+        la credencial es un token de esa cuenta, válido una hora.
+
+        pgschema, el proxy y la base de planificación corren en contenedores efímeros,
+        así que los únicos requisitos son Docker y, para Cloud SQL, gcloud.
+
+        El cmdlet no frena cambios destructivos. El control es la revisión del plan real:
+        -Plan lista aparte los pasos que pueden perder datos o acceso.
 
     .PARAMETER Init
-        Genera los archivos de configuración (pgschema.yaml y .env) en el directorio actual.
+        Genera en el directorio actual los archivos del proyecto (pgschema.yaml,
+        pgschema.toml, init.sql y .env.example) a partir de las plantillas. No
+        sobrescribe los que existan y no hace ninguna acción remota (ADR 0002).
+
+    .PARAMETER Bootstrap
+        Ejecuta el script de inicialización (clave `init` de pgschema.yaml) con el
+        administrador de la instancia: roles, dueños, esquemas y permisos de esquema,
+        que pgschema no gestiona. Idempotente.
 
     .PARAMETER Plan
-        Genera un plan de migración comparando el estado deseado (main.sql) contra la BD.
-        No modifica la base de datos. Equivalente a DeployReport en SqlPackage.
+        Muestra qué cambiaría en cada esquema. No modifica nada.
 
     .PARAMETER Apply
-        Aplica el plan de migración a la base de datos.
-        Usa el plan.json generado por -Plan, o genera uno sobre la marcha con --file.
-
-    .PARAMETER Dump
-        Captura el esquema actual de la BD y lo muestra por stdout (o a archivo).
-        Equivalente a Extract en SqlPackage.
-
-    .PARAMETER Script
-        Genera el script SQL exacto que Apply ejecutaría, sin modificar la BD.
-        Equivalente a Script en SqlPackage.
+        Genera el plan en el momento y lo aplica, esquema por esquema en el orden
+        declarado. Toma un candado para que no haya dos despliegues a la vez y, al
+        terminar, comprueba que un nuevo plan salga vacío.
 
     .PARAMETER Schema
-        Nombre del schema a procesar. Si se omite, procesa todos los schemas
-        definidos en pgschema.yaml. Válido para Plan, Apply, Dump y Script.
+        Limita la operación a un esquema.
 
-    .EXAMPLE
-        Invoke-PgSchema -Init
+    .PARAMETER EnvFile
+        Env file del ambiente (por omisión .env). Producción es explícita.
 
-        Genera pgschema.yaml y .env en el directorio actual.
-
-    .EXAMPLE
-        Invoke-PgSchema -Plan
-
-        Genera plan de migración para TODOS los schemas definidos en pgschema.yaml.
-
-    .EXAMPLE
-        Invoke-PgSchema -Plan -Schema auth
-
-        Genera plan de migración solo para el schema 'auth'.
-
-    .EXAMPLE
-        Invoke-PgSchema -Apply -Schema auth
-
-        Aplica el plan de migración solo para el schema 'auth'.
-
-    .EXAMPLE
-        Invoke-PgSchema -Dump
-
-        Muestra el esquema actual de la BD para todos los schemas.
-
-    .EXAMPLE
-        Invoke-PgSchema -Script -Schema auth
-
-        Genera el SQL que se ejecutaría para el schema 'auth'.
+    .PARAMETER AutoApprove
+        Aplica sin pedir confirmación. Para CI.
 
     .NOTES
-        Requiere:
-        - WSL con Ubuntu (pgschema instalado en /usr/local/bin/)
-        - PostgreSQL accesible desde WSL
-        - Archivos pgschema.yaml y .env configurados (usar -Init para generarlos)
-
-        Author: @ccisnedev
-        Version: 1.1.0
+        Requiere Docker, y gcloud cuando el destino es Cloud SQL.
+        Version: 2.0.0
     #>
     [CmdletBinding(DefaultParameterSetName = 'Plan')]
     param(
-        [Parameter(Mandatory, ParameterSetName = 'Init',
-            HelpMessage = "Genera archivos de configuración (pgschema.yaml y .env)")]
+        [Parameter(Mandatory, ParameterSetName = 'Init')]
         [switch]$Init,
 
-        [Parameter(Mandatory, ParameterSetName = 'Plan',
-            HelpMessage = "Genera plan de migración (dry-run, no modifica la BD)")]
+        [Parameter(Mandatory, ParameterSetName = 'Bootstrap')]
+        [switch]$Bootstrap,
+
+        [Parameter(Mandatory, ParameterSetName = 'Plan')]
         [switch]$Plan,
 
-        [Parameter(Mandatory, ParameterSetName = 'Apply',
-            HelpMessage = "Aplica el plan de migración a la BD")]
+        [Parameter(Mandatory, ParameterSetName = 'Apply')]
         [switch]$Apply,
-
-        [Parameter(Mandatory, ParameterSetName = 'Dump',
-            HelpMessage = "Captura el esquema actual de la BD")]
-        [switch]$Dump,
-
-        [Parameter(Mandatory, ParameterSetName = 'Script',
-            HelpMessage = "Genera script SQL de los cambios sin aplicarlos")]
-        [switch]$Script,
 
         [Parameter(ParameterSetName = 'Plan')]
         [Parameter(ParameterSetName = 'Apply')]
-        [Parameter(ParameterSetName = 'Dump')]
-        [Parameter(ParameterSetName = 'Script')]
         [string]$Schema,
 
-        [Parameter(ParameterSetName = 'Plan',
-            HelpMessage = "Env file with the PostgreSQL credentials (default .env). Production is explicit: -EnvFile .env.production")]
-        [Parameter(ParameterSetName = 'Apply',
-            HelpMessage = "Env file with the PostgreSQL credentials (default .env). Production is explicit: -EnvFile .env.production")]
-        [Parameter(ParameterSetName = 'Dump',
-            HelpMessage = "Env file with the PostgreSQL credentials (default .env).")]
-        [Parameter(ParameterSetName = 'Script',
-            HelpMessage = "Env file with the PostgreSQL credentials (default .env).")]
-        [string]$EnvFile = '.env'
+        [Parameter(ParameterSetName = 'Bootstrap')]
+        [Parameter(ParameterSetName = 'Plan')]
+        [Parameter(ParameterSetName = 'Apply')]
+        [string]$EnvFile = '.env',
+
+        [Parameter(ParameterSetName = 'Bootstrap')]
+        [Parameter(ParameterSetName = 'Apply')]
+        [switch]$AutoApprove
     )
 
-    begin {
-        $ErrorActionPreference = 'Stop'
+    $ErrorActionPreference = 'Stop'
+    Show-MacssBanner -Title 'Invoke-PgSchema'
+
+    if ($Init) {
+        Copy-MacssScaffold -Cmdlet 'Invoke-PgSchema' -Files 'pgschema.yaml', 'pgschema.toml', 'init.sql', '.env.example'
+        Write-Host ''
+        Write-Host '  Siguiente paso: complete pgschema.yaml e init.sql, copie .env.example a .env y ejecute -Bootstrap.' -ForegroundColor Cyan
+        return
     }
-
-    process {
-        # Banner
-        Show-MacssBanner -Title 'Invoke-PgSchema'
-
-        switch ($PSCmdlet.ParameterSetName) {
-            'Init' {
-                Write-Host "  Inicializando configuración pgschema..." -ForegroundColor Cyan
-                Write-Host ""
-                New-PgSchemaConfig
-                Write-Host ""
-                Write-Host "  Configuración creada. Edite los archivos según su entorno:" -ForegroundColor Green
-                Write-Host "    pgschema.yaml → schemas y opciones de migración (versionar)" -ForegroundColor DarkGray
-                Write-Host "    .env          → credenciales PostgreSQL PG* (NO versionar)" -ForegroundColor DarkGray
-                Write-Host ""
-            }
-
-            'Plan' {
-                $resolved = Resolve-PgSchemaTargets -Schema $Schema -EnvFile $EnvFile
-                $config   = $resolved.Config
-                $schemas  = $resolved.Schemas
-                $envVars  = $resolved.EnvVars
-                $database = $resolved.Database
-
-                try {
-                    Write-Host "  Host:     $($envVars['PGHOST']):$($envVars['PGPORT'])" -ForegroundColor Cyan
-                    Write-Host "  Database: $($envVars['PGDATABASE'])" -ForegroundColor Cyan
-                    Write-Host "  Schemas:  $($schemas.name -join ', ')" -ForegroundColor Cyan
-                    Write-Host "  Modo: PLAN (dry-run)" -ForegroundColor Cyan
-                    Write-Host ""
-
-                    foreach ($s in $schemas) {
-                        Write-Host "  ─── Schema: $($s.name) ───" -ForegroundColor Magenta
-                        Write-Host "  File: $($s.file)" -ForegroundColor DarkGray
-                        Write-Host ""
-
-                        $extraArgs = @()
-                        if ($config.plan_options) {
-                            if ($config.plan_options.output_human) {
-                                $extraArgs += '--output-human', $config.plan_options.output_human
-                            }
-                        }
-                        # JSON plan siempre va al archivo del schema
-                        $extraArgs += '--output-json', $s.plan
-
-                        $pgArgs = Build-PgSchemaArgs -Action 'plan' -SchemaEntry $s -EnvVars $envVars -Database $database -ExtraArgs $extraArgs
-
-                        Invoke-PgSchemaWSL -Arguments $pgArgs -Password $envVars['PGPASSWORD']
-
-                        Write-Host ""
-                        Write-Host "  Plan: $($s.plan)" -ForegroundColor DarkGray
-                        Write-Host ""
-                    }
-
-                    Write-Host "  Plan generado exitosamente" -ForegroundColor Green
-                    Write-Host ""
-                }
-                finally {
-                    if ($envVars) { $envVars['PGPASSWORD'] = $null }
-                    [System.GC]::Collect()
-                }
-            }
-
-            'Apply' {
-                $resolved = Resolve-PgSchemaTargets -Schema $Schema -EnvFile $EnvFile
-                $config   = $resolved.Config
-                $schemas  = $resolved.Schemas
-                $envVars  = $resolved.EnvVars
-                $database = $resolved.Database
-
-                try {
-                    Write-Host "  Host:     $($envVars['PGHOST']):$($envVars['PGPORT'])" -ForegroundColor Cyan
-                    Write-Host "  Database: $($envVars['PGDATABASE'])" -ForegroundColor Cyan
-                    Write-Host "  Schemas:  $($schemas.name -join ', ')" -ForegroundColor Cyan
-                    Write-Host "  Modo: APPLY" -ForegroundColor Yellow
-                    Write-Host ""
-
-                    # Confirmación global (salvo auto_approve)
-                    if (-not ($config.apply_options -and $config.apply_options.auto_approve)) {
-                        $confirm = Read-Host "  ¿Aplicar cambios a la BD para [$($schemas.name -join ', ')]? (S/N)"
-                        if ($confirm -notmatch '^[Ss]$') {
-                            Write-Host "  Aplicación cancelada." -ForegroundColor Yellow
-                            return
-                        }
-                    }
-
-                    foreach ($s in $schemas) {
-                        Write-Host "  ─── Schema: $($s.name) ───" -ForegroundColor Magenta
-
-                        $extraArgs = @('--auto-approve')
-
-                        # Determinar si usar --plan o --file
-                        if ($s.plan -and (Test-Path $s.plan)) {
-                            Write-Host "  Usando plan: $($s.plan)" -ForegroundColor Cyan
-                            $extraArgs += '--plan', $s.plan
-                        }
-                        else {
-                            Write-Host "  Sin plan previo, generando sobre la marcha..." -ForegroundColor Yellow
-                        }
-
-                        # Lock timeout
-                        if ($config.apply_options -and $config.apply_options.lock_timeout) {
-                            $extraArgs += '--lock-timeout', $config.apply_options.lock_timeout
-                        }
-
-                        $pgArgs = Build-PgSchemaArgs -Action 'apply' -SchemaEntry $s -EnvVars $envVars -Database $database -ExtraArgs $extraArgs
-
-                        Invoke-PgSchemaWSL -Arguments $pgArgs -Password $envVars['PGPASSWORD']
-
-                        Write-Host ""
-                    }
-
-                    Write-Host "  Migración aplicada exitosamente" -ForegroundColor Green
-                    Write-Host ""
-                }
-                finally {
-                    if ($envVars) { $envVars['PGPASSWORD'] = $null }
-                    [System.GC]::Collect()
-                }
-            }
-
-            'Dump' {
-                $resolved = Resolve-PgSchemaTargets -Schema $Schema -EnvFile $EnvFile
-                $config   = $resolved.Config
-                $schemas  = $resolved.Schemas
-                $envVars  = $resolved.EnvVars
-                $database = $resolved.Database
-
-                try {
-                    Write-Host "  Host:     $($envVars['PGHOST']):$($envVars['PGPORT'])" -ForegroundColor Cyan
-                    Write-Host "  Database: $($envVars['PGDATABASE'])" -ForegroundColor Cyan
-                    Write-Host "  Schemas:  $($schemas.name -join ', ')" -ForegroundColor Cyan
-                    Write-Host "  Modo: DUMP (snapshot)" -ForegroundColor Cyan
-                    Write-Host ""
-
-                    foreach ($s in $schemas) {
-                        Write-Host "  ─── Schema: $($s.name) ───" -ForegroundColor Magenta
-                        Write-Host ""
-
-                        $extraArgs = @()
-                        if ($config.dump_options) {
-                            if ($config.dump_options.multi_file) {
-                                $extraArgs += '--multi-file'
-                                $extraArgs += '--file', $s.file
-                            }
-                            if ($config.dump_options.no_comments) {
-                                $extraArgs += '--no-comments'
-                            }
-                        }
-
-                        $pgArgs = Build-PgSchemaArgs -Action 'dump' -SchemaEntry $s -EnvVars $envVars -Database $database -ExtraArgs $extraArgs
-
-                        Invoke-PgSchemaWSL -Arguments $pgArgs -Password $envVars['PGPASSWORD']
-
-                        Write-Host ""
-                    }
-
-                    Write-Host "  Dump completado" -ForegroundColor Green
-                    Write-Host ""
-                }
-                finally {
-                    if ($envVars) { $envVars['PGPASSWORD'] = $null }
-                    [System.GC]::Collect()
-                }
-            }
-
-            'Script' {
-                $resolved = Resolve-PgSchemaTargets -Schema $Schema -EnvFile $EnvFile
-                $config   = $resolved.Config
-                $schemas  = $resolved.Schemas
-                $envVars  = $resolved.EnvVars
-                $database = $resolved.Database
-
-                try {
-                    Write-Host "  Host:     $($envVars['PGHOST']):$($envVars['PGPORT'])" -ForegroundColor Cyan
-                    Write-Host "  Database: $($envVars['PGDATABASE'])" -ForegroundColor Cyan
-                    Write-Host "  Schemas:  $($schemas.name -join ', ')" -ForegroundColor Cyan
-                    Write-Host "  Modo: SCRIPT SQL" -ForegroundColor Cyan
-                    Write-Host ""
-
-                    foreach ($s in $schemas) {
-                        Write-Host "  ─── Schema: $($s.name) ───" -ForegroundColor Magenta
-
-                        $scriptPath = "$($s.name)/deploy_script_$(Get-Date -Format 'yyyyMMdd_HHmmss').sql"
-
-                        $extraArgs = @('--output-sql', $scriptPath)
-
-                        $pgArgs = Build-PgSchemaArgs -Action 'plan' -SchemaEntry $s -EnvVars $envVars -Database $database -ExtraArgs $extraArgs
-
-                        Invoke-PgSchemaWSL -Arguments $pgArgs -Password $envVars['PGPASSWORD']
-
-                        Write-Host ""
-                        Write-Host "  Script: $scriptPath" -ForegroundColor Green
-                        Write-Host ""
-                    }
-                }
-                finally {
-                    if ($envVars) { $envVars['PGPASSWORD'] = $null }
-                    [System.GC]::Collect()
-                }
-            }
-        }
-    }
-}
-
-<#
-.SYNOPSIS
-    Resuelve la lista de schemas a procesar y carga config + env.
-
-.DESCRIPTION
-    Helper interno que centraliza la validación de prerequisitos,
-    lectura de config, .env y filtrado por -Schema.
-
-.PARAMETER Schema
-    Nombre del schema a filtrar. Si es vacío, retorna todos.
-#>
-function Resolve-PgSchemaTargets {
-    [CmdletBinding()]
-    param(
-        [Parameter()]
-        [string]$Schema,
-
-        [Parameter(ParameterSetName = 'Plan',
-            HelpMessage = "Env file with the PostgreSQL credentials (default .env). Production is explicit: -EnvFile .env.production")]
-        [Parameter(ParameterSetName = 'Apply',
-            HelpMessage = "Env file with the PostgreSQL credentials (default .env). Production is explicit: -EnvFile .env.production")]
-        [Parameter(ParameterSetName = 'Dump',
-            HelpMessage = "Env file with the PostgreSQL credentials (default .env).")]
-        [Parameter(ParameterSetName = 'Script',
-            HelpMessage = "Env file with the PostgreSQL credentials (default .env).")]
-        [string]$EnvFile = '.env'
-    )
-
-    if (-not (Test-Path ".\pgschema.yaml")) { throw "No se encontró pgschema.yaml. Ejecute 'Invoke-PgSchema -Init'." }
-    if (-not (Test-Path ".\.env")) { throw "No se encontró .env. Ejecute 'Invoke-PgSchema -Init'." }
 
     $config = Read-PgSchemaConfig
-    $envConfig = Read-DotEnv -Path ".\.env"
-    $envVars = $envConfig.Env
+    if (-not (Test-Path -LiteralPath $EnvFile)) {
+        throw "No se encontró '$EnvFile'. El env file dice a qué instancia se despliega; vea .env.example."
+    }
+    # Valida de paso que el nombre de la base no venga del env file (ADR 0011).
+    $null = Resolve-PgDbIdentity -ProjectRoot (Get-Location).Path -EnvFile $EnvFile
+    $envVars = (Read-DotEnv -Path $EnvFile).Env
 
-    # Filtrar schemas
+    $schemas = @($config.schemas)
     if ($Schema) {
-        $schemas = @($config.schemas | Where-Object { $_.name -eq $Schema })
+        $schemas = @($schemas | Where-Object { $_.name -eq $Schema })
         if ($schemas.Count -eq 0) {
-            $available = ($config.schemas | ForEach-Object { $_.name }) -join ', '
-            throw "Schema '$Schema' no encontrado en pgschema.yaml. Disponibles: $available"
+            throw "El esquema '$Schema' no está en pgschema.yaml. Disponibles: $(@($config.schemas.name) -join ', ')"
         }
     }
-    else {
-        $schemas = @($config.schemas)
-    }
 
-    return @{
-        Config   = $config
-        Schemas  = $schemas
-        EnvVars  = $envVars
-        Database = (Resolve-PgDbIdentity -ProjectRoot (Get-Location).Path -EnvFile $EnvFile).Name
+    $mode   = $PSCmdlet.ParameterSetName
+    $target = Resolve-PgSchemaTarget -EnvVars $envVars -EnvFile $EnvFile -Init:$Bootstrap
+
+    Write-Host "  Destino:  $($target.Label)  (desde '$EnvFile')" -ForegroundColor Cyan
+    Write-Host "  Base:     $($config.database)" -ForegroundColor Cyan
+    Write-Host "  Usuario:  $($target.User)" -ForegroundColor Cyan
+    if ($mode -ne 'Bootstrap') { Write-Host "  Esquemas: $($schemas.name -join ', ')" -ForegroundColor Cyan }
+    Write-Host "  Modo:     $($mode.ToUpper())" -ForegroundColor $(if ($mode -eq 'Plan') { 'Cyan' } else { 'Yellow' })
+    Write-Host ''
+
+    $session = $null
+    try {
+        if ($mode -eq 'Bootstrap') {
+            if (-not $config.init) { throw "pgschema.yaml no declara 'init' (el script de inicialización)." }
+            if (-not (Test-Path -LiteralPath $config.init)) { throw "No existe el script de inicialización '$($config.init)'." }
+            if (-not (Confirm-MacssChange -Action "Inicializar '$($config.database)' en '$($target.Label)' con $($config.init)" -AutoApprove:$AutoApprove)) {
+                Write-Host '  Cancelado.' -ForegroundColor Yellow
+                return
+            }
+
+            $session = New-PgSchemaSession -Config $config -Target $target -SourceDir (Get-Location).Path
+            $cp = Invoke-PgSchemaDocker -Arguments @('cp', (Join-Path $session.Stage $config.init), "$($session.Plan):/tmp/init.sql")
+            if ($cp.ExitCode -ne 0) { throw "No se pudo copiar $($config.init): $($cp.Output -join ' ')" }
+
+            # Variables de psql que el script recibe, tomadas del env file. Las que el
+            # ambiente no define no se pasan (por ejemplo, las contraseñas en la nube).
+            $vars = @()
+            if ($config.init_vars) {
+                foreach ($name in $config.init_vars.Keys) {
+                    $value = $envVars[$config.init_vars[$name]]
+                    if ($value) { $vars += "$name=$value" }
+                }
+            }
+            $r = Invoke-PgSchemaSql -Session $session -File '/tmp/init.sql' -Variables $vars
+            $r.Output | ForEach-Object { Write-Host "  $_" }
+            Write-Host ''
+            Write-Host '  Inicialización aplicada.' -ForegroundColor Green
+            return
+        }
+
+        $session = New-PgSchemaSession -Config $config -Target $target -SourceDir (Get-Location).Path
+
+        if ($mode -eq 'Apply') { Lock-PgSchemaDeploy -Session $session }
+
+        # Se planifican todos antes de tocar el primero, para que un error en el último
+        # esquema no se descubra con los anteriores ya aplicados. Un esquema que depende
+        # de objetos que otro todavía no creó no se puede planificar hasta aplicar ese
+        # otro: queda diferido y su plan se ve en el momento de aplicarlo.
+        $pending  = @()
+        $deferred = @()
+        $risky    = @()
+        foreach ($s in $schemas) {
+            Write-Host "  ─── $($s.name) ───" -ForegroundColor Magenta
+            $r = Invoke-PgSchemaTool -Session $session -Action plan -SchemaEntry $s -ExtraArgs @('--output-human', 'stdout')
+            # Solo se difiere por una causa: el esquema referencia una tabla de otro esquema
+            # que todavía no existe en el destino y que un esquema anterior va a crear.
+            # Cualquier otro fallo del plan es un error y detiene todo antes de aplicar.
+            $missingTable = Get-PgSchemaMissingReference -Output $r.Output
+            $canDefer = $r.ExitCode -ne 0 -and $missingTable -and ($pending.name -contains ($missingTable -split '\.')[0])
+            if (-not $canDefer) { $r.Output | ForEach-Object { Write-Host "  $_" } }
+            Write-Host ''
+            if ($r.ExitCode -ne 0) {
+                if (-not $canDefer) { throw "pgschema plan falló en el esquema '$($s.name)' (código $($r.ExitCode))." }
+                Write-Host "  '$($s.name)' referencia '$missingTable', que todavía no existe: se planifica después de aplicar $($pending.name -join ', ')." -ForegroundColor Yellow
+                Write-Host ''
+                $deferred += $s.name
+                $pending  += $s
+                continue
+            }
+            if (-not (Test-PgSchemaPlanEmpty -Output $r.Output)) {
+                $pending += $s
+                Get-PgSchemaRiskyStep -Output $r.Output | ForEach-Object {
+                    $risky += [pscustomobject]@{ Esquema = $s.name; Motivo = $_.Motivo; Sentencia = $_.Sentencia }
+                }
+            }
+        }
+
+        if ($risky.Count -gt 0) {
+            Write-Host "  ─── Pasos que pueden perder datos o acceso: $($risky.Count) ───" -ForegroundColor Red
+            foreach ($x in $risky) {
+                Write-Host "  [$($x.Esquema)] $($x.Motivo): $($x.Sentencia)" -ForegroundColor Red
+            }
+            Write-Host ''
+        }
+
+        if ($pending.Count -eq 0) {
+            Write-Host '  Sin cambios: la base ya coincide con el repositorio.' -ForegroundColor Green
+            return
+        }
+        Write-Host "  Con cambios: $($pending.name -join ', ')" -ForegroundColor Yellow
+        if ($deferred.Count -gt 0) {
+            Write-Host "  Plan diferido (se verá al aplicar): $($deferred -join ', ')" -ForegroundColor Yellow
+        }
+        if ($mode -eq 'Plan') { return }
+
+        if (-not (Confirm-MacssChange -Action "Aplicar a '$($config.database)' en '$($target.Label)': $($pending.name -join ', ')" -AutoApprove:$AutoApprove)) {
+            Write-Host '  Cancelado.' -ForegroundColor Yellow
+            return
+        }
+        Write-Host ''
+
+        $applyArgs = @('--auto-approve')
+        if ($config.lock_timeout) { $applyArgs += '--lock-timeout', [string]$config.lock_timeout }
+
+        $done = @()
+        foreach ($s in $pending) {
+            Write-Host "  ─── aplicando $($s.name) ───" -ForegroundColor Magenta
+            $r = Invoke-PgSchemaTool -Session $session -Action apply -SchemaEntry $s -ExtraArgs $applyArgs
+            $r.Output | ForEach-Object { Write-Host "  $_" }
+            Write-Host ''
+            if ($r.ExitCode -ne 0) {
+                # pgschema no aplica todo en una transacción: se dice qué quedó hecho.
+                $doneText = if ($done.Count) { $done -join ', ' } else { 'ninguno' }
+                throw "pgschema apply falló en '$($s.name)'. Esquemas ya aplicados: $doneText. '$($s.name)' puede haber quedado a medias: revise con -Plan."
+            }
+            $done += $s.name
+        }
+
+        # Verificación: un plan nuevo debe salir vacío, y lo que el plan no ve se consulta.
+        $problems = @()
+        foreach ($s in $pending) {
+            $r = Invoke-PgSchemaTool -Session $session -Action plan -SchemaEntry $s -ExtraArgs @('--output-human', 'stdout')
+            if ($r.ExitCode -ne 0 -or -not (Test-PgSchemaPlanEmpty -Output $r.Output)) {
+                $problems += "El esquema '$($s.name)' sigue con cambios pendientes después de aplicar."
+            }
+        }
+        $problems += @(Test-PgSchemaPostApply -Session $session -Schemas @($pending.name))
+
+        if ($problems.Count -gt 0) {
+            $problems | ForEach-Object { Write-Host "  ✗ $_" -ForegroundColor Red }
+            throw "Se aplicó, pero la verificación encontró $($problems.Count) problema(s)."
+        }
+        Write-Host "  Aplicado y verificado: $($done -join ', ')" -ForegroundColor Green
+    }
+    finally {
+        Remove-PgSchemaSession -Session $session
+        Write-Host ''
     }
 }

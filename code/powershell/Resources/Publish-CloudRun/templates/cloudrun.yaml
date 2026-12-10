@@ -1,0 +1,26 @@
+# cloudrun.yaml: identidad del servicio y cómo se despliega.
+# Generado por: Publish-CloudRun -Init
+#
+# Este archivo SÍ se versiona y no cambia por ambiente. A qué proyecto se apunta y con
+# quién lo dice el env file (-EnvFile).
+
+# Nombre del servicio de Cloud Run. Forma parte del nombre de cada revisión.
+service: <servicio>
+
+# Plantilla del servicio completo (YAML de Knative). Sus valores entre llaves salen del env file.
+template: deploy/service.yaml
+
+# Dockerfile y contexto de construcción de la imagen. Opcionales (por omisión
+# 'Dockerfile' y '.').
+dockerfile: Dockerfile
+context: .
+
+# Archivo de donde se lee la versión de la aplicación: pubspec.yaml o package.json.
+version_file: pubspec.yaml
+
+# Qué debe responder la revisión candidata antes de recibir tráfico. Cada ruta debe
+# devolver 2xx. Sin esta lista se verifica '/'.
+verify:
+  - path: /health
+    version: true        # el campo `version` de la respuesta debe ser el que se despliega
+  # - path: /<ruta>      # una consulta real que toque la base u otra dependencia

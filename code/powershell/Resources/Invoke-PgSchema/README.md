@@ -1,0 +1,142 @@
+# Invoke-PgSchema
+
+Despliega esquemas PostgreSQL de forma declarativa con [pgschema](https://github.com/pgplex/pgschema):
+los archivos SQL del repositorio dicen cómo debe quedar la base, y el cmdlet calcula y aplica la
+diferencia. Hace lo mismo a mano y en CI; lo único que cambia entre ambientes es el env file.
+Las decisiones de diseño están en el ADR 0019.
+
+## Uso
+
+Desde la carpeta de la base (la que contiene `pgschema.yaml`, por ejemplo `code/db`):
+
+```powershell
+Invoke-PgSchema -Init                                    # genera los archivos del proyecto
+Invoke-PgSchema -Bootstrap -EnvFile .env.production      # roles, dueños y esquemas (una vez por ambiente)
+Invoke-PgSchema -Plan      -EnvFile .env.production      # qué cambiaría; no modifica nada
+Invoke-PgSchema -Apply     -EnvFile .env.production      # aplica, pide confirmación
+Invoke-PgSchema -Apply     -EnvFile .env.production -AutoApprove   # sin confirmación (CI)
+Invoke-PgSchema -Plan -Schema <esquema>                  # limita a un esquema
+```
+
+| Modo | Qué hace | `-AutoApprove` | `-Schema` | `-EnvFile` |
+|---|---|---|---|---|
+| `-Init` | Copia al directorio actual las plantillas, sin sobrescribir. No toca la red. | no | no | no |
+| `-Bootstrap` | Ejecuta `init.sql` con el administrador de la instancia. Idempotente. | sí | no | sí |
+| `-Plan` | Muestra el plan de cada esquema. Es el modo por omisión. | no | sí | sí |
+| `-Apply` | Planifica, aplica en el orden declarado y verifica. | sí | sí | sí |
+
+Los modos son excluyentes. `-Dump`, `-Script` y la ejecución por WSL ya no existen.
+
+## Requisitos
+
+- **Docker.** pgschema, la base de planificación y el proxy corren en contenedores efímeros
+  dentro de una red propia de cada invocación. No hay que instalar pgschema ni PostgreSQL.
+- **gcloud**, solo cuando el destino es Cloud SQL. La identidad actual de gcloud necesita
+  permiso para suplantar la cuenta de despliegue (`roles/iam.serviceAccountTokenCreator`).
+- Módulo `powershell-yaml`.
+
+## Archivos del proyecto
+
+`-Init` genera estas plantillas (con marcadores `<...>` que hay que completar):
+
+| Archivo | Se versiona | Contenido |
+|---|---|---|
+| `pgschema.yaml` | sí | Nombre de la base, imagen de pgschema fijada por digest, `owner_role`, script `init`, `lock_timeout`, lista ordenada de `schemas` y `init_vars`. |
+| `pgschema.toml` | sí | Configuración de pgschema. La plantilla lista todos los esquemas en `[ignore]` para que las claves foráneas entre esquemas se resuelvan al planificar. |
+| `init.sql` | sí | Lo que pgschema no gestiona: roles, dueños, esquemas y permisos de esquema. Debe ser idempotente. |
+| `.env.example` | sí | Contrato del env file. |
+| `.env`, `.env.production` | **no** | Un env file por ambiente. |
+
+Claves de `pgschema.yaml`:
+
+| Clave | Obligatoria | Descripción |
+|---|---|---|
+| `database` | sí | Nombre de la base. Es identidad del proyecto y no puede venir del env file (ADR 0011). |
+| `image` | sí | Imagen de pgschema con digest (`imagen@sha256:<64 hex>`). Una etiqueta se rechaza. |
+| `schemas` | sí | Lista de `name` y `file`, en orden de dependencia: un esquema que referencia a otro va después. |
+| `plan_image` | no | Imagen del PostgreSQL de planificación. Por omisión `postgres:16`. |
+| `proxy_image` | no | Imagen del Cloud SQL Auth Proxy. Por omisión una versión fijada en el módulo. |
+| `owner_role` | no | Si se declara, tras aplicar se verifica que ningún objeto tenga otro dueño. |
+| `init` | para `-Bootstrap` | Ruta del script de inicialización. |
+| `init_vars` | no | Variables de psql para `init.sql` y la clave del env file de donde sale cada una. Las que el ambiente no define no se pasan. |
+| `lock_timeout` | no | Se pasa a `pgschema apply --lock-timeout`. |
+
+## Contrato del env file
+
+El env file dice a qué instancia se apunta y con qué usuario. Es uno de dos destinos, nunca ambos.
+
+**PostgreSQL directo (DEV o instancia propia)**
+
+| Clave | Descripción |
+|---|---|
+| `PGHOST` | Servidor. `localhost`, `127.0.0.1` y `::1` se traducen al anfitrión de Docker. |
+| `PGPORT` | Puerto (por omisión 5432). |
+| `PGUSER`, `PGPASSWORD` | Usuario de despliegue. |
+
+**Cloud SQL**
+
+| Clave | Descripción |
+|---|---|
+| `CLOUDSQL_INSTANCE` | `<proyecto>:<region>:<instancia>`. Excluyente con `PGHOST`. |
+| `DEPLOY_SERVICE_ACCOUNT` | Cuenta que suplanta quien despliega (una persona o CI). |
+| `PGUSER` | Usuario IAM de la base (`<cuenta>@<proyecto>.iam`). No hay contraseña. |
+
+**Solo para `-Bootstrap`** (administrador de la instancia, en ambos destinos)
+
+| Clave | Descripción |
+|---|---|
+| `PGINIT_USER` | Administrador. |
+| `PGINIT_PASSWORD` | Su contraseña (DEV). |
+| `PGINIT_PASSWORD_SECRET` | Alternativa para la nube: `projects/<proyecto>/secrets/<secreto>/versions/<n>`, leído con la identidad actual de gcloud. |
+| `PGINIT_APP_USER`, `PGINIT_APP_PASSWORD` | Valores que `init_vars` puede enviar al script. |
+
+## Cómo se conecta a Cloud SQL
+
+El cmdlet levanta un Cloud SQL Auth Proxy en un contenedor con un token de acceso de la cuenta
+de despliegue suplantada, y usa ese mismo token como contraseña del usuario IAM. Al terminar
+elimina los contenedores y la red. Todo el flujo es igual para una persona y para CI.
+
+## Qué hace `-Apply`
+
+1. Levanta la sesión (red, base de planificación, proxy si corresponde) y espera a que el destino responda.
+2. Toma un candado consultivo: si hay otro despliegue sobre la misma base, falla.
+3. Planifica todos los esquemas antes de aplicar el primero. Un esquema que depende de otro que
+   todavía no existe no se puede planificar: queda diferido y su plan se ve al aplicarlo.
+4. Lista aparte los pasos que pueden perder datos o acceso (`DROP`, `DROP COLUMN`, cambio de
+   tipo, `REVOKE`, `TRUNCATE`, `DELETE FROM`). La lista es informativa y no frena nada: el control
+   es la revisión del plan real.
+5. Pide confirmación (salvo `-AutoApprove`) y aplica esquema por esquema en el orden declarado.
+
+## Qué verifica después de aplicar
+
+- Un plan nuevo de cada esquema aplicado debe salir vacío.
+- No debe haber índices inválidos (por ejemplo un `CREATE INDEX CONCURRENTLY` que falló a medias).
+- Si hay `owner_role`, ningún objeto de los esquemas aplicados tiene otro dueño.
+
+Si algo falla, el cmdlet termina con error y nombra el problema.
+
+## En un workflow
+
+```yaml
+- name: db
+  shell: pwsh
+  working-directory: code/db
+  run: |
+    Import-Module macss-devops -Force
+    Invoke-PgSchema -Apply -EnvFile .env.production -AutoApprove
+```
+
+El env file llega como secreto del environment (ADR 0015): el job lo escribe en
+`code/db/.env.production` antes de este paso. No se indica cuenta de servicio en la
+autenticación del job: el cmdlet suplanta `DEPLOY_SERVICE_ACCOUNT`, igual que una persona.
+
+## Límites conocidos
+
+- El token de Cloud SQL dura una hora: es el techo de duración de un despliegue.
+- Cada esquema se aplica en una transacción, pero el conjunto no. Si falla el segundo, el
+  primero ya quedó aplicado; el mensaje de error dice cuáles. Se corrige y se repite `-Apply`.
+- El candado es consultivo: protege contra otro `Invoke-PgSchema`, no contra otras herramientas.
+- Un renombrado aparece en el plan como `DROP` más `ADD`, porque así lo ejecuta pgschema.
+- pgschema no gestiona roles ni permisos de esquema: eso es `-Bootstrap`.
+- La lista de pasos de riesgo no evalúa sentencias dentro de cuerpos de función entre `$$`
+  o `$nombre$`: son código que se guarda, no pasos del plan.
