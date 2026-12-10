@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [8.1.2] - 2026-12-10
+
+### Fixed
+
+- `Invoke-PgSchema`: un esquema con vistas o funciones SQL que leen objetos de otro esquema fallaba al planificar con "relation ... does not exist", porque la base de planificación estaba vacía. Ahora parte con la estructura del destino (sin datos, dueños ni permisos) y se actualiza después de aplicar cada esquema.
+- `Invoke-PgSchema`: el plan diferido cubre también ese caso cuando el objeto lo crea un esquema anterior del mismo despliegue.
+
 ## [8.1.1] - 2026-12-10
 
 ### Fixed

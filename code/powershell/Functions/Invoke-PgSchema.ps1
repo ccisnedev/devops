@@ -159,6 +159,10 @@
 
         if ($mode -eq 'Apply') { Lock-PgSchemaDeploy -Session $session }
 
+        # La base de planificación parte con la estructura del destino, para que las
+        # referencias entre esquemas (vistas, funciones SQL) se resuelvan.
+        Sync-PgSchemaPlanDatabase -Session $session
+
         # Se planifican todos antes de tocar el primero, para que un error en el último
         # esquema no se descubra con los anteriores ya aplicados. Un esquema que depende
         # de objetos que otro todavía no creó no se puede planificar hasta aplicar ese
@@ -169,7 +173,7 @@
         foreach ($s in $schemas) {
             Write-Host "  ─── $($s.name) ───" -ForegroundColor Magenta
             $r = Invoke-PgSchemaTool -Session $session -Action plan -SchemaEntry $s -ExtraArgs @('--output-human', 'stdout')
-            # Solo se difiere por una causa: el esquema referencia una tabla de otro esquema
+            # Solo se difiere por una causa: el esquema referencia un objeto de otro esquema
             # que todavía no existe en el destino y que un esquema anterior va a crear.
             # Cualquier otro fallo del plan es un error y detiene todo antes de aplicar.
             $missingTable = Get-PgSchemaMissingReference -Output $r.Output
@@ -231,7 +235,10 @@
                 throw "pgschema apply falló en '$($s.name)'. Esquemas ya aplicados: $doneText. '$($s.name)' puede haber quedado a medias: revise con -Plan."
             }
             $done += $s.name
+            # El siguiente esquema puede leer lo que este acaba de crear.
+            if ($done.Count -lt $pending.Count) { Sync-PgSchemaPlanDatabase -Session $session }
         }
+        Sync-PgSchemaPlanDatabase -Session $session
 
         # Verificación: un plan nuevo debe salir vacío, y lo que el plan no ve se consulta.
         $problems = @()
