@@ -1,0 +1,460 @@
+# PgSchemaHelpers.Tests.ps1
+# ADR 0019: lógica pura de Invoke-PgSchema. Sin Docker, sin gcloud, sin red.
+# Cubre la lectura de pgschema.yaml, la resolución del destino desde el env file,
+# la detección de plan vacío, la lista de pasos de riesgo y la cadena de conexión.
+
+BeforeAll {
+    Import-Module "$PSScriptRoot/../macss-devops.psd1" -Force
+    Import-Module powershell-yaml -ErrorAction Stop
+
+    $script:digest = 'pgplex/pgschema@sha256:' + ('a' * 64)
+
+    # Crea una carpeta temporal con los archivos de esquema y un pgschema.yaml con el texto dado.
+    function New-PgSchemaFixture {
+        param([string]$Yaml, [string[]]$Files = @('catalogo/main.sql', 'ventas/main.sql'))
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ("pgs-test-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        foreach ($f in $Files) {
+            $full = Join-Path $dir $f
+            New-Item -ItemType Directory -Path (Split-Path $full) -Force | Out-Null
+            Set-Content -LiteralPath $full -Value '-- vacío'
+        }
+        Set-Content -LiteralPath (Join-Path $dir 'pgschema.yaml') -Value $Yaml
+        return $dir
+    }
+
+    function Read-ConfigIn {
+        param([string]$Dir)
+        Push-Location $Dir
+        try { InModuleScope macss-devops { Read-PgSchemaConfig } }
+        finally { Pop-Location }
+    }
+
+    $script:validYaml = @"
+database: demo
+image: $($script:digest)
+schemas:
+  - name: catalogo
+    file: catalogo/main.sql
+  - name: ventas
+    file: ventas/main.sql
+"@
+}
+
+AfterAll {
+    Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'pgs-test-*' -Directory -ErrorAction SilentlyContinue |
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+Describe 'Read-PgSchemaConfig' {
+
+    It 'lee una configuración válida y conserva el orden de los esquemas' {
+        $dir = New-PgSchemaFixture -Yaml $script:validYaml
+        $config = Read-ConfigIn $dir
+        $config.database | Should -Be 'demo'
+        @($config.schemas).Count | Should -Be 2
+        @($config.schemas.name) | Should -Be @('catalogo', 'ventas')
+    }
+
+    It 'respeta un orden de dependencia distinto del alfabético' {
+        $yaml = @"
+database: demo
+image: $($script:digest)
+schemas:
+  - name: zeta
+    file: z/main.sql
+  - name: alfa
+    file: a/main.sql
+  - name: medio
+    file: m/main.sql
+"@
+        $dir = New-PgSchemaFixture -Yaml $yaml -Files @('z/main.sql', 'a/main.sql', 'm/main.sql')
+        @((Read-ConfigIn $dir).schemas.name) | Should -Be @('zeta', 'alfa', 'medio')
+    }
+
+    It 'aplica las imágenes de planificación y de proxy por omisión' {
+        $dir = New-PgSchemaFixture -Yaml $script:validYaml
+        $config = Read-ConfigIn $dir
+        $config.plan_image | Should -Be 'postgres:16'
+        $config.proxy_image | Should -Match '^gcr\.io/cloud-sql-connectors/cloud-sql-proxy:'
+    }
+
+    It 'conserva plan_image y proxy_image cuando el archivo los declara' {
+        $dir = New-PgSchemaFixture -Yaml ($script:validYaml + "`nplan_image: postgres:17`nproxy_image: ejemplo/proxy:1.0`n")
+        $config = Read-ConfigIn $dir
+        $config.plan_image | Should -Be 'postgres:17'
+        $config.proxy_image | Should -Be 'ejemplo/proxy:1.0'
+    }
+
+    It 'falla si no existe pgschema.yaml' {
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ("pgs-test-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        { Read-ConfigIn $dir } | Should -Throw "*No se encontró*pgschema.yaml*"
+    }
+
+    It "falla nombrando la clave obligatoria '<Key>' cuando falta" -ForEach @(
+        @{ Key = 'database'; Yaml = "image: $($script:digest)`nschemas:`n  - name: a`n    file: catalogo/main.sql`n" }
+        @{ Key = 'image'; Yaml = "database: demo`nschemas:`n  - name: a`n    file: catalogo/main.sql`n" }
+    ) {
+        $dir = New-PgSchemaFixture -Yaml $Yaml
+        { Read-ConfigIn $dir } | Should -Throw "*no declara '$Key'*"
+    }
+
+    It 'rechaza una imagen con etiqueta en lugar de digest' {
+        $yaml = $script:validYaml -replace '@sha256:[0-9a-f]{64}', ':1.0.0'
+        $dir = New-PgSchemaFixture -Yaml $yaml
+        { Read-ConfigIn $dir } | Should -Throw '*digest*'
+    }
+
+    It 'rechaza un digest que no tiene 64 caracteres hexadecimales' {
+        $yaml = $script:validYaml -replace '@sha256:[0-9a-f]{64}', '@sha256:abc123'
+        $dir = New-PgSchemaFixture -Yaml $yaml
+        { Read-ConfigIn $dir } | Should -Throw '*digest*'
+    }
+
+    It 'falla si no hay lista de esquemas' {
+        $dir = New-PgSchemaFixture -Yaml "database: demo`nimage: $($script:digest)`n"
+        { Read-ConfigIn $dir } | Should -Throw "*schemas*"
+    }
+
+    It 'falla si un esquema no tiene name' {
+        $dir = New-PgSchemaFixture -Yaml "database: demo`nimage: $($script:digest)`nschemas:`n  - file: catalogo/main.sql`n"
+        { Read-ConfigIn $dir } | Should -Throw "*debe tener 'name'*"
+    }
+
+    It 'falla si un esquema no tiene file, nombrando el esquema' {
+        $dir = New-PgSchemaFixture -Yaml "database: demo`nimage: $($script:digest)`nschemas:`n  - name: catalogo`n"
+        { Read-ConfigIn $dir } | Should -Throw "*'catalogo'*no tiene 'file'*"
+    }
+
+    It 'falla si el archivo de un esquema no existe, nombrando esquema y ruta' {
+        $dir = New-PgSchemaFixture -Yaml $script:validYaml -Files @('catalogo/main.sql')
+        { Read-ConfigIn $dir } | Should -Throw "*'ventas'*ventas/main.sql*no existe*"
+    }
+}
+
+Describe 'Resolve-PgSchemaTarget' {
+
+    BeforeAll {
+        function Resolve-Target {
+            param([hashtable]$EnvVars, [switch]$Init)
+            InModuleScope macss-devops -Parameters @{ V = $EnvVars; I = [bool]$Init } {
+                param($V, $I)
+                Resolve-PgSchemaTarget -EnvVars $V -EnvFile '.env.test' -Init:$I
+            }
+        }
+    }
+
+    Context 'modo directo' {
+        It 'devuelve el destino con puerto por omisión 5432' {
+            $t = Resolve-Target @{ PGHOST = 'db.ejemplo.test'; PGUSER = 'deploy'; PGPASSWORD = 'secreto' }
+            $t.Kind | Should -Be 'direct'
+            $t.Host | Should -Be 'db.ejemplo.test'
+            $t.Port | Should -Be '5432'
+            $t.User | Should -Be 'deploy'
+            $t.Password | Should -Be 'secreto'
+            $t.Iam | Should -BeFalse
+            $t.Label | Should -Be 'db.ejemplo.test:5432'
+        }
+
+        It 'respeta PGPORT' {
+            (Resolve-Target @{ PGHOST = 'db.ejemplo.test'; PGPORT = '5439'; PGUSER = 'u' }).Port | Should -Be '5439'
+        }
+
+        It "traduce '<Local>' al anfitrión de Docker pero conserva la etiqueta original" -ForEach @(
+            @{ Local = 'localhost' }, @{ Local = '127.0.0.1' }, @{ Local = '::1' }
+        ) {
+            $t = Resolve-Target @{ PGHOST = $Local; PGPORT = '5439'; PGUSER = 'u' }
+            $t.Host | Should -Be 'host.docker.internal'
+            $t.Label | Should -Be "${Local}:5439"
+        }
+
+        It 'falla si no hay PGUSER' {
+            { Resolve-Target @{ PGHOST = 'h' } } | Should -Throw "*no define PGUSER*"
+        }
+
+        It 'falla si no define ni CLOUDSQL_INSTANCE ni PGHOST' {
+            { Resolve-Target @{ PGUSER = 'u' } } | Should -Throw '*CLOUDSQL_INSTANCE*PGHOST*'
+        }
+    }
+
+    Context 'modo Cloud SQL' {
+        BeforeAll {
+            $script:cloud = @{
+                CLOUDSQL_INSTANCE      = 'proyecto:region:instancia'
+                DEPLOY_SERVICE_ACCOUNT = 'deploy@proyecto.iam.gserviceaccount.com'
+                PGUSER                 = 'deploy@proyecto.iam'
+            }
+        }
+
+        It 'devuelve un destino Cloud SQL con autenticación IAM y sin contraseña' {
+            $t = Resolve-Target $script:cloud
+            $t.Kind | Should -Be 'cloudsql'
+            $t.Instance | Should -Be 'proyecto:region:instancia'
+            $t.Label | Should -Be 'proyecto:region:instancia'
+            $t.ServiceAccount | Should -Be 'deploy@proyecto.iam.gserviceaccount.com'
+            $t.User | Should -Be 'deploy@proyecto.iam'
+            $t.Iam | Should -BeTrue
+            $t.Password | Should -BeNullOrEmpty
+        }
+
+        It 'falla si define CLOUDSQL_INSTANCE y PGHOST a la vez' {
+            $e = $script:cloud.Clone(); $e['PGHOST'] = 'otro'
+            { Resolve-Target $e } | Should -Throw '*CLOUDSQL_INSTANCE y PGHOST a la vez*'
+        }
+
+        It "rechaza una instancia mal formada '<Valor>'" -ForEach @(
+            @{ Valor = 'solo-instancia' }, @{ Valor = 'proyecto:region' }, @{ Valor = 'a:b:c:d' }
+        ) {
+            $e = $script:cloud.Clone(); $e['CLOUDSQL_INSTANCE'] = $Valor
+            { Resolve-Target $e } | Should -Throw '*<proyecto>:<region>:<instancia>*'
+        }
+
+        It 'falla si falta DEPLOY_SERVICE_ACCOUNT' {
+            $e = $script:cloud.Clone(); $e.Remove('DEPLOY_SERVICE_ACCOUNT')
+            { Resolve-Target $e } | Should -Throw '*DEPLOY_SERVICE_ACCOUNT*'
+        }
+
+        It 'falla si falta PGUSER' {
+            $e = $script:cloud.Clone(); $e.Remove('PGUSER')
+            { Resolve-Target $e } | Should -Throw '*PGUSER*'
+        }
+    }
+
+    Context '-Init' {
+        It 'usa PGINIT_USER y PGINIT_PASSWORD en modo directo' {
+            $t = Resolve-Target -Init @{ PGHOST = 'h'; PGUSER = 'deploy'; PGINIT_USER = 'postgres'; PGINIT_PASSWORD = 'admin' }
+            $t.User | Should -Be 'postgres'
+            $t.Password | Should -Be 'admin'
+        }
+
+        It 'falla si falta PGINIT_USER aunque exista PGUSER' {
+            { Resolve-Target -Init @{ PGHOST = 'h'; PGUSER = 'deploy'; PGINIT_PASSWORD = 'x' } } | Should -Throw '*PGINIT_USER*'
+        }
+
+        It 'falla si no hay PGINIT_PASSWORD ni PGINIT_PASSWORD_SECRET' {
+            { Resolve-Target -Init @{ PGHOST = 'h'; PGINIT_USER = 'postgres' } } |
+                Should -Throw '*PGINIT_PASSWORD*PGINIT_PASSWORD_SECRET*'
+        }
+
+        It 'rechaza un PGINIT_PASSWORD_SECRET con forma inválida sin llamar a gcloud' {
+            $e = @{ PGHOST = 'h'; PGINIT_USER = 'postgres'; PGINIT_PASSWORD_SECRET = 'mi-secreto' }
+            { Resolve-Target -Init $e } | Should -Throw '*projects/<proyecto>/secrets/<secreto>/versions/<n>*'
+        }
+
+        It 'en Cloud SQL entra como administrador con contraseña, sin IAM' {
+            $e = @{
+                CLOUDSQL_INSTANCE      = 'p:r:i'
+                DEPLOY_SERVICE_ACCOUNT = 'deploy@p.iam.gserviceaccount.com'
+                PGINIT_USER            = 'postgres'
+                PGINIT_PASSWORD        = 'admin'
+            }
+            $t = Resolve-Target -Init $e
+            $t.Kind | Should -Be 'cloudsql'
+            $t.User | Should -Be 'postgres'
+            $t.Iam | Should -BeFalse
+            $t.Password | Should -Be 'admin'
+        }
+    }
+}
+
+Describe 'Test-PgSchemaPlanEmpty' {
+
+    BeforeAll {
+        function Test-Empty { param([string[]]$Lines) InModuleScope macss-devops -Parameters @{ L = $Lines } { param($L) Test-PgSchemaPlanEmpty -Output $L } }
+    }
+
+    It 'es verdadero cuando pgschema informa que no hay cambios' {
+        Test-Empty @('No changes detected.') | Should -BeTrue
+    }
+
+    It 'tolera sangría y líneas previas' {
+        Test-Empty @('Loading schema...', '   No changes detected for schema catalogo') | Should -BeTrue
+    }
+
+    It 'es falso cuando el plan propone cambios' {
+        Test-Empty @('Plan: 1 to add.', '', 'CREATE TABLE t (id int);') | Should -BeFalse
+    }
+
+    It 'es falso con la salida vacía' {
+        InModuleScope macss-devops { Test-PgSchemaPlanEmpty -Output @() } | Should -BeFalse
+        InModuleScope macss-devops { Test-PgSchemaPlanEmpty -Output '' } | Should -BeFalse
+    }
+
+    It 'no toma como vacío un texto que menciona la frase dentro de una sentencia' {
+        Test-Empty @('COMMENT ON TABLE t IS ''No changes detected''') | Should -BeFalse
+    }
+}
+
+Describe 'Get-PgSchemaRiskyStep' {
+
+    BeforeAll {
+        function Get-Risky { param([string[]]$Lines) @(InModuleScope macss-devops -Parameters @{ L = $Lines } { param($L) Get-PgSchemaRiskyStep -Output $L }) }
+    }
+
+    It "reporta '<Motivo>' para: <Sql>" -ForEach @(
+        @{ Motivo = 'borra un objeto'; Sql = 'DROP TABLE catalogo.producto;' }
+        @{ Motivo = 'borra un objeto'; Sql = 'DROP TABLE IF EXISTS catalogo.producto;' }
+        @{ Motivo = 'borra un objeto'; Sql = 'DROP SCHEMA viejo CASCADE;' }
+        @{ Motivo = 'borra un objeto'; Sql = 'DROP VIEW v;' }
+        @{ Motivo = 'borra un objeto'; Sql = 'DROP MATERIALIZED VIEW mv;' }
+        @{ Motivo = 'borra un objeto'; Sql = 'DROP SEQUENCE s;' }
+        @{ Motivo = 'borra un objeto'; Sql = 'DROP TYPE estado;' }
+        @{ Motivo = 'borra un objeto'; Sql = 'DROP FUNCTION f();' }
+        @{ Motivo = 'borra un objeto'; Sql = 'DROP INDEX idx_producto;' }
+        @{ Motivo = 'borra una columna'; Sql = 'ALTER TABLE producto DROP COLUMN precio;' }
+        @{ Motivo = 'borra una restricción'; Sql = 'ALTER TABLE producto DROP CONSTRAINT fk_cat;' }
+        @{ Motivo = 'cambia un tipo de columna'; Sql = 'ALTER TABLE producto ALTER COLUMN precio TYPE numeric(12,2);' }
+        @{ Motivo = 'quita permisos'; Sql = 'REVOKE SELECT ON producto FROM demo_app;' }
+        @{ Motivo = 'borra filas'; Sql = 'TRUNCATE producto;' }
+        @{ Motivo = 'borra filas'; Sql = 'DELETE FROM producto WHERE id = 1;' }
+    ) {
+        $r = Get-Risky @($Sql)
+        $r.Count | Should -Be 1
+        $r[0].Motivo | Should -Be $Motivo
+        $r[0].Sentencia | Should -Be $Sql
+    }
+
+    It 'quita la sangría de la sentencia reportada' {
+        (Get-Risky @('    DROP TABLE t;'))[0].Sentencia | Should -Be 'DROP TABLE t;'
+    }
+
+    It 'no reporta pasos que no pierden datos' {
+        Get-Risky @(
+            'CREATE TABLE t (id int);',
+            'ALTER TABLE t ADD COLUMN nombre text;',
+            'CREATE INDEX idx ON t (id);',
+            'GRANT SELECT ON t TO demo_app;',
+            '-- DROP TABLE comentado',
+            ''
+        ) | Should -BeNullOrEmpty
+    }
+
+    It 'reporta cada paso de riesgo, en orden, con una sola entrada por línea' {
+        $r = Get-Risky @('ALTER TABLE t DROP COLUMN a;', 'CREATE INDEX i ON t (b);', 'DROP TABLE u;', 'REVOKE ALL ON u FROM x;')
+        $r.Count | Should -Be 3
+        $r.Motivo | Should -Be @('borra una columna', 'borra un objeto', 'quita permisos')
+    }
+
+    It 'acepta una salida vacía' {
+        Get-Risky @() | Should -BeNullOrEmpty
+        InModuleScope macss-devops { Get-PgSchemaRiskyStep -Output '' } | Should -BeNullOrEmpty
+    }
+
+    Context 'cuerpos de función entre marcas de dólar' {
+        It 'no reporta un DELETE FROM ni un DROP TABLE dentro de un CREATE FUNCTION de varias líneas con $$' {
+            $lines = @(
+                'CREATE OR REPLACE FUNCTION limpiar()',
+                'RETURNS void',
+                'LANGUAGE plpgsql',
+                'AS $$',
+                'BEGIN',
+                '    DELETE FROM sesion WHERE vence < now();',
+                '    DROP TABLE IF EXISTS temporal;',
+                '    TRUNCATE auditoria;',
+                'END;',
+                '$$;'
+            )
+            Get-Risky $lines | Should -BeNullOrEmpty
+        }
+
+        It 'no reporta sentencias dentro de un cuerpo entre $nombre$' {
+            $lines = @(
+                'CREATE FUNCTION f() RETURNS void AS $cuerpo$',
+                'BEGIN',
+                '    DELETE FROM t;',
+                '    REVOKE ALL ON t FROM x;',
+                'END;',
+                '$cuerpo$ LANGUAGE plpgsql;'
+            )
+            Get-Risky $lines | Should -BeNullOrEmpty
+        }
+
+        It 'no reporta un cuerpo escrito en una sola línea' {
+            Get-Risky @('CREATE FUNCTION f() RETURNS void AS $$ DELETE FROM t $$ LANGUAGE sql;') | Should -BeNullOrEmpty
+        }
+
+        It 'un cuerpo de DO no se evalúa' {
+            Get-Risky @('DO $$', 'BEGIN', '  DELETE FROM t;', 'END', '$$;') | Should -BeNullOrEmpty
+        }
+
+        It 'sigue evaluando los pasos que vienen después del cuerpo' {
+            $lines = @(
+                'CREATE FUNCTION f() RETURNS void AS $$',
+                '  DELETE FROM t;',
+                '$$ LANGUAGE sql;',
+                'DROP TABLE vieja;'
+            )
+            $r = Get-Risky $lines
+            $r.Count | Should -Be 1
+            $r[0].Sentencia | Should -Be 'DROP TABLE vieja;'
+        }
+
+        It 'sigue evaluando los pasos que vienen antes del cuerpo' {
+            $lines = @(
+                'DROP TABLE vieja;',
+                'CREATE FUNCTION f() RETURNS void AS $$',
+                '  DELETE FROM t;',
+                '$$ LANGUAGE sql;'
+            )
+            (Get-Risky $lines).Sentencia | Should -Be @('DROP TABLE vieja;')
+        }
+
+        It 'evalúa por separado dos funciones consecutivas con un paso de riesgo entre ambas' {
+            $lines = @(
+                'CREATE FUNCTION a() RETURNS void AS $$', '  DELETE FROM t;', '$$ LANGUAGE sql;',
+                'REVOKE ALL ON x FROM y;',
+                'CREATE FUNCTION b() RETURNS void AS $$', '  DELETE FROM t;', '$$ LANGUAGE sql;'
+            )
+            $r = Get-Risky $lines
+            $r.Count | Should -Be 1
+            $r[0].Motivo | Should -Be 'quita permisos'
+        }
+    }
+}
+
+Describe 'Get-PgSchemaConnString' {
+
+    BeforeAll {
+        function Get-Conn {
+            param($Proxy, [string]$HostName = 'macss-pgs-abc-target', [string]$Port = '5432')
+            $session = @{
+                Proxy      = $Proxy
+                TargetHost = $HostName
+                TargetPort = $Port
+                Config     = @{ database = 'demo' }
+                Target     = @{ User = 'deploy@proyecto.iam' }
+            }
+            InModuleScope macss-devops -Parameters @{ S = $session } { param($S) Get-PgSchemaConnString -Session $S }
+        }
+    }
+
+    It 'por el proxy de Cloud SQL desactiva TLS (el proxy ya cifra el tramo)' {
+        Get-Conn -Proxy 'macss-pgs-abc-target' | Should -Be 'host=macss-pgs-abc-target port=5432 dbname=demo user=deploy@proyecto.iam sslmode=disable connect_timeout=10'
+    }
+
+    It 'en modo directo deja que el servidor decida el TLS' {
+        Get-Conn -Proxy $null -HostName 'db.ejemplo.test' -Port '5439' |
+            Should -Be 'host=db.ejemplo.test port=5439 dbname=demo user=deploy@proyecto.iam sslmode=prefer connect_timeout=10'
+    }
+}
+
+Describe 'Get-PgSchemaMissingReference' {
+
+    BeforeAll {
+        function Get-Missing { param([string[]]$Lines) InModuleScope macss-devops -Parameters @{ L = $Lines } { param($L) Get-PgSchemaMissingReference -Output $L } }
+    }
+
+    It 'devuelve la tabla de otro esquema que falta en el destino' {
+        Get-Missing @('Error: failed to stub ignored foreign key targets: ignored table catalogo.producto is referenced by a foreign key but does not exist in the target database; add a stub CREATE TABLE') |
+            Should -Be 'catalogo.producto'
+    }
+
+    It 'no devuelve nada ante otro error del plan (por ejemplo, de sintaxis)' {
+        Get-Missing @('Error: failed to apply desired state: ERROR: syntax error at or near "TABL" (SQLSTATE 42601)') | Should -BeNullOrEmpty
+    }
+
+    It 'no devuelve nada con un plan sin errores' {
+        Get-Missing @('No changes detected.') | Should -BeNullOrEmpty
+    }
+}

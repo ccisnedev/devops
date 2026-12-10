@@ -1,301 +1,502 @@
 ﻿# PgSchemaHelpers.ps1
-# Funciones helper para Invoke-PgSchema
+# Soporte de Invoke-PgSchema: configuración, sesión de contenedores y verificación.
+#
+# Todo corre en contenedores dentro de una red propia de cada invocación:
+#   <id>-plan     postgres efímero: base de planificación y cliente psql
+#   <id>-target   Cloud SQL Auth Proxy (solo si el destino es Cloud SQL)
+#   pgschema      un contenedor por orden, desde la imagen fijada por digest
+#
+# Los archivos entran con `docker cp`, nunca con montajes: así funciona igual en
+# una máquina con Docker Desktop y en un runner que usa el Docker de su servidor,
+# donde las rutas del runner no existen para los contenedores que levanta.
 
-<#
-.SYNOPSIS
-    Lee y parsea el archivo pgschema.yaml del directorio actual.
+$script:PgSchemaDefaultProxyImage = 'gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.26.0'
+$script:PgSchemaDefaultPlanImage  = 'postgres:16'
+$script:PgSchemaLockKey           = 'macss-devops/pgschema'
 
-.DESCRIPTION
-    Valida que exista la sección 'schemas' como lista de schemas.
-    Cada entrada debe tener: name, file, plan.
-
-.PARAMETER Path
-    Ruta al archivo pgschema.yaml. Por defecto: ./pgschema.yaml
-
-.OUTPUTS
-    Hashtable con la configuración parseada.
-#>
 function Read-PgSchemaConfig {
+    <#
+    .SYNOPSIS
+        Lee y valida pgschema.yaml (identidad de la base y forma de desplegarla).
+    #>
     [CmdletBinding()]
-    param(
-        [Parameter()]
-        [string]$Path = ".\pgschema.yaml"
-    )
+    param([string]$Path = '.\pgschema.yaml')
 
-    if (Get-Command -Name Ensure-YamlModule -ErrorAction SilentlyContinue) {
-        Ensure-YamlModule
+    if (-not (Test-Path -LiteralPath $Path)) {
+        throw "No se encontró '$Path'. Invoke-PgSchema se ejecuta desde la carpeta de la base (code/db)."
     }
-    elseif (-not (Get-Command -Name ConvertFrom-Yaml -ErrorAction SilentlyContinue)) {
-        try {
-            Import-Module powershell-yaml -ErrorAction Stop | Out-Null
-        }
-        catch {
-            throw "No se encontró el módulo 'powershell-yaml'. Instale con: Install-Module powershell-yaml -Scope CurrentUser -Force"
-        }
+    if (-not (Get-Command -Name ConvertFrom-Yaml -ErrorAction SilentlyContinue)) {
+        try { Import-Module powershell-yaml -ErrorAction Stop | Out-Null }
+        catch { throw "Falta el módulo 'powershell-yaml'. Instale con: Install-Module powershell-yaml -Scope CurrentUser -Force" }
     }
 
-    if (-not (Test-Path $Path)) {
-        throw "No se encontró '$Path'. Ejecute 'Invoke-PgSchema -Init' para generarlo."
+    $config = ConvertFrom-Yaml (Get-Content -LiteralPath $Path -Raw)
+
+    foreach ($key in 'database', 'image') {
+        if (-not $config[$key]) { throw "'$Path' no declara '$key'." }
     }
-
-    $raw = Get-Content $Path -Raw
-    $config = ConvertFrom-Yaml $raw
-
-    if (-not $config.schemas -or $config.schemas.Count -eq 0) {
-        throw "El archivo '$Path' no tiene la sección 'schemas' requerida (lista de schemas)."
+    if ($config.image -notmatch '@sha256:[0-9a-f]{64}$') {
+        throw "'image' en '$Path' debe fijar pgschema por digest (imagen@sha256:...). Una etiqueta puede cambiar de contenido sin aviso."
     }
-
-    # Validar cada entrada
+    if (-not $config.schemas -or @($config.schemas).Count -eq 0) {
+        throw "'$Path' no tiene la lista 'schemas' (en orden de dependencia)."
+    }
     foreach ($s in $config.schemas) {
-        if (-not $s.name) { throw "Cada schema en '$Path' debe tener 'name'." }
-        if (-not $s.file) { throw "El schema '$($s.name)' en '$Path' no tiene 'file' (ruta al main.sql)." }
-        if (-not $s.plan) { throw "El schema '$($s.name)' en '$Path' no tiene 'plan' (ruta al plan.json)." }
+        if (-not $s.name) { throw "Cada esquema en '$Path' debe tener 'name'." }
+        if (-not $s.file) { throw "El esquema '$($s.name)' en '$Path' no tiene 'file'." }
+        if (-not (Test-Path -LiteralPath $s.file)) { throw "El esquema '$($s.name)' apunta a '$($s.file)', que no existe." }
     }
+    if (-not $config.plan_image)  { $config.plan_image  = $script:PgSchemaDefaultPlanImage }
+    if (-not $config.proxy_image) { $config.proxy_image = $script:PgSchemaDefaultProxyImage }
 
     return $config
 }
 
-<#
-.SYNOPSIS
-    Construye el array de argumentos para pgschema CLI vía WSL.
-
-.PARAMETER Action
-    La acción de pgschema (dump, plan, apply).
-
-.PARAMETER Config
-    Hashtable de configuración leída de pgschema.yaml.
-
-.PARAMETER EnvVars
-    Hashtable de variables de entorno leídas de .env.
-
-.PARAMETER ExtraArgs
-    Argumentos adicionales (output paths, flags, etc.).
-
-.PARAMETER Database
-    Nombre de la base, resuelto desde 'database:' de pgschema.yaml (ADR 0011).
-
-.OUTPUTS
-    String[] — Array de argumentos para pgschema.
-#>
-function Build-PgSchemaArgs {
+function Resolve-PgSchemaTarget {
+    <#
+    .SYNOPSIS
+        Traduce el env file a un destino: PostgreSQL directo o Cloud SQL por el Auth Proxy.
+    .OUTPUTS
+        Hashtable: Kind (direct|cloudsql), Label, User, Password, Iam, Host, Port, Instance, ServiceAccount.
+    #>
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)]
-        [ValidateSet('dump', 'plan', 'apply')]
-        [string]$Action,
-
-        [Parameter(Mandatory)]
-        [hashtable]$SchemaEntry,
-
-        [Parameter(Mandatory)]
-        [hashtable]$EnvVars,
-
-        [Parameter(Mandatory)]
-        [string]$Database,
-
-        [Parameter()]
-        [string[]]$ExtraArgs
+        [Parameter(Mandatory)][hashtable]$EnvVars,
+        [Parameter(Mandatory)][string]$EnvFile,
+        [switch]$Init
     )
 
-    $pgArgs = @($Action)
-
-    # Conexión al servidor (credenciales desde .env, variables PG* estándar)
-    $host_    = $EnvVars['PGHOST']
-    $port     = $EnvVars['PGPORT']
-    $user     = $EnvVars['PGUSER']
-    $sslmode  = $EnvVars['PGSSLMODE']
-
-    # El nombre de la base llega resuelto desde pgschema.yaml (ADR 0011), no del env.
-    $database = $Database
-
-    if (-not $host_) { throw "Falta PGHOST en .env" }
-    if (-not $user)  { throw "Falta PGUSER en .env" }
-
-    $pgArgs += '--host', $host_
-    if ($port) { $pgArgs += '--port', $port }
-    $pgArgs += '--db', $database
-    $pgArgs += '--user', $user
-
-    # Schema desde la entrada individual
-    $pgArgs += '--schema', $SchemaEntry.name
-
-    # SSL mode
-    if ($sslmode) {
-        $pgArgs += '--sslmode', $sslmode
+    $user = if ($Init) { $EnvVars['PGINIT_USER'] } else { $EnvVars['PGUSER'] }
+    if (-not $user) {
+        $key = if ($Init) { 'PGINIT_USER' } else { 'PGUSER' }
+        throw "'$EnvFile' no define $key."
     }
 
-    # Acción-específicos
-    switch ($Action) {
-        'dump' {
-            # dump no necesita --file (output a stdout por defecto)
+    if ($EnvVars['CLOUDSQL_INSTANCE']) {
+        if ($EnvVars['PGHOST']) {
+            throw "'$EnvFile' define CLOUDSQL_INSTANCE y PGHOST a la vez. El destino es uno: Cloud SQL (CLOUDSQL_INSTANCE) o PostgreSQL directo (PGHOST)."
         }
-        'plan' {
-            $pgArgs += '--file', $SchemaEntry.file
+        if ($EnvVars['CLOUDSQL_INSTANCE'] -notmatch '^[^:]+:[^:]+:[^:]+$') {
+            throw "CLOUDSQL_INSTANCE debe tener la forma <proyecto>:<region>:<instancia>."
         }
-        'apply' {
-            # apply acepta --file o --plan
+        if (-not $EnvVars['DEPLOY_SERVICE_ACCOUNT']) {
+            throw "'$EnvFile' define CLOUDSQL_INSTANCE pero no DEPLOY_SERVICE_ACCOUNT, la cuenta con la que se despliega."
+        }
+        return @{
+            Kind           = 'cloudsql'
+            Label          = $EnvVars['CLOUDSQL_INSTANCE']
+            Instance       = $EnvVars['CLOUDSQL_INSTANCE']
+            ServiceAccount = $EnvVars['DEPLOY_SERVICE_ACCOUNT']
+            User           = $user
+            Iam            = (-not $Init)
+            Password       = if ($Init) { Resolve-PgSchemaInitPassword -EnvVars $EnvVars -EnvFile $EnvFile } else { $null }
         }
     }
 
-    # Argumentos extra
-    if ($ExtraArgs) {
-        $pgArgs += $ExtraArgs
+    if (-not $EnvVars['PGHOST']) {
+        throw "'$EnvFile' no define el destino: CLOUDSQL_INSTANCE (Cloud SQL) o PGHOST (PostgreSQL directo)."
     }
-
-    return $pgArgs
-}
-
-<#
-.SYNOPSIS
-    Genera los archivos de configuración pgschema.yaml y .env para un proyecto PostgreSQL.
-
-.DESCRIPTION
-    Crea plantillas de configuración en el directorio actual.
-    pgschema.yaml contiene parámetros de esquema (versionado).
-    .env contiene credenciales de conexión (NO versionado).
-#>
-function New-PgSchemaConfig {
-    [CmdletBinding()]
-    param()
-
-    # pgschema.yaml
-    if (-not (Test-Path ".\pgschema.yaml")) {
-        $yamlContent = @"
-# pgschema.yaml — Configuración declarativa para pgschema
-# Ejecutar desde: db/  (directorio raíz de la base de datos)
-# Referencia: https://www.pgschema.com
-#
-# La identidad de la base vive aqui, no en el .env (ADR 0011): el nombre no es donde
-# despliegas sino que despliegas, y por eso va en el archivo versionado. El .env queda
-# conteniendo solo conexion y credenciales.
-database: mi_base
-
-# pgschema trabaja schema-por-schema. Cada entrada define:
-#   name: nombre del schema PostgreSQL
-#   file: ruta al main.sql (estado deseado)
-#   plan: ruta al plan.json generado
-
-schemas:
-  - name: auth
-    file: auth/main.sql
-    plan: auth/plan.json
-  # - name: votacion
-  #   file: votacion/main.sql
-  #   plan: votacion/plan.json
-
-# Opciones compartidas de plan
-plan_options:
-  output_human: stdout
-  # output_sql: plan.sql    # Descomenta para generar script SQL
-
-# Opciones compartidas de apply
-apply_options:
-  auto_approve: false
-  # lock_timeout: 30s
-
-# Opciones compartidas de dump
-dump_options:
-  # multi_file: false
-  # no_comments: false
-"@
-        $yamlContent | Out-File -FilePath ".\pgschema.yaml" -Encoding utf8 -NoNewline
-        Write-Host "  Creado: pgschema.yaml" -ForegroundColor Green
-    }
-    else {
-        Write-Host "  Ya existe: pgschema.yaml" -ForegroundColor Yellow
-    }
-
-    # .env
-    if (-not (Test-Path ".\.env")) {
-        $envContent = @"
-# .env — Credenciales PostgreSQL (NO versionar)
-# Variables estándar PG* usadas por pgschema.
-# El nombre de la base NO va aquí: vive en 'database:' de pgschema.yaml (ADR 0011).
-
-PGHOST=localhost
-PGPORT=5432
-PGUSER=postgres
-PGPASSWORD=tu_password_aqui
-# PGSSLMODE=prefer
-"@
-        $envContent | Out-File -FilePath ".\.env" -Encoding utf8 -NoNewline
-        Write-Host "  Creado: .env" -ForegroundColor Green
-    }
-    else {
-        Write-Host "  Ya existe: .env" -ForegroundColor Yellow
+    $pgHost = $EnvVars['PGHOST']
+    $port   = if ($EnvVars['PGPORT']) { $EnvVars['PGPORT'] } else { '5432' }
+    return @{
+        Kind     = 'direct'
+        Label    = "${pgHost}:$port"
+        # Desde un contenedor, el `localhost` de quien despliega es el anfitrión.
+        Host     = if ($pgHost -in 'localhost', '127.0.0.1', '::1') { 'host.docker.internal' } else { $pgHost }
+        Port     = $port
+        User     = $user
+        Iam      = $false
+        Password = if ($Init) { Resolve-PgSchemaInitPassword -EnvVars $EnvVars -EnvFile $EnvFile } else { $EnvVars['PGPASSWORD'] }
     }
 }
 
-<#
-.SYNOPSIS
-    Ejecuta pgschema dentro de WSL desde PowerShell en Windows.
+function Resolve-PgSchemaInitPassword {
+    <#
+    .SYNOPSIS
+        Contraseña del administrador que inicializa: del env file (DEV) o de Secret Manager.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$EnvVars, [Parameter(Mandatory)][string]$EnvFile)
 
-.DESCRIPTION
-    Construye el comando pgschema con los argumentos dados y lo ejecuta en WSL,
-    pasando PGPASSWORD como variable de entorno (no como argumento CLI).
+    if ($EnvVars['PGINIT_PASSWORD']) { return $EnvVars['PGINIT_PASSWORD'] }
+    $secret = $EnvVars['PGINIT_PASSWORD_SECRET']
+    if (-not $secret) {
+        throw "'$EnvFile' no define PGINIT_PASSWORD ni PGINIT_PASSWORD_SECRET (projects/<p>/secrets/<s>/versions/<n>)."
+    }
+    if ($secret -notmatch '^projects/[^/]+/secrets/[^/]+/versions/[^/]+$') {
+        throw "PGINIT_PASSWORD_SECRET debe tener la forma projects/<proyecto>/secrets/<secreto>/versions/<n>."
+    }
+    $value = & gcloud secrets versions access $secret 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $value) {
+        throw "No se pudo leer el secreto '$secret' con la identidad actual de gcloud."
+    }
+    return ($value | Out-String).Trim()
+}
 
-.PARAMETER Arguments
-    Array de argumentos para pgschema.
+function Get-PgSchemaAccessToken {
+    <#
+    .SYNOPSIS
+        Token de la cuenta de despliegue, por suplantación. Igual para una persona y para CI.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$ServiceAccount)
 
-.PARAMETER Password
-    Contraseña de PostgreSQL (se pasa como PGPASSWORD env var).
+    $gcloudArgs = @('auth', 'print-access-token', "--impersonate-service-account=$ServiceAccount")
+    $token = & gcloud @gcloudArgs 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $token) {
+        throw "No se pudo obtener un token de '$ServiceAccount'. La identidad actual de gcloud necesita permiso para suplantarla (roles/iam.serviceAccountTokenCreator o roles/iam.workloadIdentityUser)."
+    }
+    return ($token | Out-String).Trim()
+}
 
-.PARAMETER WorkingDir
-    Directorio de trabajo en Windows (se convierte a ruta WSL).
+function Invoke-PgSchemaDocker {
+    <#
+    .SYNOPSIS
+        Ejecuta docker y devuelve salida y código; nunca lanza por sí mismo.
+    .DESCRIPTION
+        Los secretos viajan por -Environment y se pasan a docker como `-e NOMBRE`
+        (sin valor), para que no aparezcan en la línea de órdenes.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string[]]$Arguments, [hashtable]$Environment = @{})
 
-.PARAMETER WSLDistro
-    Distribución WSL a usar.
+    $previous = @{}
+    foreach ($k in $Environment.Keys) {
+        $previous[$k] = [Environment]::GetEnvironmentVariable($k)
+        [Environment]::SetEnvironmentVariable($k, [string]$Environment[$k])
+    }
+    try {
+        $output = & docker @Arguments 2>&1 | ForEach-Object { "$_" }
+        return [pscustomobject]@{ Output = @($output); ExitCode = $LASTEXITCODE }
+    }
+    finally {
+        foreach ($k in $previous.Keys) { [Environment]::SetEnvironmentVariable($k, $previous[$k]) }
+    }
+}
 
-.OUTPUTS
-    El output de pgschema.
-#>
-function Invoke-PgSchemaWSL {
+function New-PgSchemaSession {
+    <#
+    .SYNOPSIS
+        Levanta la red, la base de planificación y, si hace falta, el proxy a Cloud SQL.
+    #>
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)]
-        [string[]]$Arguments,
-
-        [Parameter()]
-        [string]$Password,
-
-        [Parameter()]
-        [string]$WorkingDir = (Get-Location).Path,
-
-        [Parameter()]
-        [string]$WSLDistro = "Ubuntu"
+        [Parameter(Mandatory)]$Config,
+        [Parameter(Mandatory)][hashtable]$Target,
+        [Parameter(Mandatory)][string]$SourceDir
     )
 
-    # Convertir directorio de trabajo a ruta WSL
-    $wslPath = ConvertTo-WSLPath -winPath $WorkingDir -WSLDistro $WSLDistro
-
-    # Construir comando: cd al directorio + PGPASSWORD + pgschema args
-    $argsString = ($Arguments | ForEach-Object {
-        # Escapar comillas simples dentro de cada argumento
-        $escaped = $_ -replace "'", "'\''"
-        "'$escaped'"
-    }) -join ' '
-
-    $envPrefix = ""
-    if ($Password) {
-        # Escapar comillas simples en la contraseña
-        $escapedPwd = $Password -replace "'", "'\''"
-        $envPrefix = "PGPASSWORD='$escapedPwd' "
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        throw 'Invoke-PgSchema necesita Docker: pgschema y la base de planificación corren en contenedores.'
     }
 
-    $bashCmd = "cd $wslPath && ${envPrefix}pgschema $argsString"
-
-    Write-Verbose "WSL cmd: $bashCmd"
-
-    # Ejecutar en WSL
-    $output = & wsl.exe -d $WSLDistro -- bash -c $bashCmd 2>&1
-    $exitCode = $LASTEXITCODE
-
-    # Mostrar output
-    $output | ForEach-Object { Write-Host $_ }
-
-    if ($exitCode -ne 0) {
-        throw "pgschema falló con código de salida: $exitCode"
+    $id = 'macss-pgs-' + ([guid]::NewGuid().ToString('N').Substring(0, 10))
+    $session = @{
+        Id         = $id
+        Network    = $id
+        Plan       = "$id-plan"
+        Proxy      = $null
+        Config     = $Config
+        Target     = $Target
+        Stage      = Join-Path ([IO.Path]::GetTempPath()) $id
+        PlanPass   = [guid]::NewGuid().ToString('N')
+        TargetHost = $Target.Host
+        TargetPort = $Target.Port
     }
 
-    return $output
+    # Copia de trabajo sin env files: lo único que no debe entrar a un contenedor.
+    New-Item -ItemType Directory -Path $session.Stage -Force | Out-Null
+    Get-ChildItem -LiteralPath $SourceDir -Force |
+        Where-Object { $_.Name -notlike '.env*' -and $_.Name -ne '.git' } |
+        Copy-Item -Destination $session.Stage -Recurse -Force
+
+    $r = Invoke-PgSchemaDocker -Arguments @('network', 'create', $session.Network)
+    if ($r.ExitCode -ne 0) { throw "No se pudo crear la red de Docker: $($r.Output -join ' ')" }
+
+    $r = Invoke-PgSchemaDocker -Environment @{ POSTGRES_PASSWORD = $session.PlanPass } -Arguments @(
+        'run', '-d', '--name', $session.Plan, '--network', $session.Network,
+        '--add-host', 'host.docker.internal:host-gateway',
+        '-e', 'POSTGRES_PASSWORD', '-e', 'POSTGRES_DB=plan', $Config.plan_image)
+    if ($r.ExitCode -ne 0) { throw "No se pudo levantar la base de planificación ($($Config.plan_image)): $($r.Output -join ' ')" }
+
+    if ($Target.Kind -eq 'cloudsql') {
+        $session.Proxy = "$id-target"
+        # El proxy solo transporta: recibe un token de la cuenta de despliegue para
+        # hablar con la API de Cloud SQL. La autenticación IAM es manual, es decir, el
+        # mismo token entra como contraseña del usuario IAM. No se usa --auto-iam-authn
+        # porque con un token fijo el proxy no conoce su vencimiento, da por vencido su
+        # certificado y lo renueva en cada conexión hasta agotar la cuota de la API.
+        # El token dura una hora: es el techo de duración de un despliegue.
+        $token     = Get-PgSchemaAccessToken -ServiceAccount $Target.ServiceAccount
+        $proxyEnv  = @{ CSQL_PROXY_TOKEN = $token }
+        if ($Target.Iam) { $Target.Password = $token }
+        $proxyArgs = @('run', '-d', '--name', $session.Proxy, '--network', $session.Network, '-e', 'CSQL_PROXY_TOKEN',
+            $Config.proxy_image, '--address', '0.0.0.0', '--port', '5432', $Target.Instance)
+        $r = Invoke-PgSchemaDocker -Environment $proxyEnv -Arguments $proxyArgs
+        if ($r.ExitCode -ne 0) { throw "No se pudo levantar el Cloud SQL Auth Proxy: $($r.Output -join ' ')" }
+        $session.TargetHost = $session.Proxy
+        $session.TargetPort = '5432'
+    }
+
+    # La base de planificación arranca dos veces (initdb y luego el servidor real):
+    # se espera a que acepte conexiones por red, no por el socket local.
+    $ready = $false
+    foreach ($i in 1..60) {
+        $r = Invoke-PgSchemaDocker -Arguments @('exec', $session.Plan, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'plan')
+        if ($r.ExitCode -eq 0) { $ready = $true; break }
+        Start-Sleep -Seconds 1
+    }
+    if (-not $ready) { throw 'La base de planificación no quedó lista en 60 s.' }
+
+    # Y a que el destino responda: valida red, proxy, token y usuario de una vez.
+    $last = $null
+    foreach ($i in 1..30) {
+        $last = Invoke-PgSchemaSql -Session $session -Sql 'select 1' -NoThrow
+        if ($last.ExitCode -eq 0) { return $session }
+        Start-Sleep -Seconds 2
+    }
+    $detail = ($last.Output -join ' ')
+    if ($session.Proxy) {
+        $log = (Invoke-PgSchemaDocker -Arguments @('logs', '--tail', '15', $session.Proxy)).Output -join "`n"
+        $detail = "$detail`n$log"
+    }
+    Remove-PgSchemaSession -Session $session
+    throw "No se pudo conectar a '$($Target.Label)' como '$($Target.User)':`n$detail"
+}
+
+function Remove-PgSchemaSession {
+    [CmdletBinding()]
+    param($Session)
+    if (-not $Session) { return }
+    foreach ($c in @($Session.Plan, $Session.Proxy) | Where-Object { $_ }) {
+        Invoke-PgSchemaDocker -Arguments @('rm', '-f', '-v', $c) | Out-Null
+    }
+    Invoke-PgSchemaDocker -Arguments @('network', 'rm', $Session.Network) | Out-Null
+    if ($Session.Stage -and (Test-Path -LiteralPath $Session.Stage)) {
+        Remove-Item -LiteralPath $Session.Stage -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Get-PgSchemaConnString {
+    param([Parameter(Mandatory)]$Session)
+    $sslmode = if ($Session.Proxy) { 'disable' } else { 'prefer' }
+    return "host=$($Session.TargetHost) port=$($Session.TargetPort) dbname=$($Session.Config.database) user=$($Session.Target.User) sslmode=$sslmode connect_timeout=10"
+}
+
+function Invoke-PgSchemaSql {
+    <#
+    .SYNOPSIS
+        Ejecuta SQL (o un archivo ya copiado al contenedor) en el destino con psql.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$Session,
+        [string]$Sql,
+        [string]$File,
+        [string[]]$Variables = @(),
+        [switch]$NoThrow
+    )
+
+    $psql = @('exec', '-e', 'PGPASSWORD', $Session.Plan, 'psql', (Get-PgSchemaConnString -Session $Session),
+        '-X', '-v', 'ON_ERROR_STOP=1', '-At')
+    foreach ($v in $Variables) { $psql += '-v', $v }
+    if ($File) { $psql += '-f', $File } else { $psql += '-c', $Sql }
+
+    $r = Invoke-PgSchemaDocker -Arguments $psql -Environment @{ PGPASSWORD = [string]$Session.Target.Password }
+    if ($r.ExitCode -ne 0 -and -not $NoThrow) {
+        throw "psql falló contra '$($Session.Target.Label)':`n$($r.Output -join "`n")"
+    }
+    return $r
+}
+
+function Invoke-PgSchemaTool {
+    <#
+    .SYNOPSIS
+        Corre una orden de pgschema (plan o apply) para un esquema, en su contenedor.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$Session,
+        [Parameter(Mandatory)][ValidateSet('plan', 'apply')][string]$Action,
+        [Parameter(Mandatory)]$SchemaEntry,
+        [string[]]$ExtraArgs = @()
+    )
+
+    $sslmode  = if ($Session.Proxy) { 'disable' } else { 'prefer' }
+    $toolArgs = @($Action,
+        '--host', $Session.TargetHost, '--port', $Session.TargetPort,
+        '--db', $Session.Config.database, '--user', $Session.Target.User, '--sslmode', $sslmode,
+        '--schema', $SchemaEntry.name, '--file', ($SchemaEntry.file -replace '\\', '/'),
+        '--plan-host', $Session.Plan, '--plan-port', '5432', '--plan-db', 'plan',
+        '--plan-user', 'postgres', '--plan-sslmode', 'disable', '--no-color') + $ExtraArgs
+
+    $environment = @{ PGPASSWORD = [string]$Session.Target.Password; PGSCHEMA_PLAN_PASSWORD = $Session.PlanPass }
+    $create = Invoke-PgSchemaDocker -Environment $environment -Arguments (@(
+        'create', '--network', $Session.Network, '--add-host', 'host.docker.internal:host-gateway',
+        '-w', '/work', '-e', 'PGPASSWORD', '-e', 'PGSCHEMA_PLAN_PASSWORD', $Session.Config.image) + $toolArgs)
+    if ($create.ExitCode -ne 0) { throw "No se pudo crear el contenedor de pgschema: $($create.Output -join ' ')" }
+    $cid = $create.Output[-1]
+    try {
+        $cp = Invoke-PgSchemaDocker -Arguments @('cp', (Join-Path $Session.Stage '.'), "${cid}:/work")
+        if ($cp.ExitCode -ne 0) { throw "No se pudieron copiar los archivos al contenedor de pgschema: $($cp.Output -join ' ')" }
+        return Invoke-PgSchemaDocker -Arguments @('start', '-a', $cid)
+    }
+    finally {
+        Invoke-PgSchemaDocker -Arguments @('rm', '-f', $cid) | Out-Null
+    }
+}
+
+function Test-PgSchemaPlanEmpty {
+    <#
+    .SYNOPSIS
+        $true si la salida de `pgschema plan` no propone ningún cambio.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Output)
+    return [bool](@($Output) -match '^\s*No changes detected')
+}
+
+function Get-PgSchemaMissingReference {
+    <#
+    .SYNOPSIS
+        Tabla de otro esquema (esquema.tabla) cuya ausencia en el destino impidió planificar.
+    .DESCRIPTION
+        pgschema no puede planificar un esquema con una clave foránea hacia una tabla de
+        otro esquema que todavía no existe en el destino. Devuelve esa tabla, o nada si
+        la salida no corresponde a ese caso.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Output)
+
+    foreach ($line in @($Output)) {
+        if ($line -match 'failed to stub ignored foreign key targets: ignored table (\S+) is referenced by a foreign key but does not exist') {
+            return $Matches[1]
+        }
+    }
+}
+
+function Get-PgSchemaRiskyStep {
+    <#
+    .SYNOPSIS
+        Pasos de un plan que pueden perder datos o acceso, para que quien revisa los vea juntos.
+    .DESCRIPTION
+        No frena nada: el control es la revisión del DBA sobre el plan real. Esta lista
+        solo le pone delante lo que no debe pasar inadvertido. Un renombrado aparece
+        como DROP más ADD, porque así lo ejecuta pgschema.
+    #>
+    [CmdletBinding()]
+    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Output)
+
+    $rules = [ordered]@{
+        'borra un objeto'           = '^\s*DROP\s+(TABLE|SCHEMA|VIEW|MATERIALIZED\s+VIEW|SEQUENCE|TYPE|DOMAIN|FUNCTION|PROCEDURE|TRIGGER|POLICY|INDEX)\b'
+        'borra una columna'         = '\bDROP\s+COLUMN\b'
+        'borra una restricción'     = '\bDROP\s+CONSTRAINT\b'
+        'cambia un tipo de columna' = '\bALTER\s+COLUMN\b.+\bTYPE\b'
+        'quita permisos'            = '^\s*REVOKE\b'
+        'borra filas'               = '^\s*(TRUNCATE|DELETE\s+FROM)\b'
+    }
+    # El cuerpo de una función o de un DO va entre marcas de dólar ($$ o $nombre$). Lo que
+    # hay dentro es código que se guarda, no pasos del plan: no se evalúa.
+    $bodyTag = $null
+    foreach ($line in @($Output)) {
+        $tags = @([regex]::Matches($line, '\$[A-Za-z_]*\$') | ForEach-Object Value)
+        if ($bodyTag) {
+            if ($tags -contains $bodyTag) { $bodyTag = $null }
+            continue
+        }
+        if ($tags.Count -gt 0) {
+            $first = $tags[0]
+            if (@($tags | Where-Object { $_ -eq $first }).Count % 2 -eq 1) { $bodyTag = $first }
+            continue
+        }
+        foreach ($why in $rules.Keys) {
+            if ($line -match $rules[$why]) {
+                [pscustomobject]@{ Motivo = $why; Sentencia = $line.Trim() }
+                break
+            }
+        }
+    }
+}
+
+function Lock-PgSchemaDeploy {
+    <#
+    .SYNOPSIS
+        Toma el candado de despliegue de la base; falla si otro despliegue lo tiene.
+    .DESCRIPTION
+        Es un advisory lock de sesión: lo sostiene un psql en segundo plano dentro del
+        contenedor de planificación y se suelta solo cuando la sesión termina, también
+        si el cmdlet muere a mitad de camino. La sesión queda ociosa entre consultas
+        cortas (no en un pg_sleep largo) para que el servidor note de inmediato que el
+        cliente desapareció y libere el candado.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Session)
+
+    $lines = @(
+        "select pg_try_advisory_lock(hashtext('$($script:PgSchemaLockKey)')) as got \gset",
+        '\setenv MACSS_LOCK :got',
+        '\! echo $MACSS_LOCK > /tmp/lock.state',
+        '\if :got',
+        '\o /dev/null',
+        'select 1 \watch 5',
+        '\endif',
+        ''
+    )
+    $local = Join-Path ([IO.Path]::GetTempPath()) "$($Session.Id)-lock.sql"
+    [IO.File]::WriteAllText($local, ($lines -join "`n"))
+    try {
+        $cp = Invoke-PgSchemaDocker -Arguments @('cp', $local, "$($Session.Plan):/tmp/lock.sql")
+    }
+    finally { Remove-Item -LiteralPath $local -Force -ErrorAction SilentlyContinue }
+    if ($cp.ExitCode -ne 0) { throw "No se pudo preparar el candado de despliegue: $($cp.Output -join ' ')" }
+
+    $conn = Get-PgSchemaConnString -Session $Session
+    $r = Invoke-PgSchemaDocker -Environment @{ PGPASSWORD = [string]$Session.Target.Password } -Arguments @(
+        'exec', '-d', '-e', 'PGPASSWORD', $Session.Plan, 'sh', '-c',
+        "psql '$conn' -X -v ON_ERROR_STOP=1 -f /tmp/lock.sql > /tmp/lock.log 2>&1")
+    if ($r.ExitCode -ne 0) { throw "No se pudo tomar el candado de despliegue: $($r.Output -join ' ')" }
+
+    foreach ($i in 1..30) {
+        $state = Invoke-PgSchemaDocker -Arguments @('exec', $Session.Plan, 'cat', '/tmp/lock.state')
+        if ($state.ExitCode -eq 0) {
+            if (($state.Output -join '').Trim() -eq 't') { return }
+            throw "Hay otro despliegue en curso sobre la base '$($Session.Config.database)' de '$($Session.Target.Label)'. Espere a que termine y vuelva a ejecutar."
+        }
+        Start-Sleep -Seconds 1
+    }
+    $log = (Invoke-PgSchemaDocker -Arguments @('exec', $Session.Plan, 'cat', '/tmp/lock.log')).Output -join "`n"
+    throw "No se pudo tomar el candado de despliegue en 30 s:`n$log"
+}
+
+function Test-PgSchemaPostApply {
+    <#
+    .SYNOPSIS
+        Comprobaciones tras aplicar que el replan no ve: índices inválidos y dueños.
+    .OUTPUTS
+        string[] con los problemas encontrados (vacío si todo está bien).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Session, [Parameter(Mandatory)][string[]]$Schemas)
+
+    $problems = @()
+    $list = ($Schemas | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ','
+
+    $sqlInvalid = "select n.nspname || '.' || c.relname from pg_index i join pg_class c on c.oid = i.indexrelid " +
+                  "join pg_namespace n on n.oid = c.relnamespace where not i.indisvalid and n.nspname in ($list)"
+    foreach ($ix in ((Invoke-PgSchemaSql -Session $Session -Sql $sqlInvalid).Output | Where-Object { $_ })) {
+        $problems += "Índice inválido: $ix (un CREATE INDEX CONCURRENTLY falló a medias; hay que borrarlo y volver a aplicar)."
+    }
+
+    $owner = $Session.Config.owner_role
+    if ($owner) {
+        $sqlOwner = "select n.nspname || '.' || c.relname || ' (' || pg_get_userbyid(c.relowner) || ')' from pg_class c " +
+                    "join pg_namespace n on n.oid = c.relnamespace where n.nspname in ($list) " +
+                    "and c.relkind in ('r','p','v','m','S','f') and pg_get_userbyid(c.relowner) <> '$($owner -replace "'", "''")'"
+        foreach ($o in ((Invoke-PgSchemaSql -Session $Session -Sql $sqlOwner).Output | Where-Object { $_ })) {
+            $problems += "Objeto con otro dueño que '$owner': $o."
+        }
+    }
+    return $problems
 }

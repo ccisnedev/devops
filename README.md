@@ -47,6 +47,8 @@ PSDevOps/
 | `Invoke-FlutterBuild` | Build de aplicaciones Flutter | `Get-Help Invoke-FlutterBuild` |
 | `New-FlutterFlavorAssets` | Ícono (clásico y adaptativo), nombre y lista de ambientes de cada flavor, desde `flavors.json` | `Get-Help New-FlutterFlavorAssets` |
 | `Invoke-SqlPackage` | Gestión declarativa de BD SQL Server | `Get-Help Invoke-SqlPackage` |
+| `Invoke-PgSchema` | Gestión declarativa de BD PostgreSQL (local y Cloud SQL) | `Get-Help Invoke-PgSchema` |
+| `Publish-CloudRun` | Despliegue de un servicio de Cloud Run | `Get-Help Publish-CloudRun` |
 | `Publish-FlutterWeb` | Compilar y desplegar Flutter Web (`-Init`, `-Publish`, `-DeployReport`) | `Get-Help Publish-FlutterWeb` |
 | `Publish-NodeApi` | Desplegar API Node.js/TypeScript (`-Init`, `-Publish`, `-DeployReport`) | `Get-Help Publish-NodeApi` |
 | `Publish-DockerStack` | Desplegar un stack Docker Compose a un servidor remoto vía SSH (`-Init`, `-Plan`, `-Apply`) | [Docs](code/powershell/Resources/Publish-DockerStack/README.md) |

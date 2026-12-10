@@ -1,12 +1,12 @@
 @{
     RootModule = 'macss-devops.psm1'
-    ModuleVersion = '7.2.0'
+    ModuleVersion = '8.0.0'
     GUID = 'fc00a549-8aa9-4b58-b4f8-6e1e5d39e22a'
     Author = 'ccisne.dev'
     CompanyName = 'ccisne.dev'
     Copyright = '(C) 2026 ccisne.dev. All rights reserved.'
 
-    Description = 'Automation and deployment toolkit for DevOps workflows across Flutter, Node.js, SQL Server, and repository governance.'
+    Description = 'Automation and deployment toolkit for DevOps workflows across Flutter, Node.js, SQL Server, PostgreSQL, Cloud Run, and repository governance.'
     PowerShellVersion = '5.1'
 
     FunctionsToExport = @(
@@ -15,6 +15,7 @@
         , 'Invoke-SqlPackage'
         , 'Invoke-PgSchema'
         , 'Publish-NodeApi'
+        , 'Publish-CloudRun'
         , 'Publish-EnvSecret'
         , 'Publish-DockerStack'
         , 'Publish-FlutterWeb'

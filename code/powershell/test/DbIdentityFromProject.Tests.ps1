@@ -190,19 +190,16 @@ Describe "PostgreSQL — REQ-7: fail-fast si falta database:" {
 
 Describe "REQ-8: los templates y -Init siguen la nueva frontera" {
 
-    # La plantilla de pgschema.yaml vive inline en New-PgSchemaConfig, no como archivo en
-    # Resources. Se asserta donde esta, no donde convendria que estuviera.
+    # Desde la 8.0.0 las plantillas de -Init son archivos de Resources (antes vivían inline
+    # en New-PgSchemaConfig).
     It "el pgschema.yaml que genera -Init declara database:" {
-        $src = Get-Content (Join-Path $PSScriptRoot '..\Private\PgSchemaHelpers.ps1') -Raw -Encoding UTF8
+        $src = Get-Content (Join-Path $PSScriptRoot '..\Resources\Invoke-PgSchema\templates\pgschema.yaml') -Raw -Encoding UTF8
         [bool]($src -match '(?m)^database\s*:') | Should -BeTrue
     }
 
-    # La aserción va contra PgSchemaHelpers.ps1 y no contra Invoke-PgSchema.ps1: `-Init` delega en
-    # `New-PgSchemaConfig`, y ahí es donde vive la plantilla del .env. Apuntar al cmdlet daba un
-    # verde falso, porque el archivo que se estaba mirando nunca tuvo la clave.
-    It "New-PgSchemaConfig no siembra PGDATABASE en el .env que genera" {
-        $src = Get-Content (Join-Path $PSScriptRoot '..\Private\PgSchemaHelpers.ps1') -Raw -Encoding UTF8
-        [bool]($src -match '(?m)^\s*PGDATABASE\s*=') | Should -BeFalse
+    It "el .env.example que genera -Init no siembra PGDATABASE" {
+        $src = Get-Content (Join-Path $PSScriptRoot '..\Resources\Invoke-PgSchema\templates\.env.example') -Raw -Encoding UTF8
+        [bool]($src -match '(?m)^\s*#?\s*PGDATABASE\s*=') | Should -BeFalse
     }
 
     It "el nombre de la base ya no se exige desde el env" {
