@@ -19,7 +19,7 @@ context: .
 version_file: pubspec.yaml
 # Si la versión es una constante del código y no la del paquete:
 # version_file: bin/server.dart
-# version_pattern: _serviceVersions*=s*'([^']+)'
+# version_pattern: _serviceVersion\s*=\s*'([^']+)'
 
 # Qué debe responder la revisión candidata antes de recibir tráfico. Cada ruta debe
 # devolver 2xx. Sin esta lista se verifica '/'.
