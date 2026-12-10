@@ -245,6 +245,20 @@ function Get-CloudRunIdentityToken {
     return ($token | Out-String).Trim()
 }
 
+function ConvertFrom-CloudRunResponseContent {
+    <#
+    .SYNOPSIS
+        Devuelve como texto el cuerpo de una respuesta HTTP.
+    .DESCRIPTION
+        Invoke-WebRequest entrega `Content` como byte[] cuando el tipo de contenido no es
+        de texto conocido (por ejemplo `application/health+json`). Se decodifica como UTF-8.
+    #>
+    param($Content)
+    if ($null -eq $Content) { return '' }
+    if ($Content -is [byte[]]) { return [Text.Encoding]::UTF8.GetString($Content) }
+    return [string]$Content
+}
+
 function Test-CloudRunRevision {
     <#
     .SYNOPSIS
@@ -279,7 +293,7 @@ function Test-CloudRunRevision {
                 $response = Invoke-WebRequest -Uri $url -Headers $headers -TimeoutSec 20 -SkipHttpErrorCheck
                 if ($response.StatusCode -ge 200 -and $response.StatusCode -lt 300) {
                     if ($check.version) {
-                        $body = $response.Content | ConvertFrom-Json -ErrorAction Stop
+                        $body = ConvertFrom-CloudRunResponseContent -Content $response.Content | ConvertFrom-Json -ErrorAction Stop
                         if ($body.version -ne $Version) { $why = "responde la versión '$($body.version)', se esperaba '$Version'" }
                         elseif ($body.revision -and $body.revision -ne $Revision) { $why = "responde la revisión '$($body.revision)', se esperaba '$Revision'" }
                         else { $ok = $true }
@@ -288,6 +302,8 @@ function Test-CloudRunRevision {
                     break
                 }
                 $why = "HTTP $($response.StatusCode)"
+                $detail = (ConvertFrom-CloudRunResponseContent -Content $response.Content)
+                if ($detail) { $why += ': ' + $detail.Substring(0, [Math]::Min(300, $detail.Length)) }
             }
             catch { $why = $_.Exception.Message }
             Start-Sleep -Seconds 5
