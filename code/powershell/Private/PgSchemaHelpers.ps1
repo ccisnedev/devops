@@ -327,6 +327,37 @@ function Test-PgSchemaConnectionError {
     return [bool](($Output -join "`n") -match 'failed to connect to|failed to ping database')
 }
 
+function Sync-PgSchemaPlanDatabase {
+    <#
+    .SYNOPSIS
+        Deja la base de planificación con la misma estructura que el destino.
+    .DESCRIPTION
+        pgschema valida el estado deseado de cada esquema en la base de planificación.
+        De los demás esquemas solo simula las tablas que son destino de una clave
+        foránea: una vista o una función SQL que lee una vista o una tabla de otro
+        esquema falla con "relation ... does not exist". Con la estructura del destino
+        copiada (sin datos, dueños ni permisos), esas referencias se resuelven contra lo
+        que el destino tiene de verdad. Se repite después de aplicar cada esquema.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Session)
+
+    $conn   = Get-PgSchemaConnString -Session $Session
+    $script = @(
+        'set -e'
+        "pg_dump '$conn' --schema-only --no-owner --no-privileges --no-comments -f /tmp/seed.sql"
+        'psql -h 127.0.0.1 -U postgres -d postgres -X -q -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS plan WITH (FORCE)" -c "CREATE DATABASE plan"'
+        # La copia es de apoyo: un objeto que no se pueda recrear aquí (una extensión que
+        # la imagen no trae, por ejemplo) no detiene el plan; si hacía falta, pgschema lo dirá.
+        'psql -h 127.0.0.1 -U postgres -d plan -X -q -v ON_ERROR_STOP=0 -f /tmp/seed.sql >/dev/null 2>&1 || true'
+    ) -join "`n"
+    $r = Invoke-PgSchemaDocker -Environment @{ PGPASSWORD = [string]$Session.Target.Password } -Arguments @(
+        'exec', '-e', 'PGPASSWORD', $Session.Plan, 'sh', '-c', $script)
+    if ($r.ExitCode -ne 0) {
+        throw "No se pudo copiar la estructura de '$($Session.Target.Label)' a la base de planificación (plan_image debe ser de la misma versión mayor que el destino, o más nueva):`n$($r.Output -join "`n")"
+    }
+}
+
 function Invoke-PgSchemaTool {
     <#
     .SYNOPSIS
@@ -392,7 +423,7 @@ function Test-PgSchemaPlanEmpty {
 function Get-PgSchemaMissingReference {
     <#
     .SYNOPSIS
-        Tabla de otro esquema (esquema.tabla) cuya ausencia en el destino impidió planificar.
+        Objeto de otro esquema (esquema.objeto) cuya ausencia en el destino impidió planificar.
     .DESCRIPTION
         pgschema no puede planificar un esquema con una clave foránea hacia una tabla de
         otro esquema que todavía no existe en el destino. Devuelve esa tabla, o nada si
@@ -404,6 +435,10 @@ function Get-PgSchemaMissingReference {
 
     foreach ($line in @($Output)) {
         if ($line -match 'failed to stub ignored foreign key targets: ignored table (\S+) is referenced by a foreign key but does not exist') {
+            return $Matches[1]
+        }
+        # Una vista o una función SQL que lee un objeto de otro esquema que aún no existe.
+        if ($line -match 'failed to apply desired state: .*ERROR: relation "([^".]+\.[^"]+)" does not exist') {
             return $Matches[1]
         }
     }

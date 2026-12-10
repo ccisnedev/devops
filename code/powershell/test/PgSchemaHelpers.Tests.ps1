@@ -450,6 +450,11 @@ Describe 'Get-PgSchemaMissingReference' {
             Should -Be 'catalogo.producto'
     }
 
+    It 'devuelve la vista de otro esquema que una vista lee y todavía no existe' {
+        Get-Missing @('Error: failed to apply desired state: failed to apply schema SQL to temporary schema pgschema_tmp_1: ERROR: relation "avisos.v_estado" does not exist (SQLSTATE 42P01)') |
+            Should -Be 'avisos.v_estado'
+    }
+
     It 'no devuelve nada ante otro error del plan (por ejemplo, de sintaxis)' {
         Get-Missing @('Error: failed to apply desired state: ERROR: syntax error at or near "TABL" (SQLSTATE 42601)') | Should -BeNullOrEmpty
     }
