@@ -458,3 +458,31 @@ Describe 'Get-PgSchemaMissingReference' {
         Get-Missing @('No changes detected.') | Should -BeNullOrEmpty
     }
 }
+
+Describe 'Test-PgSchemaConnectionError' {
+
+    BeforeAll {
+        function Test-ConnError { param([string[]]$Lines) InModuleScope macss-devops -Parameters @{ L = $Lines } { param($L) Test-PgSchemaConnectionError -Output $L } }
+    }
+
+    It 'reconoce el fallo al abrir la conexión con el destino' {
+        Test-ConnError @('Error: failed to get current state from database: failed to ping database: failed to connect to `user=x database=y`: 172.28.0.3:5432: read: connection reset by peer') | Should -BeTrue
+    }
+
+    It 'reconoce el fallo al comprobar los roles referenciados' {
+        Test-ConnError @('Error: connect to check referenced roles: failed to ping database: failed to connect to `user=x database=y`') | Should -BeTrue
+    }
+
+    It 'no trata como fallo de conexión un error de SQL' {
+        Test-ConnError @('Error: failed to apply desired state: ERROR: syntax error at or near "TABL" (SQLSTATE 42601)') | Should -BeFalse
+    }
+
+    It 'no trata como fallo de conexión un corte a mitad de una sentencia' {
+        Test-ConnError @('Error: failed to execute statement: unexpected EOF') | Should -BeFalse
+    }
+
+    It 'no trata como fallo de conexión una salida vacía' {
+        Test-ConnError @() | Should -BeFalse
+        Test-ConnError $null | Should -BeFalse
+    }
+}
