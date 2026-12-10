@@ -309,17 +309,40 @@ function Invoke-PgSchemaSql {
     return $r
 }
 
+function Test-PgSchemaConnectionError {
+    <#
+    .SYNOPSIS
+        Dice si la salida de pgschema corresponde a un fallo al ABRIR la conexión con el destino.
+    .DESCRIPTION
+        pgschema abre varias conexiones por esquema. Con una red inestable o un túnel que
+        reinicia una conexión, una de ellas falla antes de que la herramienta haga nada; en ese
+        caso repetir la orden es seguro, también para apply, que vuelve a planificar. Un corte a
+        mitad de una sentencia no entra aquí: no se sabe qué alcanzó a ejecutarse.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([AllowNull()][AllowEmptyCollection()][string[]]$Output)
+
+    if (-not $Output) { return $false }
+    return [bool](($Output -join "`n") -match 'failed to connect to|failed to ping database')
+}
+
 function Invoke-PgSchemaTool {
     <#
     .SYNOPSIS
         Corre una orden de pgschema (plan o apply) para un esquema, en su contenedor.
+    .DESCRIPTION
+        Si pgschema no logra abrir la conexión con el destino, repite la orden hasta
+        -MaxAttempts veces antes de devolver el fallo.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]$Session,
         [Parameter(Mandatory)][ValidateSet('plan', 'apply')][string]$Action,
         [Parameter(Mandatory)]$SchemaEntry,
-        [string[]]$ExtraArgs = @()
+        [string[]]$ExtraArgs = @(),
+        [ValidateRange(1, 10)][int]$MaxAttempts = 4,
+        [ValidateRange(0, 120)][int]$RetryDelaySeconds = 5
     )
 
     $sslmode  = if ($Session.Proxy) { 'disable' } else { 'prefer' }
@@ -331,18 +354,27 @@ function Invoke-PgSchemaTool {
         '--plan-user', 'postgres', '--plan-sslmode', 'disable', '--no-color') + $ExtraArgs
 
     $environment = @{ PGPASSWORD = [string]$Session.Target.Password; PGSCHEMA_PLAN_PASSWORD = $Session.PlanPass }
-    $create = Invoke-PgSchemaDocker -Environment $environment -Arguments (@(
-        'create', '--network', $Session.Network, '--add-host', 'host.docker.internal:host-gateway',
-        '-w', '/work', '-e', 'PGPASSWORD', '-e', 'PGSCHEMA_PLAN_PASSWORD', $Session.Config.image) + $toolArgs)
-    if ($create.ExitCode -ne 0) { throw "No se pudo crear el contenedor de pgschema: $($create.Output -join ' ')" }
-    $cid = $create.Output[-1]
-    try {
-        $cp = Invoke-PgSchemaDocker -Arguments @('cp', (Join-Path $Session.Stage '.'), "${cid}:/work")
-        if ($cp.ExitCode -ne 0) { throw "No se pudieron copiar los archivos al contenedor de pgschema: $($cp.Output -join ' ')" }
-        return Invoke-PgSchemaDocker -Arguments @('start', '-a', $cid)
-    }
-    finally {
-        Invoke-PgSchemaDocker -Arguments @('rm', '-f', $cid) | Out-Null
+    for ($attempt = 1; ; $attempt++) {
+        $create = Invoke-PgSchemaDocker -Environment $environment -Arguments (@(
+            'create', '--network', $Session.Network, '--add-host', 'host.docker.internal:host-gateway',
+            '-w', '/work', '-e', 'PGPASSWORD', '-e', 'PGSCHEMA_PLAN_PASSWORD', $Session.Config.image) + $toolArgs)
+        if ($create.ExitCode -ne 0) { throw "No se pudo crear el contenedor de pgschema: $($create.Output -join ' ')" }
+        $cid = $create.Output[-1]
+        try {
+            $cp = Invoke-PgSchemaDocker -Arguments @('cp', (Join-Path $Session.Stage '.'), "${cid}:/work")
+            if ($cp.ExitCode -ne 0) { throw "No se pudieron copiar los archivos al contenedor de pgschema: $($cp.Output -join ' ')" }
+            $result = Invoke-PgSchemaDocker -Arguments @('start', '-a', $cid)
+        }
+        finally {
+            Invoke-PgSchemaDocker -Arguments @('rm', '-f', $cid) | Out-Null
+        }
+
+        if ($result.ExitCode -eq 0 -or $attempt -ge $MaxAttempts -or
+            -not (Test-PgSchemaConnectionError -Output $result.Output)) {
+            return $result
+        }
+        Write-Host "  No se pudo abrir la conexión con el destino (intento $attempt de $MaxAttempts). Se repite en $RetryDelaySeconds s." -ForegroundColor Yellow
+        Start-Sleep -Seconds $RetryDelaySeconds
     }
 }
 

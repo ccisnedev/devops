@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [8.0.1] - 2026-12-10
+
+### Fixed
+
+- `Invoke-PgSchema`: si pgschema no logra abrir la conexión con el destino (red inestable o un
+  túnel que reinicia la conexión), la orden se repite hasta cuatro veces antes de fallar. Antes,
+  un solo corte en cualquiera de los esquemas abortaba el plan o el despliegue completo.
+
 ## [8.0.0] - 2026-12-10
 
 ### Added
