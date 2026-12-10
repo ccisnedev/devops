@@ -374,3 +374,22 @@ Describe 'ConvertTo-CloudRunTrafficYaml' {
         { ConvertTo-TrYaml -Live $live } | Should -Throw '*no suma 100*'
     }
 }
+
+Describe 'ConvertFrom-CloudRunResponseContent' {
+    BeforeAll {
+        function Convert-Body { param($Content) & (Get-Module macss-devops) { param($c) ConvertFrom-CloudRunResponseContent -Content $c } $Content }
+    }
+
+    It 'decodifica un cuerpo en bytes (application/health+json)' {
+        $bytes = [Text.Encoding]::UTF8.GetBytes('{"status":"pass","version":"2.42.0"}')
+        ((Convert-Body $bytes) | ConvertFrom-Json).version | Should -Be '2.42.0'
+    }
+
+    It 'deja igual un cuerpo que ya es texto' {
+        Convert-Body '{"version":"1.0.0"}' | Should -Be '{"version":"1.0.0"}'
+    }
+
+    It 'devuelve cadena vacía si no hay cuerpo' {
+        Convert-Body $null | Should -Be ''
+    }
+}

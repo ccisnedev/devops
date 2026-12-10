@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [8.1.1] - 2026-12-10
+
+### Fixed
+
+- `Publish-CloudRun`: la verificación leía mal el cuerpo cuando el servicio responde con un tipo de contenido que no es de texto conocido (`application/health+json`) y fallaba con "responde la versión ''" aunque la revisión estuviera sana.
+- `Publish-CloudRun`: cuando la verificación recibe un código distinto de 2xx, el mensaje incluye el inicio del cuerpo.
+- `Publish-CloudRun -Plan`: termina con `$LASTEXITCODE` en 0 cuando el plan se generó (#129).
+
 ## [8.1.0] - 2026-12-10
 
 ### Added

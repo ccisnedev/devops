@@ -206,7 +206,12 @@ function Publish-CloudRun {
         'promover'  { Write-Host "  '$revision' ya existe con el $share % del tráfico: -Apply la verifica y la lleva al $Traffic %." -ForegroundColor Yellow }
         'desplegar' { Write-Host "  -Apply construye la imagen, crea '$revision' sin tráfico, la verifica y la lleva al $Traffic %." -ForegroundColor Yellow }
     }
-    if ($mode -eq 'Plan') { return }
+    if ($mode -eq 'Plan') {
+        # Las consultas del plan (por ejemplo, una revisión que aún no existe) dejan códigos
+        # de salida distintos de cero que no son fallos: un plan generado termina en 0.
+        $global:LASTEXITCODE = 0
+        return
+    }
 
     if (-not (Confirm-MacssChange -Action "Desplegar '$revision' en $($target.Project) con el $Traffic % del tráfico" -AutoApprove:$AutoApprove)) {
         Write-Host '  Cancelado.' -ForegroundColor Yellow
