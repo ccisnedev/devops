@@ -166,13 +166,16 @@
         # Se planifican todos antes de tocar el primero, para que un error en el último
         # esquema no se descubra con los anteriores ya aplicados. Un esquema que depende
         # de objetos que otro todavía no creó no se puede planificar hasta aplicar ese
-        # otro: queda diferido y su plan se ve en el momento de aplicarlo.
+        # otro: queda diferido, y su plan se muestra y se confirma en el momento de aplicarlo.
+        # Cada plan se guarda con la huella del esquema: -Apply ejecuta ese archivo, no
+        # un plan nuevo, así que aplica exactamente lo que se mostró.
         $pending  = @()
         $deferred = @()
         $risky    = @()
         foreach ($s in $schemas) {
             Write-Host "  ─── $($s.name) ───" -ForegroundColor Magenta
-            $r = Invoke-PgSchemaTool -Session $session -Action plan -SchemaEntry $s -ExtraArgs @('--output-human', 'stdout')
+            $r = Invoke-PgSchemaTool -Session $session -Action plan -SchemaEntry $s -ExtraArgs @('--output-human', 'stdout') `
+                -PlanFile (Join-Path $session.Plans "$($s.name).json")
             # Solo se difiere por una causa: el esquema referencia un objeto de otro esquema
             # que todavía no existe en el destino y que un esquema anterior va a crear.
             # Cualquier otro fallo del plan es un error y detiene todo antes de aplicar.
@@ -196,13 +199,7 @@
             }
         }
 
-        if ($risky.Count -gt 0) {
-            Write-Host "  ─── Pasos que pueden perder datos o acceso: $($risky.Count) ───" -ForegroundColor Red
-            foreach ($x in $risky) {
-                Write-Host "  [$($x.Esquema)] $($x.Motivo): $($x.Sentencia)" -ForegroundColor Red
-            }
-            Write-Host ''
-        }
+        Write-PgSchemaRiskyStep -Risky $risky
 
         if ($pending.Count -eq 0) {
             Write-Host '  Sin cambios: la base ya coincide con el repositorio.' -ForegroundColor Green
@@ -210,7 +207,7 @@
         }
         Write-Host "  Con cambios: $($pending.name -join ', ')" -ForegroundColor Yellow
         if ($deferred.Count -gt 0) {
-            Write-Host "  Plan diferido (se verá al aplicar): $($deferred -join ', ')" -ForegroundColor Yellow
+            Write-Host "  Plan diferido (se muestra y se confirma al aplicar): $($deferred -join ', ')" -ForegroundColor Yellow
         }
         if ($mode -eq 'Plan') { return }
 
@@ -223,18 +220,49 @@
         $applyArgs = @('--auto-approve')
         if ($config.lock_timeout) { $applyArgs += '--lock-timeout', [string]$config.lock_timeout }
 
-        $done = @()
+        $done    = @()
+        $applied = @()
         foreach ($s in $pending) {
+            # pgschema no aplica todo en una transacción: en cada corte se dice qué quedó hecho.
+            $doneText = if ($done.Count) { $done -join ', ' } else { 'ninguno' }
+            $planFile = Join-Path $session.Plans "$($s.name).json"
+
+            if ($deferred -contains $s.name) {
+                # Recién ahora existe aquello de lo que depende: se planifica, se muestra
+                # y se confirma como cualquier otro, antes de tocarlo.
+                Write-Host "  ─── $($s.name) (plan diferido) ───" -ForegroundColor Magenta
+                $r = Invoke-PgSchemaTool -Session $session -Action plan -SchemaEntry $s -ExtraArgs @('--output-human', 'stdout') -PlanFile $planFile
+                $r.Output | ForEach-Object { Write-Host "  $_" }
+                Write-Host ''
+                if ($r.ExitCode -ne 0) {
+                    throw "pgschema plan falló en el esquema diferido '$($s.name)' (código $($r.ExitCode)). Esquemas ya aplicados: $doneText."
+                }
+                if (Test-PgSchemaPlanEmpty -Output $r.Output) {
+                    $done += $s.name
+                    continue
+                }
+                Write-PgSchemaRiskyStep -Risky @(Get-PgSchemaRiskyStep -Output $r.Output | ForEach-Object {
+                        [pscustomobject]@{ Esquema = $s.name; Motivo = $_.Motivo; Sentencia = $_.Sentencia }
+                    })
+                if (-not (Confirm-MacssChange -Action "Aplicar a '$($config.database)' en '$($target.Label)' el esquema diferido: $($s.name)" -AutoApprove:$AutoApprove)) {
+                    Write-Host "  Cancelado en '$($s.name)'. Esquemas ya aplicados: $doneText." -ForegroundColor Yellow
+                    return
+                }
+                Write-Host ''
+            }
+
             Write-Host "  ─── aplicando $($s.name) ───" -ForegroundColor Magenta
-            $r = Invoke-PgSchemaTool -Session $session -Action apply -SchemaEntry $s -ExtraArgs $applyArgs
+            $r = Invoke-PgSchemaTool -Session $session -Action apply -SchemaEntry $s -ExtraArgs $applyArgs -PlanFile $planFile
             $r.Output | ForEach-Object { Write-Host "  $_" }
             Write-Host ''
             if ($r.ExitCode -ne 0) {
-                # pgschema no aplica todo en una transacción: se dice qué quedó hecho.
-                $doneText = if ($done.Count) { $done -join ', ' } else { 'ninguno' }
+                if (Test-PgSchemaFingerprintMismatch -Output $r.Output) {
+                    throw "El esquema '$($s.name)' cambió en '$($target.Label)' después de mostrarse su plan: no se le aplicó nada. Esquemas ya aplicados: $doneText. Repita la orden para ver y aplicar el plan actual."
+                }
                 throw "pgschema apply falló en '$($s.name)'. Esquemas ya aplicados: $doneText. '$($s.name)' puede haber quedado a medias: revise con -Plan."
             }
-            $done += $s.name
+            $done    += $s.name
+            $applied += $s.name
             # El siguiente esquema puede leer lo que este acaba de crear.
             if ($done.Count -lt $pending.Count) { Sync-PgSchemaPlanDatabase -Session $session }
         }
@@ -254,7 +282,7 @@
             $problems | ForEach-Object { Write-Host "  ✗ $_" -ForegroundColor Red }
             throw "Se aplicó, pero la verificación encontró $($problems.Count) problema(s)."
         }
-        Write-Host "  Aplicado y verificado: $($done -join ', ')" -ForegroundColor Green
+        Write-Host "  Aplicado y verificado: $($applied -join ', ')" -ForegroundColor Green
     }
     finally {
         Remove-PgSchemaSession -Session $session

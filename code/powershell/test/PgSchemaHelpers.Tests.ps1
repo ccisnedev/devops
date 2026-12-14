@@ -491,3 +491,77 @@ Describe 'Test-PgSchemaConnectionError' {
         Test-ConnError $null | Should -BeFalse
     }
 }
+
+Describe 'Test-PgSchemaFingerprintMismatch' {
+
+    BeforeAll {
+        function Test-Mismatch { param([string[]]$Lines) InModuleScope macss-devops -Parameters @{ L = $Lines } { param($L) Test-PgSchemaFingerprintMismatch -Output $L } }
+    }
+
+    It 'reconoce el rechazo de un plan guardado porque el esquema cambió' {
+        Test-Mismatch @('Error: schema fingerprint mismatch - expected: 965b1131737c955e, actual: abc123') | Should -BeTrue
+    }
+
+    It 'no confunde otro error de apply' {
+        Test-Mismatch @('Error: failed to execute statement: ERROR: cannot alter type of a column used by a view or rule (SQLSTATE 0A000)') | Should -BeFalse
+    }
+
+    It 'es falso con la salida vacía' {
+        Test-Mismatch @() | Should -BeFalse
+        Test-Mismatch $null | Should -BeFalse
+    }
+}
+
+Describe 'Get-PgSchemaToolArgs' {
+
+    BeforeAll {
+        function Get-ToolArgs {
+            param([string]$Action, [switch]$SavePlan, [switch]$FromPlan, [string[]]$ExtraArgs = @(), [string]$Proxy)
+            InModuleScope macss-devops -Parameters @{ A = $Action; S = [bool]$SavePlan; F = [bool]$FromPlan; E = $ExtraArgs; P = $Proxy } {
+                param($A, $S, $F, $E, $P)
+                $session = @{
+                    Plan = 'sesion-plan'; Proxy = $(if ($P) { $P } else { $null }); TargetHost = 'destino'; TargetPort = '5432'
+                    Config = @{ database = 'demo' }; Target = @{ User = 'quien-despliega' }
+                }
+                Get-PgSchemaToolArgs -Session $session -Action $A -SchemaEntry @{ name = 'ventas'; file = 'ventas\main.sql' } -ExtraArgs $E -SavePlan:$S -FromPlan:$F
+            }
+        }
+        function Get-ArgValue { param([string[]]$List, [string]$Name) $i = [array]::IndexOf($List, $Name); if ($i -ge 0) { $List[$i + 1] } }
+    }
+
+    It 'plan compara los archivos del esquema contra el destino, con la base de planificación' {
+        $a = Get-ToolArgs -Action plan
+        $a[0] | Should -Be 'plan'
+        Get-ArgValue $a '--schema' | Should -Be 'ventas'
+        Get-ArgValue $a '--file' | Should -Be 'ventas/main.sql'
+        Get-ArgValue $a '--plan-host' | Should -Be 'sesion-plan'
+        $a | Should -Not -Contain '--output-json'
+        $a | Should -Not -Contain '--plan'
+    }
+
+    It 'plan con -SavePlan guarda además el plan en JSON' {
+        $a = Get-ToolArgs -Action plan -SavePlan -ExtraArgs '--output-human', 'stdout'
+        Get-ArgValue $a '--output-json' | Should -Be '/tmp/plan.json'
+        Get-ArgValue $a '--output-human' | Should -Be 'stdout'
+    }
+
+    It 'apply con -FromPlan ejecuta el plan guardado y no vuelve a leer los archivos' {
+        $a = Get-ToolArgs -Action apply -FromPlan -ExtraArgs '--auto-approve'
+        $a[0] | Should -Be 'apply'
+        Get-ArgValue $a '--plan' | Should -Be '/tmp/plan.json'
+        Get-ArgValue $a '--schema' | Should -Be 'ventas'
+        $a | Should -Not -Contain '--file'
+        $a | Should -Not -Contain '--plan-host'
+        $a | Should -Contain '--auto-approve'
+    }
+
+    It 'por el proxy de Cloud SQL desactiva TLS' {
+        Get-ArgValue (Get-ToolArgs -Action plan -Proxy 'sesion-target') '--sslmode' | Should -Be 'disable'
+        Get-ArgValue (Get-ToolArgs -Action plan) '--sslmode' | Should -Be 'prefer'
+    }
+
+    It 'rechaza -SavePlan en apply y -FromPlan en plan' {
+        { Get-ToolArgs -Action apply -SavePlan } | Should -Throw '*-SavePlan*'
+        { Get-ToolArgs -Action plan -FromPlan } | Should -Throw '*-FromPlan*'
+    }
+}
