@@ -311,20 +311,141 @@ function Invoke-PgSchemaSql {
         [string]$Sql,
         [string]$File,
         [string[]]$Variables = @(),
+        # Variables de entorno para psql (secretos): viajan como `-e NOMBRE`, sin valor.
+        [hashtable]$Environment = @{},
+        # Muestra cada sentencia que psql envía al servidor.
+        [switch]$Echo,
         [switch]$NoThrow
     )
 
-    $psql = @('exec', '-e', 'PGPASSWORD', $Session.Plan, 'psql', (Get-PgSchemaConnString -Session $Session),
-        '-X', '-v', 'ON_ERROR_STOP=1', '-At')
+    $psql = @('exec', '-e', 'PGPASSWORD')
+    foreach ($k in $Environment.Keys) { $psql += '-e', $k }
+    $psql += $Session.Plan, 'psql', (Get-PgSchemaConnString -Session $Session), '-X', '-v', 'ON_ERROR_STOP=1', '-At'
+    if ($Echo) { $psql += '-e' }
     foreach ($v in $Variables) { $psql += '-v', $v }
     if ($File) { $psql += '-f', $File } else { $psql += '-c', $Sql }
 
-    $r = Invoke-PgSchemaDocker -Arguments $psql -Environment @{ PGPASSWORD = [string]$Session.Target.Password }
+    $processEnv = @{ PGPASSWORD = [string]$Session.Target.Password }
+    foreach ($k in $Environment.Keys) { $processEnv[$k] = [string]$Environment[$k] }
+    $r = Invoke-PgSchemaDocker -Arguments $psql -Environment $processEnv
     if ($r.ExitCode -ne 0 -and -not $NoThrow) {
         throw "psql falló contra '$($Session.Target.Label)':`n$($r.Output -join "`n")"
     }
     return $r
 }
+
+function Get-PgSchemaInitVariable {
+    <#
+    .SYNOPSIS
+        Variables de psql que recibe el script de inicialización, con la variable de entorno que lleva cada valor.
+    .DESCRIPTION
+        Sale de `init_vars` de pgschema.yaml (variable de psql -> clave del env file). Las
+        que el ambiente no define no se devuelven (por ejemplo, las contraseñas en la nube).
+        Los valores viajan por el entorno del proceso, nunca por la línea de órdenes.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][hashtable]$EnvVars)
+
+    if (-not $Config.init_vars) { return }
+    foreach ($name in ($Config.init_vars.Keys | Sort-Object)) {
+        if ("$name" -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') {
+            throw "init_vars: '$name' no es un nombre de variable de psql válido (letras, dígitos y guion bajo)."
+        }
+        $value = $EnvVars[$Config.init_vars[$name]]
+        if ($value) {
+            [pscustomobject]@{
+                Name    = "$name"
+                EnvName = "MACSS_INIT_$("$name".ToUpperInvariant())"
+                Value   = [string]$value
+                # Por el nombre de la variable o de su clave en el env file.
+                Secret  = [bool]("$name $($Config.init_vars[$name])" -match '(?i)pass|pwd|secret|token|clave|contrasen|key')
+            }
+        }
+    }
+}
+
+function Hide-PgSchemaSecret {
+    <#
+    .SYNOPSIS
+        Reemplaza en una línea de salida los valores secretos por ***.
+    .DESCRIPTION
+        psql muestra cada sentencia que envía, también un ALTER ROLE ... PASSWORD '...'.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowEmptyString()][string]$Line, [AllowEmptyCollection()][string[]]$Secrets = @())
+
+    foreach ($secret in @($Secrets | Where-Object { $_ } | Sort-Object Length -Descending)) {
+        $Line = $Line.Replace($secret, '***').Replace(($secret -replace "'", "''"), '***')
+    }
+    return $Line
+}
+
+function Get-PgSchemaInitScriptProblem {
+    <#
+    .SYNOPSIS
+        Motivos por los que un script de inicialización no puede correr dentro de la transacción de -Bootstrap.
+    .DESCRIPTION
+        -Bootstrap ejecuta el script en una sola transacción: -Plan la deshace y -Apply la
+        confirma. Un COMMIT propio confirmaría el ensayo, y un \connect saldría de la
+        transacción. No evalúa cuerpos entre marcas de dólar (el BEGIN de un DO es otra cosa).
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Lines)
+
+    $bodyTag = $null
+    $n = 0
+    foreach ($line in @($Lines)) {
+        $n++
+        $tags = @([regex]::Matches($line, '\$[A-Za-z_]*\$') | ForEach-Object Value)
+        if ($bodyTag) {
+            if ($tags -contains $bodyTag) { $bodyTag = $null }
+            continue
+        }
+        if ($tags.Count -gt 0) {
+            $first = $tags[0]
+            if (@($tags | Where-Object { $_ -eq $first }).Count % 2 -eq 1) { $bodyTag = $first }
+            continue
+        }
+        if ($line -match '^\s*--') { continue }
+        if ($line -match '^\s*(BEGIN|START\s+TRANSACTION|COMMIT|ROLLBACK|END\s+(TRANSACTION|WORK)|ABORT)\b') {
+            "línea ${n}: control de transacciones propio ($($line.Trim()))"
+        }
+        elseif ($line -match '^\s*\\(c|connect)\b') {
+            "línea ${n}: cambia de conexión ($($line.Trim()))"
+        }
+    }
+}
+
+function Get-PgSchemaBootstrapScript {
+    <#
+    .SYNOPSIS
+        Envoltorio de psql que corre el script de inicialización en una transacción.
+    .DESCRIPTION
+        Lee cada variable del entorno con \getenv (psql 15 o superior), abre la
+        transacción, incluye el script y la deshace (-Rollback, el ensayo) o la confirma.
+        La marca final permite saber que el script llegó al final: un \quit a mitad
+        termina psql sin confirmar nada.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [AllowEmptyCollection()][object[]]$Variables = @(),
+        [Parameter(Mandatory)][string]$ScriptPath,
+        [switch]$Rollback
+    )
+
+    $lines = @('\set ON_ERROR_STOP on')
+    foreach ($v in $Variables) { $lines += "\getenv $($v.Name) $($v.EnvName)" }
+    $lines += 'BEGIN;'
+    $lines += "\i $ScriptPath"
+    $lines += $(if ($Rollback) { 'ROLLBACK;' } else { 'COMMIT;' })
+    $lines += "\echo $script:PgSchemaBootstrapMark"
+    return ($lines -join "`n") + "`n"
+}
+
+$script:PgSchemaBootstrapMark = 'MACSS_BOOTSTRAP_COMPLETO'
 
 function Test-PgSchemaConnectionError {
     <#

@@ -11,7 +11,8 @@ Desde la carpeta de la base (la que contiene `pgschema.yaml`, por ejemplo `code/
 
 ```powershell
 Invoke-PgSchema -Init                                    # genera los archivos del proyecto
-Invoke-PgSchema -Bootstrap -EnvFile .env.production      # roles, dueños y esquemas (una vez por ambiente)
+Invoke-PgSchema -Bootstrap -Plan  -EnvFile .env.production   # ensaya init.sql y lo deshace
+Invoke-PgSchema -Bootstrap -Apply -EnvFile .env.production   # roles, dueños y esquemas (una vez por ambiente)
 Invoke-PgSchema -Plan      -EnvFile .env.production      # qué cambiaría; no modifica nada
 Invoke-PgSchema -Apply     -EnvFile .env.production      # aplica, pide confirmación
 Invoke-PgSchema -Apply     -EnvFile .env.production -AutoApprove   # sin confirmación (CI)
@@ -21,11 +22,13 @@ Invoke-PgSchema -Plan -Schema <esquema>                  # limita a un esquema
 | Modo | Qué hace | `-AutoApprove` | `-Schema` | `-EnvFile` |
 |---|---|---|---|---|
 | `-Init` | Copia al directorio actual las plantillas, sin sobrescribir. No toca la red. | no | no | no |
-| `-Bootstrap` | Ejecuta `init.sql` con el administrador de la instancia. Idempotente. | sí | no | sí |
 | `-Plan` | Muestra el plan de cada esquema. Es el modo por omisión. | no | sí | sí |
 | `-Apply` | Planifica, aplica en el orden declarado y verifica. | sí | sí | sí |
+| `-Bootstrap -Plan` | Ensaya `init.sql` con el administrador de la instancia: lo ejecuta, muestra cada sentencia y lo deshace. | no | no | sí |
+| `-Bootstrap -Apply` | Ejecuta `init.sql` con el administrador de la instancia. Idempotente. | sí | no | sí |
 
-Los modos son excluyentes. `-Dump`, `-Script` y la ejecución por WSL ya no existen.
+Los modos son excluyentes; `-Bootstrap` modifica a `-Plan` y a `-Apply`, y solo no hace nada: falla
+indicando las dos formas. `-Dump`, `-Script` y la ejecución por WSL ya no existen.
 
 ## Requisitos
 
@@ -117,6 +120,34 @@ elimina los contenedores y la red. Todo el flujo es igual para una persona y par
    planificar, pgschema rechaza su plan, a ese esquema no se le aplica nada y hay que repetir la orden.
 8. Al llegar a un esquema diferido, lo planifica, muestra su plan y sus pasos de riesgo, y pide
    confirmación de nuevo (salvo `-AutoApprove`). Si se rechaza, termina y dice qué quedó aplicado.
+
+## Qué hace `-Bootstrap`
+
+`init.sql` lo ejecuta `psql`, no pgschema, así que no hay una diferencia calculada que mostrar.
+El cmdlet lo corre en **una sola transacción**:
+
+- `-Bootstrap -Plan` es un ensayo real: ejecuta el script, muestra cada sentencia con su resultado
+  y termina con `ROLLBACK`. Si una sentencia falla, falla igual que fallaría el `-Apply`. Termina
+  con `Ensayo terminado: no se aplicó ningún cambio.`
+- `-Bootstrap -Apply` pide confirmación (salvo `-AutoApprove`), toma el candado de despliegue y
+  termina con `COMMIT`. Si algo falla, no queda nada aplicado.
+
+Las variables de `init_vars` llegan al script como variables de psql, igual que antes, pero sus
+valores viajan por el entorno del proceso y se leen con `\getenv` (psql 15 o superior en
+`plan_image`): ninguna contraseña aparece en la línea de órdenes. En la salida, los valores de las
+variables cuyo nombre o clave del env file indica un secreto (`password`, `secret`, `token`, `key`,
+`clave`) se muestran como `***`.
+
+Lo que el script no puede traer, y el cmdlet rechaza antes de conectar:
+
+- control de transacciones propio (`BEGIN`, `COMMIT`, `ROLLBACK`, `START TRANSACTION`): un `COMMIT`
+  confirmaría el ensayo. El `BEGIN ... END` de un bloque `DO` no cuenta;
+- `\connect`, que saldría de la transacción.
+
+Tampoco puede tener sentencias que PostgreSQL no ejecuta dentro de una transacción (`CREATE DATABASE`,
+`VACUUM`, `CREATE INDEX CONCURRENTLY`, `ALTER SYSTEM`): fallan, también dentro de un `\gexec`.
+
+Un `ROLLBACK` no deshace el avance de las secuencias. Un script de roles y permisos no las usa.
 
 ## Qué verifica después de aplicar
 

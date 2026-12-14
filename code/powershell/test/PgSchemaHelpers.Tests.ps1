@@ -701,3 +701,87 @@ Describe 'Get-PgSchemaBlockedTypeChange' {
         }
     }
 }
+
+Describe 'Variables del script de inicialización' {
+
+    BeforeAll {
+        function Get-InitVar { param($Config, $EnvVars) InModuleScope macss-devops -Parameters @{ C = $Config; E = $EnvVars } { param($C, $E) @(Get-PgSchemaInitVariable -Config $C -EnvVars $E) } }
+        $script:cfg = @{ init_vars = @{ deploy = 'PGUSER'; deploy_password = 'PGPASSWORD'; app_password = 'PGINIT_APP_PASSWORD' } }
+    }
+
+    It 'cada variable viaja en una variable de entorno propia' {
+        $v = Get-InitVar $script:cfg @{ PGUSER = 'quien'; PGPASSWORD = 'S3creto' }
+        ($v | Where-Object Name -eq 'deploy').EnvName | Should -Be 'MACSS_INIT_DEPLOY'
+        ($v | Where-Object Name -eq 'deploy_password').Value | Should -Be 'S3creto'
+    }
+
+    It 'no devuelve las que el ambiente no define' {
+        (Get-InitVar $script:cfg @{ PGUSER = 'quien' }).Name | Should -Be @('deploy')
+    }
+
+    It 'marca como secretas las contraseñas y no el nombre del rol' {
+        $v = Get-InitVar $script:cfg @{ PGUSER = 'quien'; PGPASSWORD = 'S3creto' }
+        ($v | Where-Object Name -eq 'deploy').Secret | Should -BeFalse
+        ($v | Where-Object Name -eq 'deploy_password').Secret | Should -BeTrue
+    }
+
+    It 'rechaza un nombre de variable que no es un identificador' {
+        { Get-InitVar @{ init_vars = @{ 'x y' = 'PGUSER' } } @{ PGUSER = 'q' } } | Should -Throw '*no es un nombre de variable*'
+    }
+
+    It 'el envoltorio lee las variables con \getenv y no contiene valores' {
+        $text = InModuleScope macss-devops {
+            $vars = @([pscustomobject]@{ Name = 'deploy_password'; EnvName = 'MACSS_INIT_DEPLOY_PASSWORD'; Value = 'S3creto' })
+            Get-PgSchemaBootstrapScript -Variables $vars -ScriptPath '/tmp/init.sql' -Rollback
+        }
+        $text | Should -Match '\\getenv deploy_password MACSS_INIT_DEPLOY_PASSWORD'
+        $text | Should -Not -Match 'S3creto'
+        $text | Should -Match '(?s)BEGIN;.*\\i /tmp/init\.sql.*ROLLBACK;'
+        $text | Should -Not -Match 'COMMIT'
+    }
+
+    It 'sin -Rollback el envoltorio confirma' {
+        InModuleScope macss-devops { Get-PgSchemaBootstrapScript -ScriptPath '/tmp/init.sql' } | Should -Match '(?s)BEGIN;.*COMMIT;'
+    }
+
+    It 'psql recibe los secretos por el entorno y no en sus argumentos' {
+        InModuleScope macss-devops {
+            Mock Invoke-PgSchemaDocker { [pscustomobject]@{ Output = @(); ExitCode = 0 } }
+            $session = @{ Plan = 'p'; Proxy = $null; TargetHost = 'h'; TargetPort = '5432'; Config = @{ database = 'd' }; Target = @{ User = 'u'; Password = 'clave-admin'; Label = 'h' } }
+            Invoke-PgSchemaSql -Session $session -File '/tmp/bootstrap.sql' -Environment @{ MACSS_INIT_APP_PASSWORD = 'S3creto-App-123' } -Echo | Out-Null
+            Should -Invoke Invoke-PgSchemaDocker -Times 1 -Exactly -ParameterFilter {
+                ($Arguments -join ' ') -notmatch 'S3creto-App-123|clave-admin' -and
+                ($Arguments -join ' ') -match '-e MACSS_INIT_APP_PASSWORD ' -and
+                $Environment['MACSS_INIT_APP_PASSWORD'] -eq 'S3creto-App-123' -and
+                $Arguments -contains '-e'
+            }
+        }
+    }
+
+    It 'la salida no muestra los valores secretos' {
+        InModuleScope macss-devops {
+            Hide-PgSchemaSecret -Line "ALTER ROLE x PASSWORD 'a''b';" -Secrets @("a'b")
+        } | Should -Be "ALTER ROLE x PASSWORD '***';"
+    }
+}
+
+Describe 'Get-PgSchemaInitScriptProblem' {
+
+    BeforeAll {
+        function Get-Problem { param([string[]]$Lines) InModuleScope macss-devops -Parameters @{ L = $Lines } { param($L) @(Get-PgSchemaInitScriptProblem -Lines $L) } }
+    }
+
+    It 'acepta un script sin control de transacciones, con un DO que usa BEGIN y END' {
+        Get-Problem @('CREATE ROLE x;', 'DO $$', 'BEGIN', '  PERFORM 1;', 'END $$;', '-- COMMIT de mentira') | Should -BeNullOrEmpty
+    }
+
+    It 'rechaza <Line>' -ForEach @(
+        @{ Line = 'BEGIN;' }, @{ Line = 'COMMIT;' }, @{ Line = '  start transaction;' }, @{ Line = 'ROLLBACK;' }, @{ Line = 'END TRANSACTION;' }
+    ) {
+        Get-Problem @('CREATE ROLE x;', $Line) | Should -Match 'línea 2: control de transacciones'
+    }
+
+    It 'rechaza un cambio de conexión' {
+        Get-Problem @('\connect otra') | Should -Match 'cambia de conexión'
+    }
+}

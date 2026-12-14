@@ -22,7 +22,8 @@ plan_image: postgres:16
 owner_role: <base>_owner
 
 # Script que ejecuta -Bootstrap con el administrador de la instancia: roles, dueños,
-# esquemas y permisos de esquema, que pgschema no gestiona. Debe ser idempotente.
+# esquemas y permisos de esquema, que pgschema no gestiona. Debe ser idempotente y
+# no traer control de transacciones: -Bootstrap -Plan lo ensaya y -Bootstrap -Apply lo aplica.
 init: init.sql
 
 # Tiempo máximo de espera por un bloqueo de la base al aplicar. Opcional.
