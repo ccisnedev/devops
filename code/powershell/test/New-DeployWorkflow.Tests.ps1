@@ -35,7 +35,7 @@ jobs:
 
             Mock Get-RepoInfo {
                 [PSCustomObject]@{
-                    Name        = 'gabinete_ui'
+                    Name        = 'panel_ui'
                     Description = 'type:flutter-web|stack:dart|deploy:v1.0.0|model:legacy'
                     HasMetadata = $true
                     Type        = 'flutter-web'
@@ -46,20 +46,20 @@ jobs:
 
         It "copies template to output path" {
             $outFile = Join-Path $TestDrive 'repo/.github/workflows/deploy.yml'
-            New-DeployWorkflow -Name 'gabinete_ui' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows')
+            New-DeployWorkflow -Name 'panel_ui' -Org 'mi-org' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows')
             Test-Path $outFile | Should -Be $true
         }
 
         It "output content matches template" {
             $outFile = Join-Path $TestDrive 'repo/.github/workflows/deploy.yml'
-            New-DeployWorkflow -Name 'gabinete_ui' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows')
+            New-DeployWorkflow -Name 'panel_ui' -Org 'mi-org' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows')
             $content = Get-Content $outFile -Raw
             $content | Should -Match 'Deploy Flutter Web'
         }
 
         It "returns a result object with status Success" {
             $outFile = Join-Path $TestDrive 'repo/.github/workflows/deploy.yml'
-            $result = New-DeployWorkflow -Name 'gabinete_ui' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows')
+            $result = New-DeployWorkflow -Name 'panel_ui' -Org 'mi-org' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows')
             $result.Status | Should -Be 'Success'
             $result.TemplateUsed | Should -Be 'deploy.web.yml'
         }
@@ -86,7 +86,7 @@ jobs:
 
             Mock Get-RepoInfo {
                 [PSCustomObject]@{
-                    Name        = 'gabinete_ui'
+                    Name        = 'panel_ui'
                     Description = 'type:flutter-web|stack:dart|deploy:v1.0.0|model:legacy'
                     HasMetadata = $true
                     Type        = 'flutter-web'
@@ -98,7 +98,7 @@ jobs:
         It "output is parseable as YAML (powershell-yaml or basic structure)" {
             $outFile = Join-Path $TestDrive 'repo2/.github/workflows/deploy.yml'
             New-Item -Path (Split-Path $outFile) -ItemType Directory -Force | Out-Null
-            New-DeployWorkflow -Name 'gabinete_ui' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows')
+            New-DeployWorkflow -Name 'panel_ui' -Org 'mi-org' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows')
             $content = Get-Content $outFile -Raw
             # Basic YAML structure validation: has 'name:' and 'jobs:'
             $content | Should -Match '(?m)^name:'
@@ -137,7 +137,7 @@ jobs:
             }
             $outFile = Join-Path $TestDrive 'map-web/deploy.yml'
             New-Item (Split-Path $outFile) -ItemType Directory -Force | Out-Null
-            $result = New-DeployWorkflow -Name 'web_repo' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows')
+            $result = New-DeployWorkflow -Name 'web_repo' -Org 'mi-org' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows')
             $result.TemplateUsed | Should -Be 'deploy.web.yml'
         }
 
@@ -149,7 +149,7 @@ jobs:
             }
             $outFile = Join-Path $TestDrive 'map-api/deploy.yml'
             New-Item (Split-Path $outFile) -ItemType Directory -Force | Out-Null
-            $result = New-DeployWorkflow -Name 'api_repo' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows')
+            $result = New-DeployWorkflow -Name 'api_repo' -Org 'mi-org' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows')
             $result.TemplateUsed | Should -Be 'deploy.api.yml'
         }
 
@@ -161,7 +161,7 @@ jobs:
             }
             $outFile = Join-Path $TestDrive 'map-db/deploy.yml'
             New-Item (Split-Path $outFile) -ItemType Directory -Force | Out-Null
-            $result = New-DeployWorkflow -Name 'db_repo' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows')
+            $result = New-DeployWorkflow -Name 'db_repo' -Org 'mi-org' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows')
             $result.TemplateUsed | Should -Be 'deploy.db.yml'
         }
     }
@@ -180,7 +180,7 @@ jobs:
             }
             $outFile = Join-Path $TestDrive 'invalid-type/deploy.yml'
             New-Item (Split-Path $outFile) -ItemType Directory -Force | Out-Null
-            { New-DeployWorkflow -Name 'tool_repo' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows') } |
+            { New-DeployWorkflow -Name 'tool_repo' -Org 'mi-org' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows') } |
                 Should -Throw "*No deploy template*"
         }
 
@@ -192,7 +192,7 @@ jobs:
             }
             $outFile = Join-Path $TestDrive 'macss/deploy.yml'
             New-Item (Split-Path $outFile) -ItemType Directory -Force | Out-Null
-            { New-DeployWorkflow -Name 'macss_repo' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows') } |
+            { New-DeployWorkflow -Name 'macss_repo' -Org 'mi-org' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows') } |
                 Should -Throw "*macss*manual*"
         }
 
@@ -204,7 +204,7 @@ jobs:
             }
             $outFile = Join-Path $TestDrive 'nomd/deploy.yml'
             New-Item (Split-Path $outFile) -ItemType Directory -Force | Out-Null
-            { New-DeployWorkflow -Name 'nomd_repo' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows') } |
+            { New-DeployWorkflow -Name 'nomd_repo' -Org 'mi-org' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows') } |
                 Should -Throw "*metadata*"
         }
     }
@@ -223,7 +223,7 @@ jobs:
             }
             $outFile = Join-Path $TestDrive 'nodeploy/deploy.yml'
             New-Item (Split-Path $outFile) -ItemType Directory -Force | Out-Null
-            { New-DeployWorkflow -Name 'nodeploy_repo' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows') } |
+            { New-DeployWorkflow -Name 'nodeploy_repo' -Org 'mi-org' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows') } |
                 Should -Throw "*publish.yaml*"
         }
     }
@@ -257,7 +257,7 @@ jobs:
         It "accepts -Push switch without error" {
             $outFile = Join-Path $TestDrive 'push/deploy.yml'
             New-Item (Split-Path $outFile) -ItemType Directory -Force | Out-Null
-            $result = New-DeployWorkflow -Name 'push_repo' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows') -Push
+            $result = New-DeployWorkflow -Name 'push_repo' -Org 'mi-org' -OutputPath $outFile -TemplatePath (Join-Path $TestDrive 'templates/workflows') -Push
             $result.Status | Should -Be 'Success'
             $result.PushPending | Should -Be $true
         }

@@ -1252,8 +1252,8 @@ Sin cwd, pm2 resuelve script y cwd contra process.cwd() del CLI, que Node entreg
 resurrect' tras cambiar 'current' seguirian corriendo el release viejo (#110).
 
 .EXAMPLE
-New-Pm2EcosystemJson -AppName 'micro' -Entrypoint 'server.js' -RuntimeEnv @{ NODE_ENV = 'production' } `
-    -WorkingDir '/opt/app/micro/current'
+New-Pm2EcosystemJson -AppName 'agenda' -Entrypoint 'server.js' -RuntimeEnv @{ NODE_ENV = 'production' } `
+    -WorkingDir '/opt/app/agenda/current'
 #>
 function New-Pm2EcosystemJson {
     [CmdletBinding()]

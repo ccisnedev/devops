@@ -27,7 +27,7 @@ function Get-SQliteDB {
     # $PACKAGE_NAME = "com.example." + $name + "_client"
     $PACKAGE_NAME = "com.example." + $name
 
-    # Ruta de la base de datos en el dispositivo: /data/user/0/com.example.micro/databases/appMicro.db
+    # Ruta de la base de datos en el dispositivo: /data/user/0/com.example.agenda/databases/appAgenda.db
     $DB_PATH = "/data/user/0/$PACKAGE_NAME/databases/$name.db"
 
     # Ruta de destino en el dispositivo (carpeta de descargas)
@@ -40,12 +40,12 @@ function Get-SQliteDB {
     adb -s R92W6083AVP shell "run-as $PACKAGE_NAME cp $DB_PATH $DEST_PATH"
 
     # Usa adb para copiar la base de datos de la carpeta de descargas al directorio especificado en la computadora
-    # adb pull $DEST_PATH "E:/Documents/DB/appMicro.db"
+    # adb pull $DEST_PATH "E:/Documents/DB/appAgenda.db"
     adb -s R92W6083AVP pull $DEST_PATH "./$name.db"
 
     # Opcional: Elimina la base de datos de la carpeta de descargas si lo deseas
     # adb shell rm $DEST_PATH
 
-    # Write-Host "Base de datos copiada exitosamente a E:/Documents/DB/appMicro.db"
+    # Write-Host "Base de datos copiada exitosamente a E:/Documents/DB/appAgenda.db"
     Write-Host "Base de datos copiada exitosamente a ./$name.db"
 }

@@ -18,15 +18,15 @@ BeforeAll {
 Describe "New-SharedEnvRestartNotice — decir lo que no ocurrió" {
 
     It "dice que el proceso sigue con la configuración anterior" {
-        $t = New-SharedEnvRestartNotice -ProcessManager 'pm2' -AppName 'impulsa-api' -Server 'prod'
+        $t = New-SharedEnvRestartNotice -ProcessManager 'pm2' -AppName 'portal-api' -Server 'prod'
         "$t" | Should -Match 'anterior|no toma efecto|sigue corriendo'
     }
 
     It "nombra el comando que la aplica, no solo el problema" {
         # Un aviso sin remedio manda a alguien a buscar en la documentación algo que el comando
         # ya sabe.
-        "$(New-SharedEnvRestartNotice -ProcessManager 'pm2' -AppName 'impulsa-api' -Server 'prod')" |
-            Should -Match 'pm2 restart impulsa-api'
+        "$(New-SharedEnvRestartNotice -ProcessManager 'pm2' -AppName 'portal-api' -Server 'prod')" |
+            Should -Match 'pm2 restart portal-api'
     }
 
     It "el reinicio de pm2 lleva --update-env" {
@@ -37,8 +37,8 @@ Describe "New-SharedEnvRestartNotice — decir lo que no ocurrió" {
     }
 
     It "con systemd nombra systemctl, no pm2" {
-        $t = "$(New-SharedEnvRestartNotice -ProcessManager 'systemd' -AppName 'impulsa-api' -Server 'prod')"
-        $t | Should -Match 'systemctl restart impulsa-api'
+        $t = "$(New-SharedEnvRestartNotice -ProcessManager 'systemd' -AppName 'portal-api' -Server 'prod')"
+        $t | Should -Match 'systemctl restart portal-api'
         $t | Should -Not -Match 'pm2'
     }
 

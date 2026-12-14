@@ -25,20 +25,20 @@ run_case() {
       id -u deployer >/dev/null 2>&1 || useradd -m -s /bin/bash deployer
       [ "$WITH_SUDO" = "1" ] && echo "deployer ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/deployer
       mkdir -p /opt/app
-      if [ "$APP_OWNER" = "deployer" ]; then mkdir -p /opt/app/fotos; chown -R deployer:deployer /opt/app; else chown root:root /opt/app; fi
+      if [ "$APP_OWNER" = "deployer" ]; then mkdir -p /opt/app/galeria; chown -R deployer:deployer /opt/app; else chown root:root /opt/app; fi
       mkdir -p /tmp/fake/dist /tmp/fake/node_modules
       echo ok > /tmp/fake/dist/main.js; echo "{}" > /tmp/fake/package.json
-      tar -czf /tmp/fotos-v1.0.0.tar.gz -C /tmp/fake dist node_modules package.json
-      printf "PORT=4044\n" > /tmp/fotos.env.production
-      sed -e "s/__NAME__/fotos/g" -e "s/__VERSION__/1.0.0/g" -e "s#__REMOTE_ROOT__#/opt/app#g" \
+      tar -czf /tmp/galeria-v1.0.0.tar.gz -C /tmp/fake dist node_modules package.json
+      printf "PORT=4044\n" > /tmp/galeria.env.production
+      sed -e "s/__NAME__/galeria/g" -e "s/__VERSION__/1.0.0/g" -e "s#__REMOTE_ROOT__#/opt/app#g" \
           -e "s/__NODE_VERSION__/>=18/g" -e "s/__USER__/deployer/g" -e "s/__USE_SUDO__/$USE_SUDO/g" \
           /scripts/Install-NodeApi.sh > /tmp/install.sh
-      chown deployer:deployer /tmp/install.sh /tmp/fotos-v1.0.0.tar.gz /tmp/fotos.env.production
+      chown deployer:deployer /tmp/install.sh /tmp/galeria-v1.0.0.tar.gz /tmp/galeria.env.production
       su deployer -c "bash /tmp/install.sh"
-      test -f /opt/app/fotos/releases/v1.0.0/dist/main.js
-      test -L /opt/app/fotos/current
-      test -f /opt/app/fotos/current/.env
-      [ "$(stat -c %U /opt/app/fotos/releases/v1.0.0)" = "deployer" ]
+      test -f /opt/app/galeria/releases/v1.0.0/dist/main.js
+      test -L /opt/app/galeria/current
+      test -f /opt/app/galeria/current/.env
+      [ "$(stat -c %U /opt/app/galeria/releases/v1.0.0)" = "deployer" ]
     '
   echo "  $label: PASS"
 }

@@ -11,23 +11,29 @@
     .PARAMETER Name
     Nombre del repositorio.
 
+    .PARAMETER Org
+    Organización GitHub. Obligatorio.
+
     .PARAMETER OutputPath
     Ruta completa donde escribir el workflow (e.g. .github/workflows/deploy.yml).
 
     .PARAMETER TemplatePath
     Directorio donde buscar los templates canónicos. Si no se especifica,
-    busca en: $env:PSDEVOPS_TEMPLATES, developer machine path, runner path.
+    busca en: $env:PSDEVOPS_TEMPLATES, ~/Code/<Org>/.github/templates/workflows y el path del runner.
 
     .PARAMETER Push
     Placeholder: indica que se debería hacer git add + commit + push tras copiar.
 
     .EXAMPLE
-    New-DeployWorkflow -Name gabinete_ui -OutputPath .github/workflows/deploy.yml
+    New-DeployWorkflow -Name panel_ui -Org mi-org -OutputPath .github/workflows/deploy.yml
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [string]$Name,
+
+        [Parameter(Mandatory)]
+        [string]$Org,
 
         [Parameter(Mandatory)]
         [string]$OutputPath,
@@ -38,7 +44,7 @@
     )
 
     # 1. Get repo info
-    $repo = Get-RepoInfo -Name $Name
+    $repo = Get-RepoInfo -Name $Name -Org $Org
 
     if (-not $repo) {
         throw "Repository '$Name' not found."
@@ -73,7 +79,7 @@
     }
 
     # 5. Resolve template directory
-    $resolvedTemplatePath = Resolve-TemplatePath -TemplatePath $TemplatePath -FileName $templateFile
+    $resolvedTemplatePath = Resolve-TemplatePath -TemplatePath $TemplatePath -FileName $templateFile -Org $Org
 
     if (-not $resolvedTemplatePath) {
         throw "Template '$templateFile' not found in any search path."
@@ -109,7 +115,8 @@ function Resolve-TemplatePath {
     param(
         [string]$TemplatePath,
         [Parameter(Mandatory)]
-        [string]$FileName
+        [string]$FileName,
+        [string]$Org
     )
 
     $searchPaths = @()
@@ -122,7 +129,9 @@ function Resolve-TemplatePath {
         $searchPaths += $env:PSDEVOPS_TEMPLATES
     }
 
-    $searchPaths += Join-Path $env:USERPROFILE 'Code\cacsi-dev\.github\templates\workflows'
+    if ($Org) {
+        $searchPaths += Join-Path $env:USERPROFILE "Code\$Org\.github\templates\workflows"
+    }
     $searchPaths += '/opt/.github/templates/workflows'
 
     foreach ($dir in $searchPaths) {

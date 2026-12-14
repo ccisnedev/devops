@@ -7,20 +7,21 @@
     Nombre del repositorio a evaluar.
 
     .PARAMETER Org
-    Organización GitHub. Default: cacsi-dev.
+    Organización GitHub. Obligatorio.
 
     .PARAMETER Fix
     Aplica sugerencias automáticamente (no implementado aún).
 
     .EXAMPLE
-    Test-RepoHealth -Name "gabinete_ui"
+    Test-RepoHealth -Name "panel_ui" -Org mi-org
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory, Position = 0)]
         [string]$Name,
 
-        [string]$Org = 'cacsi-dev',
+        [Parameter(Mandatory)]
+        [string]$Org,
 
         [switch]$Fix
     )

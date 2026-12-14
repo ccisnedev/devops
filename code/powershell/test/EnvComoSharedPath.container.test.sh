@@ -27,30 +27,30 @@ PRIV_WIN="$(aWindows "$PRIV_POSIX")"
 docker run --rm -v "$SCRIPTS_DIR:/scripts:ro" "$IMG" bash -euo pipefail -c '
   command -v useradd >/dev/null 2>&1 || { apt-get update -qq >/dev/null && apt-get install -y -qq passwd >/dev/null; }
   id -u deployer >/dev/null 2>&1 || useradd -m -s /bin/bash deployer
-  mkdir -p /opt/app/tigre && chown -R deployer:deployer /opt/app
+  mkdir -p /opt/app/catalogo && chown -R deployer:deployer /opt/app
 
   mkdir -p /tmp/fake/node_modules
   echo "console.log(1)" > /tmp/fake/server.js
-  echo "{\"name\":\"tigre\",\"version\":\"1.0.0\"}" > /tmp/fake/package.json
-  tar -czf /tmp/tigre-v1.0.0.tar.gz -C /tmp/fake server.js node_modules package.json
+  echo "{\"name\":\"catalogo\",\"version\":\"1.0.0\"}" > /tmp/fake/package.json
+  tar -czf /tmp/catalogo-v1.0.0.tar.gz -C /tmp/fake server.js node_modules package.json
 
   # La configuracion vive en el servidor, no la sube nadie. Es el punto entero del cambio:
-  # NO se crea /tmp/tigre.env.production.
-  mkdir -p /opt/app/tigre/shared
-  printf "PORT=3090\nJWT_SECRET=secreto-del-servidor\n" > /opt/app/tigre/shared/.env
-  chown -R deployer:deployer /opt/app/tigre
+  # NO se crea /tmp/catalogo.env.production.
+  mkdir -p /opt/app/catalogo/shared
+  printf "PORT=3090\nJWT_SECRET=secreto-del-servidor\n" > /opt/app/catalogo/shared/.env
+  chown -R deployer:deployer /opt/app/catalogo
 
-  sed -e "s/__NAME__/tigre/g" -e "s/__VERSION__/1.0.0/g" -e "s#__REMOTE_ROOT__#/opt/app#g" \
+  sed -e "s/__NAME__/catalogo/g" -e "s/__VERSION__/1.0.0/g" -e "s#__REMOTE_ROOT__#/opt/app#g" \
       -e "s/__NODE_VERSION__/>=18/g" -e "s/__USER__/deployer/g" -e "s/__USE_SUDO__/0/g" \
       -e "s#__ENTRYPOINT__#server.js#g" -e "s/__SHARED_PATHS__/.env/g" \
       /scripts/Install-NodeApi.sh > /tmp/install.sh
-  chown deployer:deployer /tmp/install.sh /tmp/tigre-v1.0.0.tar.gz
+  chown deployer:deployer /tmp/install.sh /tmp/catalogo-v1.0.0.tar.gz
 
   su deployer -c "bash /tmp/install.sh" >/tmp/out 2>&1 || { echo "  FALLO: la instalacion no termino bien"; cat /tmp/out; exit 1; }
 
   # El release lee la configuracion del servidor...
-  test -L /opt/app/tigre/current/.env || { echo "  FALLO: current/.env no es un symlink a shared/"; ls -la /opt/app/tigre/current; exit 1; }
-  grep -q "secreto-del-servidor" /opt/app/tigre/current/.env \
+  test -L /opt/app/catalogo/current/.env || { echo "  FALLO: current/.env no es un symlink a shared/"; ls -la /opt/app/catalogo/current; exit 1; }
+  grep -q "secreto-del-servidor" /opt/app/catalogo/current/.env \
     || { echo "  FALLO: el release no lee la configuracion de shared/"; exit 1; }
   echo "  caso 1 (.env enlazado desde shared/, sin subir nada): PASS"
 
@@ -67,19 +67,19 @@ docker run --rm -v "$SCRIPTS_DIR:/scripts:ro" "$IMG" bash -euo pipefail -c '
 docker run --rm -v "$SCRIPTS_DIR:/scripts:ro" "$IMG" bash -euo pipefail -c '
   command -v useradd >/dev/null 2>&1 || { apt-get update -qq >/dev/null && apt-get install -y -qq passwd >/dev/null; }
   id -u deployer >/dev/null 2>&1 || useradd -m -s /bin/bash deployer
-  mkdir -p /opt/app/tigre/shared && chown -R deployer:deployer /opt/app
+  mkdir -p /opt/app/catalogo/shared && chown -R deployer:deployer /opt/app
 
   mkdir -p /tmp/fake/node_modules
   echo "console.log(1)" > /tmp/fake/server.js
-  echo "{\"name\":\"tigre\",\"version\":\"1.0.0\"}" > /tmp/fake/package.json
-  tar -czf /tmp/tigre-v1.0.0.tar.gz -C /tmp/fake server.js node_modules package.json
-  chown -R deployer:deployer /opt/app/tigre
+  echo "{\"name\":\"catalogo\",\"version\":\"1.0.0\"}" > /tmp/fake/package.json
+  tar -czf /tmp/catalogo-v1.0.0.tar.gz -C /tmp/fake server.js node_modules package.json
+  chown -R deployer:deployer /opt/app/catalogo
 
-  sed -e "s/__NAME__/tigre/g" -e "s/__VERSION__/1.0.0/g" -e "s#__REMOTE_ROOT__#/opt/app#g" \
+  sed -e "s/__NAME__/catalogo/g" -e "s/__VERSION__/1.0.0/g" -e "s#__REMOTE_ROOT__#/opt/app#g" \
       -e "s/__NODE_VERSION__/>=18/g" -e "s/__USER__/deployer/g" -e "s/__USE_SUDO__/0/g" \
       -e "s#__ENTRYPOINT__#server.js#g" -e "s/__SHARED_PATHS__/.env/g" \
       /scripts/Install-NodeApi.sh > /tmp/install.sh
-  chown deployer:deployer /tmp/install.sh /tmp/tigre-v1.0.0.tar.gz
+  chown deployer:deployer /tmp/install.sh /tmp/catalogo-v1.0.0.tar.gz
 
   set +e; su deployer -c "bash /tmp/install.sh" >/tmp/out 2>&1; rc=$?; set -e
   # El guard de sharedPaths ya existia y sigue aplicando: una app sin configuracion arranca

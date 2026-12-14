@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [10.0.0] - 2026-12-15
+
+### Changed (breaking)
+
+- `Get-RepoInfo`, `Test-RepoHealth` y `New-DeployWorkflow`: `-Org` es obligatorio. Ya no hay una organización de GitHub por omisión. `New-DeployWorkflow` busca las plantillas en `~/Code/<Org>/.github/templates/workflows`, además de `-TemplatePath` y `$env:PSDEVOPS_TEMPLATES`.
+
+### Changed
+
+- Documentación, ejemplos y pruebas usan nombres, dominios y direcciones genéricos (rangos de documentación como `192.0.2.0/24`) en lugar de datos de proyectos reales.
+
 ## [9.1.0] - 2026-12-15
 
 ### Added
@@ -163,7 +173,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   mano son 7 archivos por ambiente y por app. Con el cmdlet, agregar un ambiente es una línea:
 
   ```json
-  { "nombre": "Impulsa", "icono": "assets/icon/icon.png",
+  { "nombre": "Portal", "icono": "assets/icon/icon.png",
     "flavors": { "uat": { "etiqueta": "UAT", "color": "#FFB300" } } }
   ```
 
@@ -256,7 +266,7 @@ fallar** hasta que su env file la declare.
   con un booleano, y compilar para uat obligaba a editar `main.dart` y acordarse de deshacerlo.
 
   ```powershell
-  Invoke-FlutterBuild -Apk -EnvFile .env.uat    # -> release/app_impulsa_v1.15.0_uat.apk
+  Invoke-FlutterBuild -Apk -EnvFile .env.uat    # -> release/app_portal_v1.15.0_uat.apk
   ```
 
   - Cada clave que no empiece con `MACSS_` llega al build como dart-define
@@ -340,8 +350,8 @@ fallar** hasta que su env file la declare.
   `.pub`**, y el operador con acceso de bootstrap lo instala:
 
   ```powershell
-  New-SshAccess -PublicKeyFile .\prod.pub -Server prod -HostName 192.168.10.18 -User soporte `
-                -BootstrapUser cacsiadmin -BootstrapIdentityFile ~/.ssh/prod
+  New-SshAccess -PublicKeyFile .\prod.pub -Server prod -HostName 192.0.2.18 -User soporte `
+                -BootstrapUser admin -BootstrapIdentityFile ~/.ssh/prod
   ```
 
   El cmdlet valida el archivo antes de tocar el servidor (rechaza una clave PRIVADA enviada
@@ -579,8 +589,8 @@ fallar** hasta que su env file la declare.
 
   `Build-SqlPackageArgs` recibe ahora el nombre resuelto por parametro y ya no lo lee del entorno;
   el env vuelve a ser solo conexion y credenciales. Cuando `DB_NAME` actua como override
-  legitimo (DB Tier-1), el encabezado lo dice: `Base datos: dev_carlos  (override de DB_NAME; el
-  proyecto declara 'IMPULSA')`.
+  legitimo (DB Tier-1), el encabezado lo dice: `Base datos: dev_local  (override de DB_NAME; el
+  proyecto declara 'PORTAL')`.
 
   Probar que un helper funciona no prueba que alguien lo use. Se agregan tests que asertan el
   **cableado**: que `Invoke-SqlPackage` referencia `Resolve-SqlDbIdentity`, que `Invoke-PgSchema`
@@ -654,8 +664,8 @@ una sola vez.
 ```
 
 El valor no cambia: sigue siendo el alias de `~/.ssh/config`. Son archivos **gitignored**: hay que
-tocarlos en cada estación de trabajo y en cada servidor. Los `.env.example` de `micro`, `pyme` y
-`tigre` sí están versionados y van por commit.
+tocarlos en cada estación de trabajo y en cada servidor. Los `.env.example` de `agenda`, `tienda` y
+`catalogo` sí están versionados y van por commit.
 
 **2. Sacar `server:` de los archivos versionados** y llevar su valor a la clave de arriba:
 
@@ -741,7 +751,7 @@ si apunta a una base distinta (Tier-1).
   ejecutando `ln -sfn` y los `echo DEPLOYED:` dos veces por deploy. Inofensivo (idempotente)
   pero ruidoso: la salida mostraba «Release anterior» apuntando a la release recién creada y
   un `DEPLOYED:` doble. Eliminada la repetición; el script deja el mismo estado con una sola
-  pasada. Detectado durante el despliegue limpio de `pyme` a prod (2026-07-23).
+  pasada. Detectado durante el despliegue limpio de `tienda` a prod (2026-07-23).
 
 ### Added
 - **Test e2e de contenedor para Flutter Web** (`test/PublishFlutterWeb.e2e.container.test.sh`).
@@ -760,7 +770,7 @@ si apunta a una base distinta (Tier-1).
   un git-clone/legacy en el mismo host) sigue reteniéndolo, el deploy **falla limpio** nombrando
   el puerto, en vez de dejar que pm2 entre en un crash-loop `EADDRINUSE`.
   Motivado por el incidente 2026-07-22: un cutover con el legacy aún escuchando produjo 254
-  reinicios `EADDRINUSE` en `:3020` (~1h de fotos caídas para los consumidores del file server
+  reinicios `EADDRINUSE` en `:3020` (~1h de archivos sin servir para los consumidores del file server
   servidos vía ese puerto). Con el guard, ese cutover habría fallado con un solo mensaje claro.
   Aplica a los dos caminos de pm2 (config-as-code y arranque directo). Probe TCP portable
   (`/dev/tcp`), sin dependencias nuevas. Test de contenedor nuevo.
@@ -772,7 +782,7 @@ si apunta a una base distinta (Tier-1).
   Reemplazado por `Publish-FlutterWeb` (releases inmutables versionadas + rollback vía symlink
   `current`). Legacy ejecuta `sudo rm -rf /var/www/<name>/*` (borra sub-apps y releases previas),
   no versiona y no permite rollback. Sigue disponible por retrocompatibilidad (aún lo usan
-  fintech_operaciones y pyme) y **se eliminará en la próxima versión major** una vez migrados
+  operaciones y tienda) y **se eliminará en la próxima versión major** una vez migrados
   sus consumidores. La función gana `[CmdletBinding()]` (habilita common params, no-breaking).
 
 ### Added
@@ -843,7 +853,7 @@ si apunta a una base distinta (Tier-1).
 
 ### Removed
 - **`-Server` override and the `servers:` allowlist (5.3.7) — superseded by ADR 0004.** Their
-  sole consumer (impulsa, on a branch) migrated to `MACSS_DEPLOY_SERVER` in the same change. The
+  sole consumer (portal, on a branch) migrated to `MACSS_DEPLOY_SERVER` in the same change. The
   allowlist re-introduced the very friction `-Server` was meant to remove (duplicating the
   default; a PR to add a new target), and the alias-in-`publish.yaml` was not portable.
 
@@ -870,7 +880,7 @@ si apunta a una base distinta (Tier-1).
   at runtime but that are **not** versioned — RSA keys, certs, credentials — were absent from
   the release. The app would boot and pass `/health` (which doesn't touch them) but then
   **crash on the first real request** that needs them (`ENOENT`), pm2 crash-loops, and the
-  reverse proxy sees the port down → 5xx. Surfaced deploying impulsa: `utils/cripto.js` reads
+  reverse proxy sees the port down → 5xx. Surfaced deploying portal: `utils/cripto.js` reads
   `./key/privatekey.pem` (gitignored `*.pem`) → unhandledRejection → crash-loop → nginx 503,
   while `/health` stayed green. `publish.yaml` now accepts `runtime.sharedPaths: [<path>, ...]`:
   each path is staged **once** by the operator under `<remoteRoot>/<name>/shared/<path>` (never
@@ -897,7 +907,7 @@ si apunta a una base distinta (Tier-1).
   block the api deploy. It now scopes to `-- .` (the component subtree); when `-Path` is the
   repo root the behavior is unchanged.
 
-Both surfaced while deploying impulsa's `code/api` from the new monorepo. Covered by new
+Both surfaced while deploying portal's `code/api` from the new monorepo. Covered by new
 Pester specs (REQ-7 scoped worktree ×3, REQ-8 subdir packaging ×2).
 
 ## [5.3.4] - 2026-07-03
@@ -925,7 +935,7 @@ Pester specs (REQ-7 scoped worktree ×3, REQ-8 subdir packaging ×2).
   versioned lockfile up front and exits with a message telling the user to commit it
   (un-gitignore → `git add` → re-run) — no silent `npm install` fallback, so releases stay
   reproducible. Container test extended: source without a lockfile → exit 5 + actionable
-  message. Validated by a real end-to-end deploy of the plain-JS `impulsa` API to pre-prod
+  message. Validated by a real end-to-end deploy of the plain-JS `portal` API to pre-prod
   (WSL `npm ci` of `oracledb`/`mssql` → scp → pm2 → live `/health` 200).
 
 ## [5.3.2] - 2026-07-03
@@ -980,7 +990,7 @@ Pester specs (REQ-7 scoped worktree ×3, REQ-8 subdir packaging ×2).
   With `build: false` the cmdlet skips `tsconfig.json`/`npm run build` and ships the project
   **source packaged from `git archive HEAD`** (subtree-aware, tracked files only) plus the
   production `node_modules`. Motivating case: deploy a plain-JavaScript Express API
-  (impulsa) as immutable, versioned releases while migrating to TS — same cmdlet.
+  (portal) as immutable, versioned releases while migrating to TS — same cmdlet.
 - **Release identity `v{version}+{shortSha}` + provenance.** Every deploy in a git repo is
   tagged with the short commit sha (so static `package.json` versions still yield unique
   releases), and a `RELEASE` file (name/version/release/sha/timestamp) is written into the
@@ -1023,7 +1033,7 @@ Pester specs (REQ-7 scoped worktree ×3, REQ-8 subdir packaging ×2).
 ## [4.0.0] - 2026-06-23
 
 ### Changed
-- **BREAKING (Publish-NodeApi):** file installation no longer uses `sudo` by default. The rootless model is now the default — the deploy user is expected to own `REMOTE_ROOT/<name>` (e.g. a service account such as `svc-fotos` owning `/opt/app/<name>`), so no elevation is needed. To deploy into a directory the user does not own, opt in explicitly with `runtime.useSudo: true` in `publish.yaml`. `Install-NodeApi.sh` skips the `chown` in rootless mode (files are already owned by the deploy user). **Migration:** deployments that relied on the previous implicit `sudo` must add `useSudo: true`.
+- **BREAKING (Publish-NodeApi):** file installation no longer uses `sudo` by default. The rootless model is now the default — the deploy user is expected to own `REMOTE_ROOT/<name>` (e.g. a service account such as `svc-galeria` owning `/opt/app/<name>`), so no elevation is needed. To deploy into a directory the user does not own, opt in explicitly with `runtime.useSudo: true` in `publish.yaml`. `Install-NodeApi.sh` skips the `chown` in rootless mode (files are already owned by the deploy user). **Migration:** deployments that relied on the previous implicit `sudo` must add `useSudo: true`.
 
 ## [3.3.3] - 2026-06-23
 
@@ -1033,7 +1043,7 @@ Pester specs (REQ-7 scoped worktree ×3, REQ-8 subdir packaging ×2).
 ## [3.3.2] - 2026-06-23
 
 ### Fixed
-- New-SshAccess / Remove-SshAccess: the remote exit code is now read from `$LASTEXITCODE` instead of capturing `Invoke-RemoteBash`'s pipeline output, which previously mixed remote stdout into the exit value and could turn a success into a spurious failure (or a garbled error message). Added milestone logging (`[scp]` / `[ssh]`) and a notice that the service-account bootstrap (`-Sudo`) may prompt for the password up to three times (scp, ssh, sudo); the remote `sudo` prompt now renders live. Validated end-to-end by dogfooding `svc-fotos` provisioning on a real VM.
+- New-SshAccess / Remove-SshAccess: the remote exit code is now read from `$LASTEXITCODE` instead of capturing `Invoke-RemoteBash`'s pipeline output, which previously mixed remote stdout into the exit value and could turn a success into a spurious failure (or a garbled error message). Added milestone logging (`[scp]` / `[ssh]`) and a notice that the service-account bootstrap (`-Sudo`) may prompt for the password up to three times (scp, ssh, sudo); the remote `sudo` prompt now renders live. Validated end-to-end by dogfooding `svc-galeria` provisioning on a real VM.
 
 ## [3.3.1] - 2026-06-22
 
@@ -1053,7 +1063,7 @@ Pester specs (REQ-7 scoped worktree ×3, REQ-8 subdir packaging ×2).
 ## [3.1.1] - 2026-06-13
 
 ### Added
-- Invoke-SqlPackage: SqlCmd variables from `.env`. Any variable prefixed `SQLVAR_` is passed to SqlPackage as `/v:<name>=<value>` for Publish/DeployReport/Script (e.g. `SQLVAR_FotosApiLoginPassword` -> `/v:FotosApiLoginPassword=...`). Enables injecting secrets (such as login passwords declared in the dacpac model) at deploy time without committing them to the repo. Backward compatible: projects without `SQLVAR_*` variables are unaffected.
+- Invoke-SqlPackage: SqlCmd variables from `.env`. Any variable prefixed `SQLVAR_` is passed to SqlPackage as `/v:<name>=<value>` for Publish/DeployReport/Script (e.g. `SQLVAR_ArchivosApiLoginPassword` -> `/v:ArchivosApiLoginPassword=...`). Enables injecting secrets (such as login passwords declared in the dacpac model) at deploy time without committing them to the repo. Backward compatible: projects without `SQLVAR_*` variables are unaffected.
 
 ## [3.1.0] - 2026-06-11
 

@@ -40,7 +40,7 @@ esac
 SH
   chmod +x /usr/local/bin/systemctl
 
-  NAME=pyme
+  NAME=tienda
   VERSION=1.0.0
   PORT=8080
 
@@ -48,9 +48,9 @@ SH
   #    que Install-FlutterWeb.sh espera en /tmp/${NAME}_web_v${VERSION}.zip ──
   mkdir -p /tmp/web
   cat > /tmp/web/index.html <<HTML
-<!doctype html><html><head><title>pyme</title></head><body>pyme web ok</body></html>
+<!doctype html><html><head><title>tienda</title></head><body>tienda web ok</body></html>
 HTML
-  echo "{\"app_name\":\"pyme\",\"version\":\"1.0.0\",\"build_number\":\"1\"}" > /tmp/web/version.json
+  echo "{\"app_name\":\"tienda\",\"version\":\"1.0.0\",\"build_number\":\"1\"}" > /tmp/web/version.json
   ( cd /tmp/web && zip -q -r "/tmp/${NAME}_web_v${VERSION}.zip" . )
 
   # ── 1. Install-FlutterWeb.sh (release + symlink current) ──

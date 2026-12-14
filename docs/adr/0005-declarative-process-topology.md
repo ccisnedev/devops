@@ -11,7 +11,7 @@
 Ese camino tiene un supuesto no declarado: **"config-as-code == un `.js` que es CommonJS"**.
 Se rompe apenas el proyecto es ESM (`package.json` con `"type": "module"`): Node interpreta
 cualquier `.js` como ESM, pm2 lo carga con `require()` (CommonJS), falla, y no encuentra
-`apps` → `No script path - aborting`. Lo disparó `micro` (Express ESM). Como el ecosistema
+`apps` → `No script path - aborting`. Lo disparó `agenda` (Express ESM). Como el ecosistema
 Node se mueve hacia ESM y TypeScript moderno emite ESM, esta no es una esquina: es la
 trayectoria.
 
@@ -121,8 +121,8 @@ como no-portables.
 
 - Se **depreca** el `ecosystem.config.js` escrito a mano como forma recomendada.
 - La **detección** se amplía a `ecosystem.config.cjs` → `ecosystem.config.js` (resolver el
-  primero que exista) para: (a) no romper repos legacy con `.js` CommonJS (impulsa, tigre,
-  fotos); (b) dar una salida ESM-safe (`.cjs` es CommonJS siempre, ignora `type:module`).
+  primero que exista) para: (a) no romper repos legacy con `.js` CommonJS (portal, catalogo,
+  galeria); (b) dar una salida ESM-safe (`.cjs` es CommonJS siempre, ignora `type:module`).
 - Este camino queda como **válvula de escape pm2-only** para el caso raro que de verdad
   necesite lógica computada. Es la excepción, no el default.
 - Un ecosystem escrito a mano **debe declarar `cwd` absoluto por `current`** en cada app
@@ -153,7 +153,7 @@ lleva secretos.
   detección; los proyectos systemd single-process no cambian.
 - **Costo**: nuevo parser/render en el módulo (PowerShell + `Manage-NodeProcess.sh`), con TDD
   y pruebas integrales en contenedor (Docker) como destino, antes de tocar el módulo instalado.
-  El módulo es compartido (tigre, impulsa, fotos, micro) → retrocompatibilidad obligatoria.
+  El módulo es compartido (catalogo, portal, galeria, agenda) → retrocompatibilidad obligatoria.
 
 ## Alternativas descartadas
 

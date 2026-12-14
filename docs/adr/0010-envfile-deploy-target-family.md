@@ -179,7 +179,7 @@ andamiaje de deprecación puesto para siempre, que es otra forma de la misma deu
 - **La migración ocurre, y ocurre pronto.** El corte duro tiene un costo real —16 env files en 8
   repos solo en una estación, más las copias en los servidores, más las otras estaciones— pero se
   paga una vez y con instrucciones en pantalla, en lugar de arrastrarse indefinidamente.
-- **Parte de la migración es un commit y parte no.** `micro`, `pyme` y `tigre` declaran la clave en
+- **Parte de la migración es un commit y parte no.** `agenda`, `tienda` y `catalogo` declaran la clave en
   su `.env.example`, que **sí** está versionado; el resto son archivos gitignored que hay que tocar
   máquina por máquina y servidor por servidor.
 - **El andamiaje de deprecación tiene fecha de retiro** y está anotado en el roadmap. Sin eso, el

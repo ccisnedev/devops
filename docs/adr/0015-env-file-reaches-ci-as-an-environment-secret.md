@@ -108,4 +108,4 @@ el release; filtrarlas al publicar crearía dos configuraciones distintas para e
   > secreta.
 - **La ADR 0014 no se revierte.** `.env` como `sharedPath` sigue disponible y probado, y es
   razonable donde cambiar configuración sin release importe más que el rollback por versión. Deja
-  de ser lo recomendado para componentes con rollback, que hoy son todos los de `impulsa`.
+  de ser lo recomendado para componentes con rollback, que hoy son todos los de `portal`.

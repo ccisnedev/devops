@@ -163,6 +163,7 @@ Describe 'Invoke-PgSchema -Init (genera los archivos del proyecto)' {
         finally { Pop-Location }
         $text = (Get-ChildItem -LiteralPath $script:dest -Force -File | Get-Content -Raw) -join "`n"
         $text | Should -Match '<base>'
-        $text | Should -Not -Match 'cacsi|santa isabel'
+        $text | Should -Not -Match '\b(?:\d{1,3}\.){3}\d{1,3}\b'
+        $text | Should -Not -Match '[\w.-]+@[\w-]+\.[\w.]+'
     }
 }

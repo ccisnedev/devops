@@ -121,8 +121,8 @@ Describe "El componente: db, api y app tienen cada uno su configuración" {
     }
 
     It "se deduce del archivo que se publica" {
-        Resolve-EnvSecretComponent -EnvFilePath 'C:\repos\impulsa\code\api\.env.production' | Should -Be 'api'
-        Resolve-EnvSecretComponent -EnvFilePath '/home/x/impulsa/code/db/.env.production'   | Should -Be 'db'
+        Resolve-EnvSecretComponent -EnvFilePath 'C:\repos\portal\code\api\.env.production' | Should -Be 'api'
+        Resolve-EnvSecretComponent -EnvFilePath '/home/x/portal/code/db/.env.production'   | Should -Be 'db'
     }
 
     It "manda el archivo, no el directorio desde el que se invoca" {
@@ -131,17 +131,17 @@ Describe "El componente: db, api y app tienen cada uno su configuración" {
         #     cd code/api ; Publish-EnvSecret -Apply -EnvFile ../db/.env.production
         # Y no se notaría hasta que la API no arrancara. El archivo es la única fuente que no
         # puede contradecir a lo que se está publicando.
-        Resolve-EnvSecretComponent -EnvFilePath 'C:\repos\impulsa\code\api\..\db\.env.production' |
+        Resolve-EnvSecretComponent -EnvFilePath 'C:\repos\portal\code\api\..\db\.env.production' |
             Should -Be 'db'
     }
 
     It "no se deduce nada desde una ruta que no es un componente" {
         # Mejor pedirlo que adivinar.
-        Resolve-EnvSecretComponent -EnvFilePath 'C:\repos\impulsa\.env.production' | Should -BeNullOrEmpty
+        Resolve-EnvSecretComponent -EnvFilePath 'C:\repos\portal\.env.production' | Should -BeNullOrEmpty
     }
 
     It "tolera mayúsculas en el nombre del directorio" {
-        Resolve-EnvSecretComponent -EnvFilePath 'C:\repos\impulsa\code\API\.env.production' | Should -Be 'api'
+        Resolve-EnvSecretComponent -EnvFilePath 'C:\repos\portal\code\API\.env.production' | Should -Be 'api'
     }
 }
 
@@ -150,7 +150,7 @@ Describe "New-EnvSecretCommand — cómo se invoca gh" {
     It "el valor del secret NO viaja en la línea de comandos" {
         # 'gh secret set --body <valor>' deja el secreto en los argumentos del proceso, visibles
         # para cualquiera que liste procesos en la máquina. Se pasa por stdin.
-        $args = New-EnvSecretCommand -Repo 'cacsi-dev/impulsa' -Environment 'production' -SecretName 'ENV_FILE'
+        $args = New-EnvSecretCommand -Repo 'mi-org/portal' -Environment 'production' -SecretName 'ENV_FILE'
         ($args -join ' ') | Should -Not -Match '--body'
     }
 
@@ -158,14 +158,14 @@ Describe "New-EnvSecretCommand — cómo se invoca gh" {
         # El environment permite restringir el despliegue a la rama main: sin eso, cualquiera
         # lanza el workflow desde otra rama y usa los secrets de producción. Un secret de
         # repositorio no da esa protección.
-        $args = New-EnvSecretCommand -Repo 'cacsi-dev/impulsa' -Environment 'production' -SecretName 'ENV_FILE'
+        $args = New-EnvSecretCommand -Repo 'mi-org/portal' -Environment 'production' -SecretName 'ENV_FILE'
         $args | Should -Contain '--env'
         $args | Should -Contain 'production'
     }
 
     It "nombra el repositorio explícitamente" {
-        $args = New-EnvSecretCommand -Repo 'cacsi-dev/impulsa' -Environment 'production' -SecretName 'ENV_FILE'
-        $args | Should -Contain 'cacsi-dev/impulsa'
+        $args = New-EnvSecretCommand -Repo 'mi-org/portal' -Environment 'production' -SecretName 'ENV_FILE'
+        $args | Should -Contain 'mi-org/portal'
     }
 
     It "usa el nombre de secret que se le da" {

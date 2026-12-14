@@ -38,7 +38,7 @@ param([string]$Priv, [string]$Out)
 . (Join-Path $Priv 'NodeServiceProbe.ps1')
 foreach ($pm in 'pm2', 'systemd') {
     # A LF: el modulo vive con CRLF en Windows y bash no ejecuta un script con retornos de carro.
-    $s = "#!/bin/bash`n" + (New-NodeServiceProbeScript -ProcessManager $pm -AppName 'impulsa-api')
+    $s = "#!/bin/bash`n" + (New-NodeServiceProbeScript -ProcessManager $pm -AppName 'portal-api')
     [IO.File]::WriteAllText((Join-Path $Out "probe-$pm.sh"), ($s -replace "`r`n", "`n"),
                             (New-Object Text.UTF8Encoding $false))
 }

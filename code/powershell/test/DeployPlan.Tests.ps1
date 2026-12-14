@@ -9,9 +9,9 @@ BeforeAll {
     function New-SamplePlan {
         $sections = [ordered]@{
             'Configuración local' = [ordered]@{
-                'Proyecto' = 'pyme'
+                'Proyecto' = 'tienda'
                 'Versión'  = 'v0.9.3'
-                'Servidor' = 'prod (192.168.10.18)'
+                'Servidor' = 'prod (192.0.2.18)'
                 'Puerto'   = '4020'
             }
             'Estado del servidor' = [ordered]@{
@@ -20,7 +20,7 @@ BeforeAll {
                 'Nginx'   = (New-DeployPlanRow -Text 'PUERTO 4020 EN USO' -Level 'error')
             }
         }
-        return New-DeployPlan -Cmdlet 'Publish-FlutterWeb' -Target 'prod (192.168.10.18)' `
+        return New-DeployPlan -Cmdlet 'Publish-FlutterWeb' -Target 'prod (192.0.2.18)' `
             -Sections $sections -Actions @('Compilar', 'Subir', 'Instalar')
     }
 }
@@ -60,7 +60,7 @@ Describe "New-DeployPlan" {
     It "expone Cmdlet, Target, Sections y Actions" {
         $plan = New-SamplePlan
         $plan.Cmdlet | Should -Be 'Publish-FlutterWeb'
-        $plan.Target | Should -Be 'prod (192.168.10.18)'
+        $plan.Target | Should -Be 'prod (192.0.2.18)'
         $plan.Sections.Keys | Should -Contain 'Estado del servidor'
         $plan.Actions.Count | Should -Be 3
     }

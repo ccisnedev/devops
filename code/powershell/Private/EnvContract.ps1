@@ -5,7 +5,7 @@
 # scp en cada -Apply. CI no podía desplegar la API porque no había origen del que copiarla, y si
 # esa máquina se perdía, se perdía la configuración de producción.
 #
-# El mecanismo para resolverlo ya existía: las llaves RSA de impulsa son un sharedPath, viven en
+# El mecanismo para resolverlo ya existía: las llaves RSA de portal son un sharedPath, viven en
 # /opt/app/<app>/shared/ y el despliegue solo las enlaza. El .env era la excepción, sin razón.
 #
 # Pero mover el .env a shared/ sin verificar nada empeora la situación: el archivo persiste entre

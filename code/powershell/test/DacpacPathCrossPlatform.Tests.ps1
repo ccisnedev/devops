@@ -1,16 +1,16 @@
 # DacpacPathCrossPlatform.Tests.ps1
 # La ruta del .dacpac se armaba con separadores de Windows (issue del primer despliegue
-# automático de impulsa, 2026-08-13).
+# automático de portal, 2026-08-13).
 #
 # El caso real, en el runner Linux:
 #
 #   Build exitoso
 #   Generando reporte de cambios...
-#   *** Could not load package from '.\bin\Debug\IMPULSA.dacpac'.
-#   Could not find file '/tmp/runner/work/impulsa/impulsa/code/db/.\bin\Debug\IMPULSA.dacpac'.
+#   *** Could not load package from '.\bin\Debug\PORTAL.dacpac'.
+#   Could not find file '/tmp/runner/work/portal/portal/code/db/.\bin\Debug\PORTAL.dacpac'.
 #
 # El proyecto compiló bien; lo que no existe es esa ruta. En Linux una contrabarra no separa
-# directorios: '.\bin\Debug\IMPULSA.dacpac' es un nombre de archivo con contrabarras dentro.
+# directorios: '.\bin\Debug\PORTAL.dacpac' es un nombre de archivo con contrabarras dentro.
 #
 # Por qué no lo detuvo la validación previa
 # -----------------------------------------
@@ -26,7 +26,7 @@ BeforeAll {
     . "$PSScriptRoot/../Private/SqlPackageHelpers.ps1"
 
     function New-ProyectoDb {
-        param([string]$Nombre = 'IMPULSA', [switch]$ConDacpac)
+        param([string]$Nombre = 'PORTAL', [switch]$ConDacpac)
         $raiz = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $raiz -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $raiz "$Nombre.sqlproj") -Value '<Project />'
@@ -76,7 +76,7 @@ Describe "Find-DacpacPath — la ruta tiene que servirle a sqlpackage, no solo a
     It "sin -ProjectRoot mira el directorio actual, como siempre" {
         $raiz = New-ProyectoDb
         Push-Location $raiz
-        try { (Find-DacpacPath) | Should -Match 'IMPULSA\.dacpac$' } finally { Pop-Location }
+        try { (Find-DacpacPath) | Should -Match 'PORTAL\.dacpac$' } finally { Pop-Location }
     }
 }
 
@@ -84,7 +84,7 @@ Describe "New-SqlPackageError — el mensaje no puede apuntar al sitio equivocad
 
     It "incluye lo que dijo sqlpackage" {
         $m = New-SqlPackageError -Accion 'generar el reporte' -ExitCode 1 `
-                                 -Salida @("*** Could not load package from '.\bin\Debug\IMPULSA.dacpac'.")
+                                 -Salida @("*** Could not load package from '.\bin\Debug\PORTAL.dacpac'.")
         $m | Should -Match 'Could not load package'
     }
 

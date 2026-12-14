@@ -66,7 +66,7 @@ function New-DeployPlan {
     .PARAMETER Cmdlet
         The cmdlet the plan belongs to (e.g. 'Publish-FlutterWeb').
     .PARAMETER Target
-        Human-readable deploy target (e.g. 'prod (192.168.10.18)').
+        Human-readable deploy target (e.g. 'prod (192.0.2.18)').
     .PARAMETER Sections
         [ordered] map of section-name -> ([ordered] map of label -> string|row).
     .PARAMETER Actions

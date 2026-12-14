@@ -9,19 +9,19 @@ BeforeAll {
 Describe 'New-Pm2EcosystemJson' {
 
     It 'single-process: genera un app desde entrypoint + runtime.env (versionado, no-secreto)' {
-        $json = New-Pm2EcosystemJson -AppName 'micro' -Entrypoint 'server.js' -RuntimeEnv @{
+        $json = New-Pm2EcosystemJson -AppName 'agenda' -Entrypoint 'server.js' -RuntimeEnv @{
             NODE_ENV = 'production'; LD_LIBRARY_PATH = '/opt/oracle/instantclient_11_2'
         }
         $obj = $json | ConvertFrom-Json
         @($obj.apps).Count            | Should -Be 1
-        $obj.apps[0].name             | Should -Be 'micro'
+        $obj.apps[0].name             | Should -Be 'agenda'
         $obj.apps[0].script           | Should -Be 'server.js'
         $obj.apps[0].env.NODE_ENV     | Should -Be 'production'
         $obj.apps[0].env.LD_LIBRARY_PATH | Should -Be '/opt/oracle/instantclient_11_2'
     }
 
     It 'multi-process: un app por proceso (api + worker) fusionando runtime.env con env por proceso' {
-        $json = New-Pm2EcosystemJson -AppName 'micro' -Entrypoint 'server.js' `
+        $json = New-Pm2EcosystemJson -AppName 'agenda' -Entrypoint 'server.js' `
             -RuntimeEnv @{ NODE_ENV = 'production' } `
             -Processes @(
                 @{ name = 'api';    script = 'server.js'; env = @{ ROLE = 'api' } },
@@ -45,12 +45,12 @@ Describe 'New-Pm2EcosystemJson' {
     }
 
     It 'restart:no -> autorestart:false' {
-        $json = New-Pm2EcosystemJson -AppName 'micro' -Entrypoint 'server.js' -Restart 'no'
+        $json = New-Pm2EcosystemJson -AppName 'agenda' -Entrypoint 'server.js' -Restart 'no'
         ($json | ConvertFrom-Json).apps[0].autorestart | Should -Be $false
     }
 
     It 'restart:always (default) -> autorestart:true + restart_delay en ms' {
-        $json = New-Pm2EcosystemJson -AppName 'micro' -Entrypoint 'server.js' -RestartDelaySec 5
+        $json = New-Pm2EcosystemJson -AppName 'agenda' -Entrypoint 'server.js' -RestartDelaySec 5
         $app = ($json | ConvertFrom-Json).apps[0]
         $app.autorestart   | Should -Be $true
         $app.restart_delay | Should -Be 5000

@@ -3,7 +3,7 @@
 #
 # El caso real, en el runner:
 #
-#   Auto-approved (-AutoApprove): Deploy impulsa v1.5.2+62d092f to 'prod' (pm2)
+#   Auto-approved (-AutoApprove): Deploy portal v1.5.2+62d092f to 'prod' (pm2)
 #   Publish-NodeApi: Cannot bind argument to parameter 'Path' because it is null.
 #
 # PowerShell define TEMP solo en Windows; fuera de ahi hay TMPDIR, o ninguna. Un

@@ -70,7 +70,7 @@ already-per-machine home for the deploy target too.
 
 `publish.yaml` keeps only the **portable deploy contract** (runtime, entrypoint,
 `sharedPaths`, health, api.basePath). It no longer contains any environment-specific target.
-(`server`/`servers` existed only in `5.3.7`, used solely by impulsa on a branch — removing
+(`server`/`servers` existed only in `5.3.7`, used solely by portal on a branch — removing
 them breaks no released consumer.)
 
 ### 2. The deploy target lives in the env file, namespaced
@@ -166,7 +166,7 @@ cmdlets (`Publish-FlutterWeb`, `Publish-DockerStack`, `Invoke-PgSchema`) follow 
   > distintos, y una capa no usa SSH. Deducir el alias del nombre sería inventar un valor, que la
   > ADR 0009 de `macss` prohíbe.
 - **Breaking vs 5.3.7 only:** `-Server` and `servers:` are removed. Their sole consumer
-  (impulsa, on a branch) migrates to `MACSS_DEPLOY_SERVER` in the same change. Released as
+  (portal, on a branch) migrates to `MACSS_DEPLOY_SERVER` in the same change. Released as
   **5.3.8**.
 - **Deferred:** a name-based `-Environment <name>` sugar over `-EnvFile`; `.env` layering
   (base + per-env override) à la dotenv-flow — added only if the free-form phase shows a need.

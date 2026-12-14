@@ -19,14 +19,14 @@ run_case() {
   docker run --rm -v "$SCRIPTS_DIR:/scripts:ro" -e MODE="$mode" "$IMG" bash -euo pipefail -c '
     command -v useradd >/dev/null 2>&1 || { apt-get update -qq >/dev/null && apt-get install -y -qq passwd >/dev/null; }
     id -u deployer >/dev/null 2>&1 || useradd -m -s /bin/bash deployer
-    mkdir -p /opt/app/tigre/shared && chown -R deployer:deployer /opt/app
+    mkdir -p /opt/app/catalogo/shared && chown -R deployer:deployer /opt/app
 
-    SD=/opt/app/tigre/shared/key
+    SD=/opt/app/catalogo/shared/key
     case "$MODE" in
       replace) mkdir -p "$SD"; echo "OLD" > "$SD/privatekey.pem"; echo "STALE" > "$SD/STALE.pem" ;;
       empty)   mkdir -p "$SD"; echo "REAL" > "$SD/privatekey.pem" ;;
     esac
-    chown -R deployer:deployer /opt/app/tigre
+    chown -R deployer:deployer /opt/app/catalogo
 
     # Contenido local a subir (tarball con la carpeta key/)
     mkdir -p /tmp/local/key
@@ -36,12 +36,12 @@ run_case() {
       echo "NEWKEY" > /tmp/local/key/privatekey.pem
       echo "NEWPUB" > /tmp/local/key/publickey.pem
     fi
-    tar -czf /tmp/tigre-shared.tar.gz -C /tmp/local key
+    tar -czf /tmp/catalogo-shared.tar.gz -C /tmp/local key
 
-    sed -e "s/__NAME__/tigre/g" -e "s#__REMOTE_ROOT__#/opt/app#g" \
+    sed -e "s/__NAME__/catalogo/g" -e "s#__REMOTE_ROOT__#/opt/app#g" \
         -e "s/__SHARED_PATHS__/key/g" -e "s/__USE_SUDO__/0/g" \
         /scripts/Push-Shared.sh > /tmp/push.sh
-    chown deployer:deployer /tmp/push.sh /tmp/tigre-shared.tar.gz
+    chown deployer:deployer /tmp/push.sh /tmp/catalogo-shared.tar.gz
 
     set +e
     su deployer -c "bash /tmp/push.sh" >/tmp/out 2>&1

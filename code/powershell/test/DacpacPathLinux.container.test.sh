@@ -7,8 +7,8 @@
 # operador. Cinco meses de despliegues manuales desde Windows no podian encontrarlo; el primer
 # despliegue automatico lo encontro en su primera corrida:
 #
-#   *** Could not load package from '.\bin\Debug\IMPULSA.dacpac'.
-#   Could not find file '/tmp/runner/work/impulsa/impulsa/code/db/.\bin\Debug\IMPULSA.dacpac'.
+#   *** Could not load package from '.\bin\Debug\PORTAL.dacpac'.
+#   Could not find file '/tmp/runner/work/portal/portal/code/db/.\bin\Debug\PORTAL.dacpac'.
 #
 # Y hay una trampa que este test existe para vigilar: PowerShell en Unix normaliza la
 # contrabarra, asi que el 'Test-Path' que el cmdlet hacia ANTES de invocar a sqlpackage daba
@@ -38,8 +38,8 @@ docker run --rm -v "$PRIV_WIN:/priv:ro" "$IMG" pwsh -NoProfile -Command '
 
     $raiz = "/tmp/proyecto"
     New-Item -ItemType Directory -Path "$raiz/bin/Debug" -Force | Out-Null
-    Set-Content "$raiz/IMPULSA.sqlproj" "<Project />"
-    Set-Content "$raiz/bin/Debug/IMPULSA.dacpac" "x"
+    Set-Content "$raiz/PORTAL.sqlproj" "<Project />"
+    Set-Content "$raiz/bin/Debug/PORTAL.dacpac" "x"
 
     $p = Find-DacpacPath -ProjectRoot $raiz
     Write-Host "  ruta: $p"

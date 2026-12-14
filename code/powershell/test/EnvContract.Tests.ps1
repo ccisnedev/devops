@@ -3,7 +3,7 @@
 #
 # El problema: la configuración de runtime de producción vive solo en la máquina del operador,
 # así que CI no puede desplegar la API — no hay origen del que copiarla. El mecanismo para
-# arreglarlo ya existía en el módulo y `impulsa` ya lo usaba para otro secreto: las llaves RSA
+# arreglarlo ya existía en el módulo y `portal` ya lo usaba para otro secreto: las llaves RSA
 # son un sharedPath, viven en el servidor, y el despliegue solo las enlaza. El .env era la
 # excepción, sin razón que lo justifique.
 #
@@ -14,7 +14,7 @@
 # el viejo. Mover el .env sin verificar el contrato cambia un fallo VISIBLE —"no puedo
 # desplegar desde CI"— por uno SILENCIOSO, que es peor que el problema original.
 #
-# Al preparar el issue se compararon las claves reales de impulsa: 6 variables corrían en
+# Al preparar el issue se compararon las claves reales de portal: 6 variables corrían en
 # producción sin estar en .env.example, y 5 estaban documentadas sin existir en producción.
 # El contrato ya estaba roto en ambas direcciones y nada lo señalaba.
 
@@ -182,7 +182,7 @@ Describe "New-RemoteEnvKeysScript — el sondeo del servidor" {
     }
 
     It "consulta la ruta que se le da" {
-        (New-RemoteEnvKeysScript -SharedEnvPath '/opt/app/impulsa/shared/.env') | Should -Match 'impulsa'
+        (New-RemoteEnvKeysScript -SharedEnvPath '/opt/app/portal/shared/.env') | Should -Match 'portal'
     }
 }
 

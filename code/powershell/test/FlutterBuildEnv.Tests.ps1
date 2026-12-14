@@ -24,13 +24,13 @@ Describe 'Get-FlutterBuildEnv' {
         $f = New-EnvFile @(
             '# comentario',
             'APP_ENV=uat',
-            'IMPULSA_BASE_URL=https://api-uat.example.com',
+            'PORTAL_BASE_URL=https://api-uat.example.com',
             'MACSS_DEPLOY_SSH_ALIAS=uat',
             'MACSS_FLUTTER_FLAVOR=uat'
         )
         $r = Get-FlutterBuildEnv -Path $f
-        @($r.Defines.Keys) | Should -Be @('APP_ENV', 'IMPULSA_BASE_URL', 'MACSS_FLUTTER_FLAVOR')
-        $r.Defines['IMPULSA_BASE_URL'] | Should -Be 'https://api-uat.example.com'
+        @($r.Defines.Keys) | Should -Be @('APP_ENV', 'PORTAL_BASE_URL', 'MACSS_FLUTTER_FLAVOR')
+        $r.Defines['PORTAL_BASE_URL'] | Should -Be 'https://api-uat.example.com'
         $r.Defines['MACSS_FLUTTER_FLAVOR'] | Should -Be 'uat'
     }
 
@@ -71,12 +71,12 @@ Describe 'Get-FlutterBuildEnv' {
 
 Describe 'New-FlutterDefineFile' {
     It 'escribe un JSON con los defines tal cual' {
-        $defines = [ordered]@{ APP_ENV = 'uat'; IMPULSA_BASE_URL = 'https://api-uat.example.com' }
+        $defines = [ordered]@{ APP_ENV = 'uat'; PORTAL_BASE_URL = 'https://api-uat.example.com' }
         $path = New-FlutterDefineFile -Defines $defines
         try {
             $json = Get-Content $path -Raw | ConvertFrom-Json
             $json.APP_ENV | Should -Be 'uat'
-            $json.IMPULSA_BASE_URL | Should -Be 'https://api-uat.example.com'
+            $json.PORTAL_BASE_URL | Should -Be 'https://api-uat.example.com'
         } finally { Remove-Item $path -Force }
     }
 
@@ -138,11 +138,11 @@ Describe 'Test-FlutterEnvContract' {
     }
 
     It 'nunca incluye valores en los problemas' {
-        Set-Content -Path (Join-Path $script:root '.env.example') -Value @('API_URL=', 'FOTOS_URL=') -Encoding UTF8
+        Set-Content -Path (Join-Path $script:root '.env.example') -Value @('API_URL=', 'ARCHIVOS_URL=') -Encoding UTF8
         $buildEnv = Get-FlutterBuildEnv -Path (New-EnvFile @('API_URL=https://valor-que-no-debe-salir'))
         $p = @(Test-FlutterEnvContract -ProjectRoot $script:root -BuildEnv $buildEnv)
         $p | Should -HaveCount 1
-        $p[0] | Should -BeLike '*FOTOS_URL*'
+        $p[0] | Should -BeLike '*ARCHIVOS_URL*'
         $p[0] | Should -Not -BeLike '*valor-que-no-debe-salir*'
     }
 

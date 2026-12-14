@@ -8,7 +8,7 @@ como app aparte (dev, uat, demo...). prod no va en la lista: es la app de siempr
 etiqueta, y su ícono y nombre son los de android/app/src/main.
 
     {
-      "nombre": "Impulsa",
+      "nombre": "Portal",
       "icono": "assets/icon/icon.png",
       "flavors": {
         "dev": { "etiqueta": "DEV", "color": "#7CC800" },

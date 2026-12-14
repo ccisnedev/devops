@@ -17,7 +17,7 @@ BeforeAll {
 
     function New-PlanFrom {
         param($Probe)
-        return ConvertTo-FlutterWebPlan -Probe $Probe -AppName 'pyme' -Release 'v1.2.3' `
+        return ConvertTo-FlutterWebPlan -Probe $Probe -AppName 'tienda' -Release 'v1.2.3' `
             -Server 'prod' -IP '10.0.0.5' -Port 4020 -RemoteWebRoot '/var/www'
     }
 
@@ -36,7 +36,7 @@ Describe "ConvertTo-FlutterWebPlan — identidad del plan" {
 
     It "expone la configuración local leída del proyecto" {
         $local = (New-PlanFrom (New-Probe)).Sections['Configuración local']
-        $local['Proyecto'] | Should -Be 'pyme'
+        $local['Proyecto'] | Should -Be 'tienda'
         $local['Versión'] | Should -Be 'v1.2.3'
         $local['Servidor'] | Should -Be 'prod (10.0.0.5)'
         $local['Puerto'] | Should -Be '4020'
@@ -129,7 +129,7 @@ Describe "ConvertTo-FlutterWebPlan — integración con Get-DeployPlanBlocker" {
 
 Describe "ConvertTo-FlutterWebPlan — el site debe servir desde 'current'" {
 
-    # Caso real que lo motivo: micro sirve con `root /var/www/micro;` --plano, sin symlink--.
+    # Caso real que lo motivo: agenda sirve con `root /var/www/agenda;` --plano, sin symlink--.
     # El deploy creaba releases/ y movia current, reportaba DEPLOYED y terminaba en verde, pero
     # nginx seguia sirviendo los archivos viejos de la raiz. Un exito falso: nada en la salida
     # delataba que el sitio no habia cambiado.
@@ -137,13 +137,13 @@ Describe "ConvertTo-FlutterWebPlan — el site debe servir desde 'current'" {
     # El plan solo comprobaba que el archivo de config existiera, nunca a donde apuntaba.
 
     It "marca como BLOQUEANTE que el site no apunte a current" {
-        $plan = ConvertTo-FlutterWebPlan -Probe (New-Probe -Nginx 'root-mismatch') -AppName 'micro' `
+        $plan = ConvertTo-FlutterWebPlan -Probe (New-Probe -Nginx 'root-mismatch') -AppName 'agenda' `
             -Release 'v0.15.1' -Server 'prod' -IP '10.0.0.5' -Port 3046 -RemoteWebRoot '/var/www'
         (Get-Row -Plan $plan -Label 'Nginx').Level | Should -Be 'error'
     }
 
     It "el texto dice que el deploy no se veria, no solo que hay un desajuste" {
-        $plan = ConvertTo-FlutterWebPlan -Probe (New-Probe -Nginx 'root-mismatch') -AppName 'micro' `
+        $plan = ConvertTo-FlutterWebPlan -Probe (New-Probe -Nginx 'root-mismatch') -AppName 'agenda' `
             -Release 'v0.15.1' -Server 'prod' -IP '10.0.0.5' -Port 3046 -RemoteWebRoot '/var/www'
         (Get-Row -Plan $plan -Label 'Nginx').Text | Should -Match 'current'
     }
@@ -151,19 +151,19 @@ Describe "ConvertTo-FlutterWebPlan — el site debe servir desde 'current'" {
     # Un bloqueante hace que -Apply aborte antes de compilar (ADR 0009), que es justo lo que
     # habria evitado el despliegue silencioso.
     It "produce un bloqueante que -Apply puede detectar" {
-        $plan = ConvertTo-FlutterWebPlan -Probe (New-Probe -Nginx 'root-mismatch') -AppName 'micro' `
+        $plan = ConvertTo-FlutterWebPlan -Probe (New-Probe -Nginx 'root-mismatch') -AppName 'agenda' `
             -Release 'v0.15.1' -Server 'prod' -IP '10.0.0.5' -Port 3046 -RemoteWebRoot '/var/www'
         @(Get-DeployPlanBlocker -Plan $plan).Count | Should -BeGreaterThan 0
     }
 
     It "no anuncia crear la config: el archivo ya existe, solo apunta mal" {
-        $plan = ConvertTo-FlutterWebPlan -Probe (New-Probe -Nginx 'root-mismatch') -AppName 'micro' `
+        $plan = ConvertTo-FlutterWebPlan -Probe (New-Probe -Nginx 'root-mismatch') -AppName 'agenda' `
             -Release 'v0.15.1' -Server 'prod' -IP '10.0.0.5' -Port 3046 -RemoteWebRoot '/var/www'
         ($plan.Actions -join ' ') | Should -Not -Match 'Crear configuración nginx'
     }
 
     It "un site que si apunta a current sigue siendo informativo" {
-        $plan = ConvertTo-FlutterWebPlan -Probe (New-Probe -Nginx 'exists') -AppName 'impulsa' `
+        $plan = ConvertTo-FlutterWebPlan -Probe (New-Probe -Nginx 'exists') -AppName 'portal' `
             -Release 'v1.7.1' -Server 'prod' -IP '10.0.0.5' -Port 3048 -RemoteWebRoot '/var/www'
         (Get-Row -Plan $plan -Label 'Nginx').Level | Should -Be 'info'
     }
@@ -206,7 +206,7 @@ Describe "ConvertTo-FlutterWebPlan — el puerto declarado vs el que nginx escuc
     It "advierte cuando el declarado no coincide con el del site" {
         $probe = New-Probe -Nginx 'exists'
         $probe | Add-Member -NotePropertyName NginxPorts -NotePropertyValue @(3046)
-        $plan = ConvertTo-FlutterWebPlan -Probe $probe -AppName 'micro' -Release 'v0.15.1' `
+        $plan = ConvertTo-FlutterWebPlan -Probe $probe -AppName 'agenda' -Release 'v0.15.1' `
             -Server 'prod' -IP '10.0.0.5' -Port 4000 -RemoteWebRoot '/var/www'
         (Get-Row -Plan $plan -Label 'Puerto').Level | Should -Be 'warn'
     }
@@ -214,7 +214,7 @@ Describe "ConvertTo-FlutterWebPlan — el puerto declarado vs el que nginx escuc
     It "el aviso nombra los dos puertos, para poder corregir publish.yaml" {
         $probe = New-Probe -Nginx 'exists'
         $probe | Add-Member -NotePropertyName NginxPorts -NotePropertyValue @(3046)
-        $plan = ConvertTo-FlutterWebPlan -Probe $probe -AppName 'micro' -Release 'v0.15.1' `
+        $plan = ConvertTo-FlutterWebPlan -Probe $probe -AppName 'agenda' -Release 'v0.15.1' `
             -Server 'prod' -IP '10.0.0.5' -Port 4000 -RemoteWebRoot '/var/www'
         $t = (Get-Row -Plan $plan -Label 'Puerto').Text
         $t | Should -Match '4000'
@@ -224,7 +224,7 @@ Describe "ConvertTo-FlutterWebPlan — el puerto declarado vs el que nginx escuc
     It "no advierte cuando coinciden" {
         $probe = New-Probe -Nginx 'exists'
         $probe | Add-Member -NotePropertyName NginxPorts -NotePropertyValue @(3048)
-        $plan = ConvertTo-FlutterWebPlan -Probe $probe -AppName 'impulsa' -Release 'v1.7.1' `
+        $plan = ConvertTo-FlutterWebPlan -Probe $probe -AppName 'portal' -Release 'v1.7.1' `
             -Server 'prod' -IP '10.0.0.5' -Port 3048 -RemoteWebRoot '/var/www'
         (Get-Row -Plan $plan -Label 'Puerto').Level | Should -Not -Be 'warn'
     }
@@ -234,7 +234,7 @@ Describe "ConvertTo-FlutterWebPlan — el puerto declarado vs el que nginx escuc
     It "acepta que el site escuche en varios puertos si el declarado esta entre ellos" {
         $probe = New-Probe -Nginx 'exists'
         $probe | Add-Member -NotePropertyName NginxPorts -NotePropertyValue @(80, 443, 3048)
-        $plan = ConvertTo-FlutterWebPlan -Probe $probe -AppName 'impulsa' -Release 'v1.7.1' `
+        $plan = ConvertTo-FlutterWebPlan -Probe $probe -AppName 'portal' -Release 'v1.7.1' `
             -Server 'prod' -IP '10.0.0.5' -Port 3048 -RemoteWebRoot '/var/www'
         (Get-Row -Plan $plan -Label 'Puerto').Level | Should -Not -Be 'warn'
     }
@@ -298,7 +298,7 @@ Describe "ConvertTo-FlutterWebPlan — dart-defines del build (ADR 0018)" {
         }
         function New-PlanWithEnv {
             param($BuildEnv)
-            return ConvertTo-FlutterWebPlan -Probe (New-Probe) -AppName 'pyme' -Release 'v1.2.3' `
+            return ConvertTo-FlutterWebPlan -Probe (New-Probe) -AppName 'tienda' -Release 'v1.2.3' `
                 -Server 'uat' -IP '10.0.0.5' -Port 4020 -RemoteWebRoot '/var/www' -BuildEnv $BuildEnv
         }
     }
@@ -311,9 +311,9 @@ Describe "ConvertTo-FlutterWebPlan — dart-defines del build (ADR 0018)" {
     }
 
     It "con env file: muestra los NOMBRES de las claves, nunca los valores" {
-        $plan = New-PlanWithEnv (New-BuildEnv -Keys 'APP_ENV', 'IMPULSA_BASE_URL')
+        $plan = New-PlanWithEnv (New-BuildEnv -Keys 'APP_ENV', 'PORTAL_BASE_URL')
         $row = ConvertTo-DeployPlanRow $plan.Sections['Configuración local']['Dart-defines']
-        $row.Text | Should -BeLike 'APP_ENV, IMPULSA_BASE_URL (de .env.uat)'
+        $row.Text | Should -BeLike 'APP_ENV, PORTAL_BASE_URL (de .env.uat)'
         $row.Text | Should -Not -BeLike '*valor-que-no-debe-salir*'
         $row.Level | Should -Be 'info'
         $plan.Actions[0] | Should -Be 'Compilar Flutter Web (Invoke-FlutterBuild -Web -EnvFile .env.uat)'
@@ -335,7 +335,7 @@ Describe "ConvertTo-FlutterWebPlan — dart-defines del build (ADR 0018)" {
 
 Describe "ConvertTo-FlutterWebPlan — contrato .env.example (ADR 0018 §8)" {
     It "un problema de contrato vuelve error la fila Dart-defines y bloquea el apply" {
-        $plan = ConvertTo-FlutterWebPlan -Probe (New-Probe) -AppName 'pyme' -Release 'v1.2.3' `
+        $plan = ConvertTo-FlutterWebPlan -Probe (New-Probe) -AppName 'tienda' -Release 'v1.2.3' `
             -Server 'production' -IP '10.0.0.5' -Port 4020 -RemoteWebRoot '/var/www' `
             -ContractProblems @('La app declara variables en .env.example (API_URL) y el build no recibe env file.')
         $row = ConvertTo-DeployPlanRow $plan.Sections['Configuración local']['Dart-defines']
@@ -347,7 +347,7 @@ Describe "ConvertTo-FlutterWebPlan — contrato .env.example (ADR 0018 §8)" {
     }
 
     It "sin problemas de contrato no hay bloqueo" {
-        $plan = ConvertTo-FlutterWebPlan -Probe (New-Probe) -AppName 'pyme' -Release 'v1.2.3' `
+        $plan = ConvertTo-FlutterWebPlan -Probe (New-Probe) -AppName 'tienda' -Release 'v1.2.3' `
             -Server 'production' -IP '10.0.0.5' -Port 4020 -RemoteWebRoot '/var/www' -ContractProblems @()
         @(Get-DeployPlanBlocker -Plan $plan) | Should -HaveCount 0
     }

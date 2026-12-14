@@ -1,9 +1,9 @@
 # RemoteTransferError.Tests.ps1
 # Los fallos de scp y ssh tienen que decir qué pasó, no solo que pasó algo (issue #91).
 #
-# El caso que lo motivó, desplegando impulsa a producción:
+# El caso que lo motivó, desplegando portal a producción:
 #
-#   Subiendo archivos a 192.168.10.18...
+#   Subiendo archivos a 192.0.2.18...
 #   Error al subir tarball (scp exit: 255)
 #
 # Eso es todo lo que recibía el operador. El 255 es el código con el que ssh reporta SUS
@@ -24,7 +24,7 @@ Describe "New-RemoteTransferError — el mensaje que recibe el operador" {
     It "incluye lo que dijo el comando" {
         # Es el punto entero: sin esto el mensaje no distingue causas que se arreglan distinto.
         $m = New-RemoteTransferError -Descripcion 'tarball' -ExitCode 255 `
-                                     -Salida @('ssh: connect to host 192.168.10.18 port 22: Connection timed out')
+                                     -Salida @('ssh: connect to host 192.0.2.18 port 22: Connection timed out')
         $m | Should -Match 'Connection timed out'
     }
 

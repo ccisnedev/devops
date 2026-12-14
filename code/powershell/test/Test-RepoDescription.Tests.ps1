@@ -100,7 +100,7 @@
         }
 
         It "rejects plain text description" {
-            Test-RepoDescription "Flutter web application for gabinete" | Should -BeFalse
+            Test-RepoDescription "Flutter web application for panel" | Should -BeFalse
         }
 
         It "rejects malformed pair (missing value)" {

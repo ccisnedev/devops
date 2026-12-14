@@ -12,7 +12,7 @@
     Nombre del repositorio.
 
     .PARAMETER Org
-    Organización GitHub. Default: cacsi-dev.
+    Organización GitHub. Obligatorio.
 
     .OUTPUTS
     PSCustomObject con DeployStatus, DeployYAMLExists, WorkflowExists,
@@ -24,7 +24,8 @@
         [Parameter(Mandatory)]
         [string]$RepoName,
 
-        [string]$Org = 'cacsi-dev'
+        [Parameter(Mandatory)]
+        [string]$Org
     )
 
     $deployYAMLExists = $false

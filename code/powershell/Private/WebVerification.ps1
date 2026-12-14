@@ -21,7 +21,7 @@
 # solo redirige y la web la sirve el :443. El aviso saltaba siempre y por eso dejó de leerse.
 #
 # Y aunque aceptara el 3xx, no probaba nada: un redirect responde igual con el symlink movido
-# o sin mover. El caso de 'micro' lo demuestra —servía desde un directorio plano, así que
+# o sin mover. El caso de 'agenda' lo demuestra —servía desde un directorio plano, así que
 # mover 'current' no cambiaba nada— y el check habría terminado en verde.
 
 function New-WebVerificationScript {

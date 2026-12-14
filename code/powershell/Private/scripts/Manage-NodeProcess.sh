@@ -33,7 +33,7 @@ OWNER="__USER__"
 # app libera el puerto en <2s; pero si un proceso AJENO (p. ej. un git-clone/legacy en el mismo
 # host) sigue reteniendolo, arrancar aqui provocaria un crash-loop EADDRINUSE hasta que se
 # libere. En ese caso fallamos LIMPIO nombrando el puerto, en vez de reintentar en silencio.
-# (Incidente 2026-07-22: cutover de micro -> 254 EADDRINUSE en :3020 -> ~1h de fotos caidas para
+# (Incidente 2026-07-22: cutover de agenda -> 254 EADDRINUSE en :3020 -> ~1h de archivos sin servir para
 # los consumidores del file server servidos via ese puerto.)
 # Timeout configurable con PORT_FREE_TIMEOUT (segundos, default 15).
 wait_port_free() {

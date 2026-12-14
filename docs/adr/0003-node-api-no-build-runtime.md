@@ -11,8 +11,8 @@ downstream — versioned `releases/<id>` + `current` symlink, `.env` → `Enviro
 systemd/pm2 management, healthcheck, `-Plan`/`-Apply` with confirmation (ADR 0002),
 rootless/sudo — is runtime-agnostic and battle-tested.
 
-The motivating case is the **impulsa API** (`impulsa_api`): a plain-JavaScript Express
-app (`server.js`, PM2 process `impulsa`, `oracledb` thick v5 native binding, **no**
+The motivating case is the **portal API** (`portal_api`): a plain-JavaScript Express
+app (`server.js`, PM2 process `portal`, `oracledb` thick v5 native binding, **no**
 `tsconfig`/build). Today it runs in production from a **git clone executed in place**,
 which invites live edits on the server. We want to deploy it as **immutable, versioned
 releases** — exactly like the TypeScript apps — *without* waiting for a TS migration, and
@@ -77,7 +77,7 @@ a one-line wiring change, deferred to avoid destabilizing current TS deploys.
 
 - Release id = **`v{version}+{shortSha}`** (`{version}` from `package.json`, `{shortSha}` =
   `git rev-parse --short HEAD`). This makes each deploy uniquely identifiable even when
-  `package.json` version is static (impulsa is pinned at `1.0.0`).
+  `package.json` version is static (portal is pinned at `1.0.0`).
 - **Clean-worktree guard:** `build: false` ships from `HEAD`, so a dirty tree would deploy
   something different from what you see. `-Apply` **refuses a dirty worktree** unless
   `-AllowDirty` is passed (which tags the id `+dirty` and packages the working dir instead).
@@ -127,7 +127,7 @@ evidence), **S** = full suite / no-regression.
 ## Consequences
 
 - **Non-breaking, additive:** defaults preserve the TypeScript path. Released as **5.2.0**.
-- One cmdlet, two runtimes; migrating impulsa to TS later is just flipping `build: true` +
+- One cmdlet, two runtimes; migrating portal to TS later is just flipping `build: true` +
   `entrypoint: dist/main.js`.
 - Windows hosts build prod `node_modules` in WSL **for `build: false`** (correct for native
   deps like `oracledb`); the `build: true` path is unchanged. Extending WSL to `build: true`

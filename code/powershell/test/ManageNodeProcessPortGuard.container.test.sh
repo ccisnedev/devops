@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Behavioral test of Manage-NodeProcess.sh port-handoff guard in a clean Linux container.
 #
-# Regression it guards (incidente 2026-07-22): durante un cutover, un proceso AJENO (el micro
-# git-clone/legacy) seguia reteniendo :3020 cuando el nuevo micro arrancaba. pm2 reintento el
-# arranque 254 veces (EADDRINUSE) hasta que el puerto se libero -> ~1h de fotos caidas para los
-# consumidores del file server (impulsa/tigre) que se sirven via ese :3020.
+# Regression it guards (incidente 2026-07-22): durante un cutover, un proceso AJENO (el agenda
+# git-clone/legacy) seguia reteniendo :3020 cuando el nuevo agenda arrancaba. pm2 reintento el
+# arranque 254 veces (EADDRINUSE) hasta que el puerto se libero -> ~1h de archivos sin servir para los
+# consumidores del file server (portal/catalogo) que se sirven via ese :3020.
 #
 # El guard: antes de 'pm2 start', esperar (acotado) a que el PORT se libere; si un proceso ajeno
 # lo retiene mas alla del timeout, FALLAR LIMPIO nombrando el puerto, en vez de crash-loopear.
@@ -24,7 +24,7 @@ docker run --rm -v "$SCRIPTS_DIR:/scripts:ro" "$IMG" bash -euo pipefail -c '
   npm install -g pm2 >/dev/null 2>&1
 
   PORT=3999
-  # Holder AJENO: un proceso que NO es pm2 y retiene el puerto (simula el micro legacy/git-clone).
+  # Holder AJENO: un proceso que NO es pm2 y retiene el puerto (simula el agenda legacy/git-clone).
   node -e "require(\"http\").createServer((_,r)=>r.end(\"x\")).listen(3999,\"0.0.0.0\")" &
   HOLDER=$!
   sleep 1
