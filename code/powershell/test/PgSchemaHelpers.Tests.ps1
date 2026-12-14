@@ -785,3 +785,69 @@ Describe 'Get-PgSchemaInitScriptProblem' {
         Get-Problem @('\connect otra') | Should -Match 'cambia de conexión'
     }
 }
+
+Describe 'PGSSLMODE (conexión directa)' {
+
+    BeforeAll {
+        function Resolve-Direct { param([hashtable]$Extra = @{}) InModuleScope macss-devops -Parameters @{ X = $Extra } { param($X) Resolve-PgSchemaTarget -EnvVars (@{ PGHOST = 'db.ejemplo.test'; PGUSER = 'u'; PGPASSWORD = 'x' } + $X) -EnvFile '.env' } }
+        function Get-ConnFor { param($Target, $Proxy) InModuleScope macss-devops -Parameters @{ T = $Target; P = $Proxy } { param($T, $P) Get-PgSchemaConnString -Session @{ Proxy = $P; TargetHost = 'h'; TargetPort = '5432'; Config = @{ database = 'demo' }; Target = $T } } }
+        $script:cert = Join-Path ([IO.Path]::GetTempPath()) ("pgs-root-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.crt')
+        Set-Content -LiteralPath $script:cert -Value 'certificado de prueba'
+    }
+    AfterAll { Remove-Item -LiteralPath $script:cert -Force -ErrorAction SilentlyContinue }
+
+    It 'sin PGSSLMODE usa prefer' {
+        (Resolve-Direct).SslMode | Should -Be 'prefer'
+    }
+
+    It 'respeta PGSSLMODE en la cadena de conexión y en pgschema' {
+        $t = Resolve-Direct @{ PGSSLMODE = 'require' }
+        Get-ConnFor $t $null | Should -Match 'sslmode=require '
+        $toolArgs = InModuleScope macss-devops -Parameters @{ T = $t } {
+            param($T)
+            Get-PgSchemaToolArgs -Session @{ Plan = 'p'; Proxy = $null; TargetHost = 'h'; TargetPort = '5432'; Config = @{ database = 'd' }; Target = $T } -Action plan -SchemaEntry @{ name = 'a'; file = 'a.sql' }
+        }
+        $toolArgs[[array]::IndexOf($toolArgs, '--sslmode') + 1] | Should -Be 'require'
+    }
+
+    It 'rechaza un valor que no existe' {
+        { Resolve-Direct @{ PGSSLMODE = 'seguro' } } | Should -Throw '*no es válido*'
+    }
+
+    It 'verify-full exige PGSSLROOTCERT' {
+        { Resolve-Direct @{ PGSSLMODE = 'verify-full' } } | Should -Throw '*necesita PGSSLROOTCERT*'
+    }
+
+    It 'rechaza un PGSSLROOTCERT que no existe' {
+        { Resolve-Direct @{ PGSSLMODE = 'verify-full'; PGSSLROOTCERT = 'no/existe.crt' } } | Should -Throw '*no existe*'
+    }
+
+    It 'con certificado raíz, la cadena apunta a su copia en el contenedor' {
+        $t = Resolve-Direct @{ PGSSLMODE = 'verify-full'; PGSSLROOTCERT = $script:cert }
+        Get-ConnFor $t $null | Should -Match 'sslmode=verify-full connect_timeout=10 sslrootcert=/tmp/macss-root\.crt$'
+    }
+
+    It 'por el proxy de Cloud SQL sigue en disable aunque el destino traiga otro modo' {
+        Get-ConnFor @{ User = 'u'; SslMode = 'verify-full'; SslRootCert = $script:cert } 'proxy' | Should -Match 'sslmode=disable connect_timeout=10$'
+    }
+}
+
+Describe 'Get-PgSchemaMissingColumn' {
+
+    BeforeAll {
+        function Get-MissingColumn { param([string[]]$Lines) InModuleScope macss-devops -Parameters @{ L = $Lines } { param($L) Get-PgSchemaMissingColumn -Output $L } }
+    }
+
+    It 'devuelve la columna que falta' {
+        Get-MissingColumn @('Error: failed to apply desired state: failed to apply schema SQL to temporary schema x: ERROR: column "email" does not exist (SQLSTATE 42703)') | Should -Be 'email'
+    }
+
+    It 'devuelve la columna calificada por un alias' {
+        Get-MissingColumn @('Error: failed to apply desired state: x: ERROR: column c.marca does not exist (SQLSTATE 42703)') | Should -Be 'c.marca'
+    }
+
+    It 'no devuelve nada ante otro error o un plan correcto' {
+        Get-MissingColumn @('Error: failed to apply desired state: ERROR: syntax error at or near "TABL" (SQLSTATE 42601)') | Should -BeNullOrEmpty
+        Get-MissingColumn @('No changes detected.') | Should -BeNullOrEmpty
+    }
+}

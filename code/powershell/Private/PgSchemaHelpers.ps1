@@ -104,8 +104,24 @@ function Resolve-PgSchemaTarget {
     }
     $pgHost = $EnvVars['PGHOST']
     $port   = if ($EnvVars['PGPORT']) { $EnvVars['PGPORT'] } else { '5432' }
+
+    # TLS de la conexión directa: lo decide el env file. `prefer` (el valor por omisión de
+    # libpq) no verifica el certificado y acepta una conexión sin cifrar.
+    $sslMode = if ($EnvVars['PGSSLMODE']) { $EnvVars['PGSSLMODE'] } else { 'prefer' }
+    if ($sslMode -notin 'disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full') {
+        throw "PGSSLMODE='$sslMode' en '$EnvFile' no es válido: disable, allow, prefer, require, verify-ca o verify-full."
+    }
+    $rootCert = $EnvVars['PGSSLROOTCERT']
+    if ($sslMode -in 'verify-ca', 'verify-full' -and -not $rootCert) {
+        throw "PGSSLMODE=$sslMode en '$EnvFile' necesita PGSSLROOTCERT: la ruta del certificado raíz con el que se verifica el servidor."
+    }
+    if ($rootCert -and -not (Test-Path -LiteralPath $rootCert -PathType Leaf)) {
+        throw "PGSSLROOTCERT en '$EnvFile' apunta a '$rootCert', que no existe."
+    }
     return @{
         Kind     = 'direct'
+        SslMode  = $sslMode
+        SslRootCert = if ($rootCert) { (Resolve-Path -LiteralPath $rootCert).Path } else { $null }
         Label    = "${pgHost}:$port"
         # Desde un contenedor, el `localhost` de quien despliega es el anfitrión.
         Host     = if ($pgHost -in 'localhost', '127.0.0.1', '::1') { 'host.docker.internal' } else { $pgHost }
@@ -230,6 +246,11 @@ function New-PgSchemaSession {
             '-e', 'POSTGRES_PASSWORD', '-e', 'POSTGRES_DB=plan', $Config.plan_image)
         if ($r.ExitCode -ne 0) { throw "No se pudo levantar la base de planificación ($($Config.plan_image)): $($r.Output -join ' ')" }
 
+        if ($Target.Kind -ne 'cloudsql' -and $Target.SslRootCert) {
+            $r = Invoke-PgSchemaDocker -Arguments @('cp', $Target.SslRootCert, "$($session.Plan):$script:PgSchemaRootCertPath")
+            if ($r.ExitCode -ne 0) { throw "No se pudo copiar el certificado raíz (PGSSLROOTCERT) a la sesión: $($r.Output -join ' ')" }
+        }
+
         if ($Target.Kind -eq 'cloudsql') {
             $session.Proxy = "$id-target"
             # El proxy solo transporta: recibe un token de la cuenta de despliegue para
@@ -294,10 +315,31 @@ function Remove-PgSchemaSession {
     }
 }
 
+# Ruta del certificado raíz (PGSSLROOTCERT) dentro de los contenedores.
+$script:PgSchemaRootCertPath = '/tmp/macss-root.crt'
+
+function Get-PgSchemaSslMode {
+    <#
+    .SYNOPSIS
+        Modo TLS de la conexión al destino.
+    .DESCRIPTION
+        Por el proxy de Cloud SQL es `disable`: el proxy ya cifra el tramo. En conexión
+        directa es PGSSLMODE del env file, y `prefer` si no lo define.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)]$Session)
+
+    if ($Session.Proxy) { return 'disable' }
+    if ($Session.Target.SslMode) { return [string]$Session.Target.SslMode }
+    return 'prefer'
+}
+
 function Get-PgSchemaConnString {
     param([Parameter(Mandatory)]$Session)
-    $sslmode = if ($Session.Proxy) { 'disable' } else { 'prefer' }
-    return "host=$($Session.TargetHost) port=$($Session.TargetPort) dbname=$($Session.Config.database) user=$($Session.Target.User) sslmode=$sslmode connect_timeout=10"
+    $conn = "host=$($Session.TargetHost) port=$($Session.TargetPort) dbname=$($Session.Config.database) user=$($Session.Target.User) sslmode=$(Get-PgSchemaSslMode -Session $Session) connect_timeout=10"
+    if (-not $Session.Proxy -and $Session.Target.SslRootCert) { $conn += " sslrootcert=$script:PgSchemaRootCertPath" }
+    return $conn
 }
 
 function Invoke-PgSchemaSql {
@@ -584,7 +626,7 @@ function Get-PgSchemaToolArgs {
     if ($SavePlan -and $Action -ne 'plan')  { throw '-SavePlan solo vale para plan.' }
     if ($FromPlan -and $Action -ne 'apply') { throw '-FromPlan solo vale para apply.' }
 
-    $sslmode  = if ($Session.Proxy) { 'disable' } else { 'prefer' }
+    $sslmode  = Get-PgSchemaSslMode -Session $Session
     $toolArgs = @($Action,
         '--host', $Session.TargetHost, '--port', $Session.TargetPort,
         '--db', $Session.Config.database, '--user', $Session.Target.User, '--sslmode', $sslmode,
@@ -647,15 +689,21 @@ function Invoke-PgSchemaTool {
         -ExtraArgs $ExtraArgs -SavePlan:$savePlan -FromPlan:$fromPlan
 
     $environment = @{ PGPASSWORD = [string]$Session.Target.Password; PGSCHEMA_PLAN_PASSWORD = $Session.PlanPass }
+    $rootCert    = if (-not $Session.Proxy) { $Session.Target.SslRootCert }
+    $certArgs    = if ($rootCert) { @('-e', "PGSSLROOTCERT=$script:PgSchemaRootCertPath") } else { @() }
     for ($attempt = 1; ; $attempt++) {
         $create = Invoke-PgSchemaDocker -Environment $environment -Arguments (@(
             'create', '--network', $Session.Network, '--add-host', 'host.docker.internal:host-gateway',
-            '-w', '/work', '-e', 'PGPASSWORD', '-e', 'PGSCHEMA_PLAN_PASSWORD', $Session.Config.image) + $toolArgs)
+            '-w', '/work', '-e', 'PGPASSWORD', '-e', 'PGSCHEMA_PLAN_PASSWORD') + $certArgs + @($Session.Config.image) + $toolArgs)
         if ($create.ExitCode -ne 0) { throw "No se pudo crear el contenedor de pgschema: $($create.Output -join ' ')" }
         $cid = $create.Output[-1]
         try {
             $cp = Invoke-PgSchemaDocker -Arguments @('cp', (Join-Path $Session.Stage '.'), "${cid}:/work")
             if ($cp.ExitCode -ne 0) { throw "No se pudieron copiar los archivos al contenedor de pgschema: $($cp.Output -join ' ')" }
+            if ($rootCert) {
+                $cp = Invoke-PgSchemaDocker -Arguments @('cp', $rootCert, "${cid}:$script:PgSchemaRootCertPath")
+                if ($cp.ExitCode -ne 0) { throw "No se pudo copiar el certificado raíz al contenedor de pgschema: $($cp.Output -join ' ')" }
+            }
             if ($fromPlan) {
                 $cp = Invoke-PgSchemaDocker -Arguments @('cp', $PlanFile, "${cid}:$script:PgSchemaPlanPath")
                 if ($cp.ExitCode -ne 0) { throw "No se pudo copiar el plan guardado al contenedor de pgschema: $($cp.Output -join ' ')" }
@@ -729,6 +777,26 @@ function Get-PgSchemaMissingReference {
         # Una vista o una función SQL que lee un objeto de otro esquema que aún no existe.
         if ($line -match 'failed to apply desired state: .*ERROR: relation "([^".]+\.[^"]+)" does not exist') {
             return $Matches[1]
+        }
+    }
+}
+
+function Get-PgSchemaMissingColumn {
+    <#
+    .SYNOPSIS
+        Columna cuya ausencia impidió planificar un esquema.
+    .DESCRIPTION
+        Una vista o función SQL que lee una columna que otro esquema agrega en el mismo
+        despliegue: en la base de planificación esa columna todavía no existe. El error no
+        dice de qué esquema es la tabla, así que solo devuelve el nombre de la columna.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Output)
+
+    foreach ($line in @($Output)) {
+        if ($line -match 'failed to apply desired state: .*ERROR: column (.+?) does not exist') {
+            return $Matches[1].Trim('"')
         }
     }
 }

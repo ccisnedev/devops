@@ -224,13 +224,19 @@
             # Solo se difiere por una causa: el esquema referencia un objeto de otro esquema
             # que todavía no existe en el destino y que un esquema anterior va a crear.
             # Cualquier otro fallo del plan es un error y detiene todo antes de aplicar.
-            $missingTable = Get-PgSchemaMissingReference -Output $r.Output
-            $canDefer = $r.ExitCode -ne 0 -and $missingTable -and ($pending.name -contains ($missingTable -split '\.')[0])
+            # Con una columna el error no dice de qué esquema es la tabla: se difiere si
+            # algún esquema anterior tiene cambios. Si al replanificar sigue faltando, es un error.
+            $missingTable  = Get-PgSchemaMissingReference -Output $r.Output
+            $missingColumn = if (-not $missingTable) { Get-PgSchemaMissingColumn -Output $r.Output }
+            $canDefer = $r.ExitCode -ne 0 -and (
+                ($missingTable -and ($pending.name -contains ($missingTable -split '\.')[0])) -or
+                ($missingColumn -and $pending.Count -gt 0))
             if (-not $canDefer) { $r.Output | ForEach-Object { Write-Host "  $_" } }
             Write-Host ''
             if ($r.ExitCode -ne 0) {
                 if (-not $canDefer) { throw "pgschema plan falló en el esquema '$($s.name)' (código $($r.ExitCode))." }
-                Write-Host "  '$($s.name)' referencia '$missingTable', que todavía no existe: se planifica después de aplicar $($pending.name -join ', ')." -ForegroundColor Yellow
+                $what = if ($missingTable) { "'$missingTable'" } else { "la columna '$missingColumn'" }
+                Write-Host "  '$($s.name)' referencia $what, que todavía no existe: se planifica después de aplicar $($pending.name -join ', ')." -ForegroundColor Yellow
                 Write-Host ''
                 $deferred += $s.name
                 $pending  += $s

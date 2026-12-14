@@ -59,6 +59,11 @@ anterior ya aplicado, se planifica, se muestra su plan con sus pasos de riesgo y
 confirmación como para cualquier otro (`-AutoApprove` la omite). Si se rechaza, el cmdlet termina
 y dice qué esquemas quedaron aplicados. Si falla el primero, es un error.
 
+El diferimiento cubre dos errores del plan: un objeto de otro esquema que todavía no existe (el
+esquema de ese objeto debe tener cambios pendientes) y una columna que no existe (basta que algún
+esquema anterior tenga cambios pendientes, porque el error no dice de qué tabla es). Si al
+replanificar el error sigue, es un error real y el despliegue se detiene ahí.
+
 ### 4 bis. `-Apply` ejecuta el plan que mostró
 
 Cada `pgschema plan` guarda además el plan en JSON (`--output-json`), que incluye la huella del

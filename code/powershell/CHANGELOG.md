@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [9.0.1] - 2026-12-14
+
+### Fixed
+
+- `Invoke-PgSchema`: `PGSSLMODE` del env file vuelve a respetarse en la conexión directa (psql, pg_dump y pgschema). Desde la 8.0.0 se usaba siempre `prefer`. `verify-ca` y `verify-full` necesitan `PGSSLROOTCERT`, que el cmdlet lleva a sus contenedores (#123).
+- `Invoke-PgSchema`: el plan de un esquema que usa una columna que otro esquema agrega en el mismo despliegue se difiere, igual que cuando falta el objeto. Antes fallaba y obligaba a desplegar en dos pasos (#134).
+
 ## [9.0.0] - 2026-12-14
 
 ### Changed (breaking)
