@@ -76,6 +76,10 @@ El env file dice a qué instancia se apunta y con qué usuario. Es uno de dos de
 | `PGHOST` | Servidor. `localhost`, `127.0.0.1` y `::1` se traducen al anfitrión de Docker. |
 | `PGPORT` | Puerto (por omisión 5432). |
 | `PGUSER`, `PGPASSWORD` | Usuario de despliegue. |
+| `PGSSLMODE` | TLS de la conexión: `disable`, `allow`, `prefer` (por omisión), `require`, `verify-ca` o `verify-full`. `prefer` no verifica el certificado y acepta una conexión sin cifrar: fuera de DEV use al menos `require`. |
+| `PGSSLROOTCERT` | Ruta del certificado raíz con el que se verifica el servidor. Obligatorio con `verify-ca` y `verify-full`. El cmdlet lo copia a sus contenedores. |
+
+Por el proxy de Cloud SQL estas dos claves no se usan: el proxy cifra el tramo.
 
 **Cloud SQL**
 
@@ -109,7 +113,8 @@ elimina los contenedores y la red. Todo el flujo es igual para una persona y par
    otro esquema de la base.
 4. Planifica todos los esquemas antes de aplicar el primero y guarda cada plan con la huella
    del esquema. Un esquema que depende de otro que todavía no existe no se puede planificar:
-   queda diferido.
+   queda diferido. Pasa con un objeto (una tabla o vista de otro esquema) y con una columna
+   que otro esquema agrega en el mismo despliegue.
 5. Lista aparte los pasos que pueden perder datos o acceso (`DROP`, `DROP COLUMN`, cambio de
    tipo, `REVOKE`, `TRUNCATE`, `DELETE FROM`). La lista es informativa y no frena nada: el control
    es la revisión del plan real.
