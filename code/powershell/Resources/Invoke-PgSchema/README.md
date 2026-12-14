@@ -110,10 +110,12 @@ elimina los contenedores y la red. Todo el flujo es igual para una persona y par
 5. Lista aparte los pasos que pueden perder datos o acceso (`DROP`, `DROP COLUMN`, cambio de
    tipo, `REVOKE`, `TRUNCATE`, `DELETE FROM`). La lista es informativa y no frena nada: el control
    es la revisión del plan real.
-6. Pide confirmación (salvo `-AutoApprove`) y aplica esquema por esquema, en el orden declarado,
+6. Si el plan cambia el tipo de una columna que usa una vista, lo dice y se detiene sin aplicar
+   nada (vea "Límites conocidos").
+7. Pide confirmación (salvo `-AutoApprove`) y aplica esquema por esquema, en el orden declarado,
    el plan guardado: lo aplicado es lo mostrado. Si un esquema cambió en el destino después de
    planificar, pgschema rechaza su plan, a ese esquema no se le aplica nada y hay que repetir la orden.
-7. Al llegar a un esquema diferido, lo planifica, muestra su plan y sus pasos de riesgo, y pide
+8. Al llegar a un esquema diferido, lo planifica, muestra su plan y sus pasos de riesgo, y pide
    confirmación de nuevo (salvo `-AutoApprove`). Si se rechaza, termina y dice qué quedó aplicado.
 
 ## Qué verifica después de aplicar
@@ -149,3 +151,20 @@ autenticación del job: el cmdlet suplanta `DEPLOY_SERVICE_ACCOUNT`, igual que u
 - pgschema no gestiona roles ni permisos de esquema: eso es `-Bootstrap`.
 - La lista de pasos de riesgo no evalúa sentencias dentro de cuerpos de función entre `$$`
   o `$nombre$`: son código que se guarda, no pasos del plan.
+- pgschema no puede cambiar el tipo de una columna que usa una vista o una regla. PostgreSQL
+  rechaza el `ALTER COLUMN ... TYPE` (SQLSTATE 0A000) y pgschema no borra ni recrea las vistas.
+
+### Cambio de tipo en una columna usada por una vista
+
+`-Plan` lo avisa con la columna y las vistas que la usan, también las de otros esquemas, y
+`-Apply` se detiene antes de tocar el primer esquema. Una vista que el mismo plan borra antes del
+cambio no cuenta. El cambio se hace con un script aparte, que corre el DBA en una sola transacción:
+
+1. Guardar de cada vista dependiente la definición (`pg_get_viewdef`), el dueño, las opciones
+   (`reloptions`), el comentario y los permisos. Incluir las vistas que dependen de esas vistas.
+2. Borrar las vistas, de la más dependiente a la menos.
+3. Cambiar los tipos con `ALTER TABLE ... ALTER COLUMN ... TYPE`.
+4. Recrear las vistas en orden inverso y restituir dueño, opciones, comentario y permisos.
+5. Comprobar dentro de la transacción que las vistas y sus permisos son los de antes; si no, `ROLLBACK`.
+
+Después, `Invoke-PgSchema -Plan` debe salir sin ese cambio.

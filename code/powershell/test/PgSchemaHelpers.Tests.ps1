@@ -620,3 +620,84 @@ Describe 'New-PgSchemaSession limpia si falla al levantar' {
         }
     }
 }
+
+Describe 'Get-PgSchemaColumnTypeChange' {
+
+    BeforeAll {
+        function Get-TypeChange { param([string[]]$Lines) InModuleScope macss-devops -Parameters @{ L = $Lines } { param($L) Get-PgSchemaColumnTypeChange -Output $L -Schema 'salud' } }
+    }
+
+    It 'devuelve esquema, tabla y columna de cada cambio de tipo' {
+        $r = @(Get-TypeChange @('  ALTER TABLE cita ALTER COLUMN hora TYPE time(0);', '  ALTER TABLE cita ADD COLUMN nota text;', '  ALTER TABLE cita ALTER COLUMN fecha_creacion TYPE timestamptz(3);'))
+        $r.Count | Should -Be 2
+        $r[0].Schema | Should -Be 'salud'
+        $r[0].Table | Should -Be 'cita'
+        $r[0].Column | Should -Be 'hora'
+        $r[1].Column | Should -Be 'fecha_creacion'
+    }
+
+    It 'respeta una tabla calificada y los nombres entre comillas' {
+        $r = @(Get-TypeChange @('ALTER TABLE otro."Mi Tabla" ALTER COLUMN "Fecha" SET DATA TYPE date;'))
+        $r[0].Schema | Should -Be 'otro'
+        $r[0].Table | Should -Be 'Mi Tabla'
+        $r[0].Column | Should -Be 'Fecha'
+    }
+
+    It 'reconoce la tabla en una línea anterior de la misma sentencia' {
+        $r = @(Get-TypeChange @('ALTER TABLE cita', '    ALTER COLUMN hora TYPE time(0),', '    ALTER COLUMN fin TYPE time(0);', 'ALTER COLUMN suelta TYPE int;'))
+        $r.Count | Should -Be 2
+        $r.Column | Should -Be @('hora', 'fin')
+    }
+
+    It 'anota las vistas que el plan borra antes del cambio' {
+        $r = @(Get-TypeChange @('DROP VIEW IF EXISTS v_cita;', 'ALTER TABLE cita ALTER COLUMN hora TYPE time(0);', 'DROP VIEW otro.v_despues;'))
+        $r[0].ViewsDropped | Should -Be @('salud.v_cita')
+    }
+
+    It 'no evalúa el cuerpo de una función' {
+        Get-TypeChange @('CREATE FUNCTION f() RETURNS void AS $$', 'ALTER TABLE cita ALTER COLUMN hora TYPE time(0);', '$$ LANGUAGE sql;') | Should -BeNullOrEmpty
+    }
+
+    It 'acepta una salida vacía' {
+        Get-TypeChange @() | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Get-PgSchemaBlockedTypeChange' {
+
+    It 'devuelve los cambios con una vista dependiente que el plan no borra' {
+        InModuleScope macss-devops {
+            Mock Invoke-PgSchemaSql {
+                [pscustomobject]@{ ExitCode = 0; Output = @(
+                        "salud`tcita`thora`tsalud.v_cita"
+                        "salud`tcita`thora`treporte.v_agenda"
+                        "salud`tcita`tfin`tsalud.v_borrada") }
+            }
+            $plan = @(
+                'DROP VIEW v_borrada;'
+                'ALTER TABLE cita ALTER COLUMN hora TYPE time(0);'
+                'ALTER TABLE cita ALTER COLUMN fin TYPE time(0);'
+                'ALTER TABLE cita ALTER COLUMN libre TYPE time(0);')
+            $r = @(Get-PgSchemaBlockedTypeChange -Session @{} -Output $plan -Schema 'salud')
+            $r.Count | Should -Be 1
+            $r[0].Columna | Should -Be 'salud.cita.hora'
+            $r[0].Vistas | Should -Be @('salud.v_cita', 'reporte.v_agenda')
+        }
+    }
+
+    It 'no consulta el destino si el plan no cambia ningún tipo' {
+        InModuleScope macss-devops {
+            Mock Invoke-PgSchemaSql { throw 'no debe llamarse' }
+            Get-PgSchemaBlockedTypeChange -Session @{} -Output @('CREATE TABLE t (id int);') -Schema 'salud' | Should -BeNullOrEmpty
+            Should -Invoke Invoke-PgSchemaSql -Times 0 -Exactly
+        }
+    }
+
+    It 'escapa las comillas simples en los nombres que van a la consulta' {
+        InModuleScope macss-devops {
+            Mock Invoke-PgSchemaSql { [pscustomobject]@{ ExitCode = 0; Output = @() } }
+            Get-PgSchemaBlockedTypeChange -Session @{} -Output @('ALTER TABLE "o''dd" ALTER COLUMN c TYPE int;') -Schema 'salud' | Should -BeNullOrEmpty
+            Should -Invoke Invoke-PgSchemaSql -ParameterFilter { $Sql -match "'o''dd'" } -Times 1 -Exactly
+        }
+    }
+}
