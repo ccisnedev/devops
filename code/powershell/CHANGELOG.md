@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [8.1.5] - 2026-12-14
+
+### Fixed
+
+- `Invoke-PgSchema`: un cambio de tipo sobre una columna usada por una vista hacía fallar `-Apply` a mitad, con los esquemas anteriores ya aplicados. Ahora `-Plan` lo avisa con la columna y las vistas que la usan, y `-Apply` se detiene antes de aplicar ningún esquema (#132).
+
 ## [8.1.4] - 2026-12-14
 
 ### Fixed

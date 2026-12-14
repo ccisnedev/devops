@@ -655,6 +655,145 @@ function Get-PgSchemaRiskyStep {
     }
 }
 
+function Get-PgSchemaColumnTypeChange {
+    <#
+    .SYNOPSIS
+        Cambios de tipo de columna de un plan, con las vistas que el mismo plan borra antes.
+    .DESCRIPTION
+        Devuelve un objeto por cada `ALTER TABLE t ALTER COLUMN c TYPE ...`, con esquema,
+        tabla y columna sin comillas. ViewsDropped lleva las vistas (esquema.vista) que
+        el plan borra antes de ese paso: esas ya no estorban al cambio de tipo.
+        No evalúa cuerpos de función entre marcas de dólar.
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowEmptyCollection()][AllowEmptyString()][string[]]$Output,
+        [Parameter(Mandatory)][string]$Schema
+    )
+
+    $ident   = '(?:"(?:[^"]|"")+"|[A-Za-z_][\w$]*)'
+    $name    = "(?<name>$ident(?:\.$ident)?)"
+    $column  = "ALTER\s+COLUMN\s+(?<col>$ident)\s+(?:SET\s+DATA\s+)?TYPE\b"
+    $unquote = { param($x) if ($x -match '^"(.*)"$') { $Matches[1] -replace '""', '"' } else { $x.ToLowerInvariant() } }
+    $split   = {
+        param($qualified)
+        $parts = @([regex]::Matches($qualified, $ident) | ForEach-Object { & $unquote $_.Value })
+        if ($parts.Count -ge 2) { @{ Schema = $parts[0]; Name = $parts[1] } } else { @{ Schema = $Schema; Name = $parts[0] } }
+    }
+
+    $dropped = @()
+    $table   = $null
+    $bodyTag = $null
+    foreach ($line in @($Output)) {
+        $tags = @([regex]::Matches($line, '\$[A-Za-z_]*\$') | ForEach-Object Value)
+        if ($bodyTag) {
+            if ($tags -contains $bodyTag) { $bodyTag = $null }
+            continue
+        }
+        if ($tags.Count -gt 0) {
+            $first = $tags[0]
+            if (@($tags | Where-Object { $_ -eq $first }).Count % 2 -eq 1) { $bodyTag = $first }
+            continue
+        }
+
+        if ($line -match "^\s*DROP\s+(?:MATERIALIZED\s+)?VIEW\s+(?:IF\s+EXISTS\s+)?$name") {
+            $v = & $split $Matches['name']
+            $dropped += "$($v.Schema).$($v.Name)"
+            continue
+        }
+        # La tabla puede venir en la misma línea o en una anterior (ALTER TABLE t / ALTER COLUMN ...).
+        if ($line -match "^\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?$name") {
+            $table = & $split $Matches['name']
+        }
+        if ($table -and $line -match $column) {
+            [pscustomobject]@{
+                Schema       = $table.Schema
+                Table        = $table.Name
+                Column       = & $unquote $Matches['col']
+                Sentencia    = $line.Trim()
+                ViewsDropped = @($dropped)
+            }
+        }
+        if ($line -match ';\s*$') { $table = $null }
+    }
+}
+
+function Get-PgSchemaBlockedTypeChange {
+    <#
+    .SYNOPSIS
+        Cambios de tipo del plan que PostgreSQL va a rechazar porque una vista usa la columna.
+    .DESCRIPTION
+        PostgreSQL no cambia el tipo de una columna que usa una vista o una regla
+        (SQLSTATE 0A000), y pgschema no borra ni recrea esas vistas. Para cada cambio
+        de tipo del plan consulta en el destino las vistas que dependen de la columna
+        (pg_depend + pg_rewrite) y devuelve los que tienen alguna que el plan no borra antes.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$Session,
+        [AllowEmptyCollection()][AllowEmptyString()][string[]]$Output,
+        [Parameter(Mandatory)][string]$Schema
+    )
+
+    $changes = @(Get-PgSchemaColumnTypeChange -Output $Output -Schema $Schema)
+    if ($changes.Count -eq 0) { return }
+
+    $lit    = { param($x) "'" + ($x -replace "'", "''") + "'" }
+    $values = ($changes | ForEach-Object { "($(& $lit $_.Schema), $(& $lit $_.Table), $(& $lit $_.Column))" } | Select-Object -Unique) -join ', '
+    $sql = @"
+SELECT DISTINCT c.s || chr(9) || c.t || chr(9) || c.col || chr(9) || vn.nspname || '.' || v.relname
+FROM (VALUES $values) AS c(s, t, col)
+JOIN pg_namespace tn ON tn.nspname = c.s
+JOIN pg_class tb ON tb.relnamespace = tn.oid AND tb.relname = c.t
+JOIN pg_attribute a ON a.attrelid = tb.oid AND a.attname = c.col AND NOT a.attisdropped
+JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass AND d.refobjid = tb.oid AND d.refobjsubid = a.attnum
+                AND d.classid = 'pg_rewrite'::regclass
+JOIN pg_rewrite r ON r.oid = d.objid
+JOIN pg_class v ON v.oid = r.ev_class AND v.oid <> tb.oid
+JOIN pg_namespace vn ON vn.oid = v.relnamespace
+ORDER BY 1
+"@
+    $r = Invoke-PgSchemaSql -Session $Session -Sql $sql
+
+    $views = @{}
+    foreach ($row in @($r.Output | Where-Object { $_ -match "`t" })) {
+        $s, $t, $c, $view = $row -split "`t", 4
+        $key = "$s.$t.$c"
+        if (-not $views.ContainsKey($key)) { $views[$key] = @() }
+        $views[$key] += $view
+    }
+    foreach ($change in $changes) {
+        $blocking = @($views["$($change.Schema).$($change.Table).$($change.Column)"] |
+            Where-Object { $_ -and $_ -notin $change.ViewsDropped })
+        if ($blocking.Count -gt 0) {
+            [pscustomobject]@{
+                Esquema   = $Schema
+                Columna   = "$($change.Schema).$($change.Table).$($change.Column)"
+                Vistas    = $blocking
+                Sentencia = $change.Sentencia
+            }
+        }
+    }
+}
+
+function Write-PgSchemaBlockedTypeChange {
+    <#
+    .SYNOPSIS
+        Muestra los cambios de tipo que pgschema no puede aplicar por vistas dependientes.
+    #>
+    [CmdletBinding()]
+    param([AllowEmptyCollection()][object[]]$Blocked = @())
+
+    if ($Blocked.Count -eq 0) { return }
+    Write-Host "  ─── Cambios de tipo que pgschema no puede aplicar: $($Blocked.Count) ───" -ForegroundColor Red
+    foreach ($x in $Blocked) {
+        Write-Host "  [$($x.Esquema)] $($x.Columna): la usan $($x.Vistas -join ', ')" -ForegroundColor Red
+    }
+    Write-Host '  PostgreSQL no cambia el tipo de una columna usada por una vista, y pgschema no borra ni' -ForegroundColor Red
+    Write-Host '  recrea las vistas. Hay que hacerlo con un script aparte (vea "Límites conocidos" en el README).' -ForegroundColor Red
+    Write-Host ''
+}
+
 function Lock-PgSchemaDeploy {
     <#
     .SYNOPSIS

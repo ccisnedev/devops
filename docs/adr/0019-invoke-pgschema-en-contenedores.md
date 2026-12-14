@@ -74,6 +74,14 @@ siguientes. Los planes viven en una carpeta temporal de la sesión, fuera de la 
 se borran al terminar. No hay modo para aplicar un plan de una ejecución anterior: el plan es
 instantáneo y cada `-Apply` genera el suyo.
 
+### 4 ter. Un cambio de tipo que pgschema no puede aplicar detiene `-Apply` antes de empezar
+
+PostgreSQL no cambia el tipo de una columna que usa una vista, y pgschema no borra ni recrea las
+vistas. Por cada `ALTER COLUMN ... TYPE` del plan se consulta en el destino qué vistas dependen de
+la columna (`pg_depend` con `pg_rewrite`). Si hay alguna que el mismo plan no borre antes, `-Plan`
+lo avisa y `-Apply` falla antes de aplicar el primer esquema. No es un freno a un cambio
+destructivo: es un paso que se sabe que va a fallar y dejaría el despliegue a mitad.
+
 ### 5. Lista informativa de pasos de riesgo, sin freno
 
 `-Plan` y `-Apply` listan aparte los pasos que pueden perder datos o acceso: `DROP` de objetos,

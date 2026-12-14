@@ -172,6 +172,7 @@
         $pending  = @()
         $deferred = @()
         $risky    = @()
+        $blocked  = @()
         foreach ($s in $schemas) {
             Write-Host "  ─── $($s.name) ───" -ForegroundColor Magenta
             $r = Invoke-PgSchemaTool -Session $session -Action plan -SchemaEntry $s -ExtraArgs @('--output-human', 'stdout') `
@@ -196,10 +197,12 @@
                 Get-PgSchemaRiskyStep -Output $r.Output | ForEach-Object {
                     $risky += [pscustomobject]@{ Esquema = $s.name; Motivo = $_.Motivo; Sentencia = $_.Sentencia }
                 }
+                $blocked += @(Get-PgSchemaBlockedTypeChange -Session $session -Output $r.Output -Schema $s.name)
             }
         }
 
         Write-PgSchemaRiskyStep -Risky $risky
+        Write-PgSchemaBlockedTypeChange -Blocked $blocked
 
         if ($pending.Count -eq 0) {
             Write-Host '  Sin cambios: la base ya coincide con el repositorio.' -ForegroundColor Green
@@ -210,6 +213,11 @@
             Write-Host "  Plan diferido (se muestra y se confirma al aplicar): $($deferred -join ', ')" -ForegroundColor Yellow
         }
         if ($mode -eq 'Plan') { return }
+
+        # Se detiene antes de tocar el primer esquema: fallaría a mitad, con otros ya aplicados.
+        if ($blocked.Count -gt 0) {
+            throw "El plan tiene $($blocked.Count) cambio(s) de tipo sobre columnas usadas por vistas, que pgschema no puede aplicar. No se aplicó nada."
+        }
 
         if (-not (Confirm-MacssChange -Action "Aplicar a '$($config.database)' en '$($target.Label)': $($pending.name -join ', ')" -AutoApprove:$AutoApprove)) {
             Write-Host '  Cancelado.' -ForegroundColor Yellow
@@ -244,6 +252,11 @@
                 Write-PgSchemaRiskyStep -Risky @(Get-PgSchemaRiskyStep -Output $r.Output | ForEach-Object {
                         [pscustomobject]@{ Esquema = $s.name; Motivo = $_.Motivo; Sentencia = $_.Sentencia }
                     })
+                $blockedHere = @(Get-PgSchemaBlockedTypeChange -Session $session -Output $r.Output -Schema $s.name)
+                if ($blockedHere.Count -gt 0) {
+                    Write-PgSchemaBlockedTypeChange -Blocked $blockedHere
+                    throw "El plan del esquema diferido '$($s.name)' tiene $($blockedHere.Count) cambio(s) de tipo sobre columnas usadas por vistas, que pgschema no puede aplicar. A '$($s.name)' no se le aplicó nada. Esquemas ya aplicados: $doneText."
+                }
                 if (-not (Confirm-MacssChange -Action "Aplicar a '$($config.database)' en '$($target.Label)' el esquema diferido: $($s.name)" -AutoApprove:$AutoApprove)) {
                     Write-Host "  Cancelado en '$($s.name)'. Esquemas ya aplicados: $doneText." -ForegroundColor Yellow
                     return
