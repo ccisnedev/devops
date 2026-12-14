@@ -151,7 +151,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   ambiente recibe su propio `<ícono>.xml`: el de main con la etiqueta como una capa más del
   foreground, en `drawable-*/<ícono>_etiqueta.png` (108dp, transparente). Antes solo generaba el
   ícono clásico y avisaba: en Android 8+ el launcher mostraba el ícono de main, sin etiqueta, y
-  DEV, UAT y prod se veían iguales (pasó en gruppi). El fondo, el foreground y el monochrome de
+  DEV, UAT y prod se veían iguales (pasó en sitio_b). El fondo, el foreground y el monochrome de
   main no cambian. Acepta `<foreground android:drawable="..."/>` y un drawable anidado (el
   `<inset>` de flutter_launcher_icons).
 
