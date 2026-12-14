@@ -46,6 +46,12 @@ function Read-PgSchemaConfig {
         if (-not $s.file) { throw "El esquema '$($s.name)' en '$Path' no tiene 'file'." }
         if (-not (Test-Path -LiteralPath $s.file)) { throw "El esquema '$($s.name)' apunta a '$($s.file)', que no existe." }
     }
+    # Los nombres de esquema llegan a una orden de shell dentro del contenedor.
+    foreach ($name in @($config.schemas.name) + @($config.plan_seed_schemas | Where-Object { $_ })) {
+        if ("$name" -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') {
+            throw "El nombre de esquema '$name' en '$Path' no es válido: use letras, dígitos y guion bajo."
+        }
+    }
     if (-not $config.plan_image)  { $config.plan_image  = $script:PgSchemaDefaultPlanImage }
     if (-not $config.proxy_image) { $config.proxy_image = $script:PgSchemaDefaultProxyImage }
 
@@ -205,65 +211,72 @@ function New-PgSchemaSession {
         TargetPort = $Target.Port
     }
 
-    # Copia de trabajo sin env files: lo único que no debe entrar a un contenedor.
-    New-Item -ItemType Directory -Path $session.Stage -Force | Out-Null
-    New-Item -ItemType Directory -Path $session.Plans -Force | Out-Null
-    Get-ChildItem -LiteralPath $SourceDir -Force |
-        Where-Object { $_.Name -notlike '.env*' -and $_.Name -ne '.git' } |
-        Copy-Item -Destination $session.Stage -Recurse -Force
+    # Cualquier fallo a partir de aquí limpia lo que ya se levantó: la sesión no llega
+    # a quien llama, así que nadie más podría hacerlo.
+    try {
+        # Copia de trabajo sin env files: lo único que no debe entrar a un contenedor.
+        New-Item -ItemType Directory -Path $session.Stage -Force | Out-Null
+        New-Item -ItemType Directory -Path $session.Plans -Force | Out-Null
+        Get-ChildItem -LiteralPath $SourceDir -Force |
+            Where-Object { $_.Name -notlike '.env*' -and $_.Name -ne '.git' } |
+            Copy-Item -Destination $session.Stage -Recurse -Force
 
-    $r = Invoke-PgSchemaDocker -Arguments @('network', 'create', $session.Network)
-    if ($r.ExitCode -ne 0) { throw "No se pudo crear la red de Docker: $($r.Output -join ' ')" }
+        $r = Invoke-PgSchemaDocker -Arguments @('network', 'create', $session.Network)
+        if ($r.ExitCode -ne 0) { throw "No se pudo crear la red de Docker: $($r.Output -join ' ')" }
 
-    $r = Invoke-PgSchemaDocker -Environment @{ POSTGRES_PASSWORD = $session.PlanPass } -Arguments @(
-        'run', '-d', '--name', $session.Plan, '--network', $session.Network,
-        '--add-host', 'host.docker.internal:host-gateway',
-        '-e', 'POSTGRES_PASSWORD', '-e', 'POSTGRES_DB=plan', $Config.plan_image)
-    if ($r.ExitCode -ne 0) { throw "No se pudo levantar la base de planificación ($($Config.plan_image)): $($r.Output -join ' ')" }
+        $r = Invoke-PgSchemaDocker -Environment @{ POSTGRES_PASSWORD = $session.PlanPass } -Arguments @(
+            'run', '-d', '--name', $session.Plan, '--network', $session.Network,
+            '--add-host', 'host.docker.internal:host-gateway',
+            '-e', 'POSTGRES_PASSWORD', '-e', 'POSTGRES_DB=plan', $Config.plan_image)
+        if ($r.ExitCode -ne 0) { throw "No se pudo levantar la base de planificación ($($Config.plan_image)): $($r.Output -join ' ')" }
 
-    if ($Target.Kind -eq 'cloudsql') {
-        $session.Proxy = "$id-target"
-        # El proxy solo transporta: recibe un token de la cuenta de despliegue para
-        # hablar con la API de Cloud SQL. La autenticación IAM es manual, es decir, el
-        # mismo token entra como contraseña del usuario IAM. No se usa --auto-iam-authn
-        # porque con un token fijo el proxy no conoce su vencimiento, da por vencido su
-        # certificado y lo renueva en cada conexión hasta agotar la cuota de la API.
-        # El token dura una hora: es el techo de duración de un despliegue.
-        $token     = Get-PgSchemaAccessToken -ServiceAccount $Target.ServiceAccount
-        $proxyEnv  = @{ CSQL_PROXY_TOKEN = $token }
-        if ($Target.Iam) { $Target.Password = $token }
-        $proxyArgs = @('run', '-d', '--name', $session.Proxy, '--network', $session.Network, '-e', 'CSQL_PROXY_TOKEN',
-            $Config.proxy_image, '--address', '0.0.0.0', '--port', '5432', $Target.Instance)
-        $r = Invoke-PgSchemaDocker -Environment $proxyEnv -Arguments $proxyArgs
-        if ($r.ExitCode -ne 0) { throw "No se pudo levantar el Cloud SQL Auth Proxy: $($r.Output -join ' ')" }
-        $session.TargetHost = $session.Proxy
-        $session.TargetPort = '5432'
+        if ($Target.Kind -eq 'cloudsql') {
+            $session.Proxy = "$id-target"
+            # El proxy solo transporta: recibe un token de la cuenta de despliegue para
+            # hablar con la API de Cloud SQL. La autenticación IAM es manual, es decir, el
+            # mismo token entra como contraseña del usuario IAM. No se usa --auto-iam-authn
+            # porque con un token fijo el proxy no conoce su vencimiento, da por vencido su
+            # certificado y lo renueva en cada conexión hasta agotar la cuota de la API.
+            # El token dura una hora: es el techo de duración de un despliegue.
+            $token     = Get-PgSchemaAccessToken -ServiceAccount $Target.ServiceAccount
+            $proxyEnv  = @{ CSQL_PROXY_TOKEN = $token }
+            if ($Target.Iam) { $Target.Password = $token }
+            $proxyArgs = @('run', '-d', '--name', $session.Proxy, '--network', $session.Network, '-e', 'CSQL_PROXY_TOKEN',
+                $Config.proxy_image, '--address', '0.0.0.0', '--port', '5432', $Target.Instance)
+            $r = Invoke-PgSchemaDocker -Environment $proxyEnv -Arguments $proxyArgs
+            if ($r.ExitCode -ne 0) { throw "No se pudo levantar el Cloud SQL Auth Proxy: $($r.Output -join ' ')" }
+            $session.TargetHost = $session.Proxy
+            $session.TargetPort = '5432'
+        }
+
+        # La base de planificación arranca dos veces (initdb y luego el servidor real):
+        # se espera a que acepte conexiones por red, no por el socket local.
+        $ready = $false
+        foreach ($i in 1..60) {
+            $r = Invoke-PgSchemaDocker -Arguments @('exec', $session.Plan, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'plan')
+            if ($r.ExitCode -eq 0) { $ready = $true; break }
+            Start-Sleep -Seconds 1
+        }
+        if (-not $ready) { throw 'La base de planificación no quedó lista en 60 s.' }
+
+        # Y a que el destino responda: valida red, proxy, token y usuario de una vez.
+        $last = $null
+        foreach ($i in 1..30) {
+            $last = Invoke-PgSchemaSql -Session $session -Sql 'select 1' -NoThrow
+            if ($last.ExitCode -eq 0) { return $session }
+            Start-Sleep -Seconds 2
+        }
+        $detail = ($last.Output -join ' ')
+        if ($session.Proxy) {
+            $log = (Invoke-PgSchemaDocker -Arguments @('logs', '--tail', '15', $session.Proxy)).Output -join "`n"
+            $detail = "$detail`n$log"
+        }
+        throw "No se pudo conectar a '$($Target.Label)' como '$($Target.User)':`n$detail"
     }
-
-    # La base de planificación arranca dos veces (initdb y luego el servidor real):
-    # se espera a que acepte conexiones por red, no por el socket local.
-    $ready = $false
-    foreach ($i in 1..60) {
-        $r = Invoke-PgSchemaDocker -Arguments @('exec', $session.Plan, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'plan')
-        if ($r.ExitCode -eq 0) { $ready = $true; break }
-        Start-Sleep -Seconds 1
+    catch {
+        Remove-PgSchemaSession -Session $session
+        throw
     }
-    if (-not $ready) { throw 'La base de planificación no quedó lista en 60 s.' }
-
-    # Y a que el destino responda: valida red, proxy, token y usuario de una vez.
-    $last = $null
-    foreach ($i in 1..30) {
-        $last = Invoke-PgSchemaSql -Session $session -Sql 'select 1' -NoThrow
-        if ($last.ExitCode -eq 0) { return $session }
-        Start-Sleep -Seconds 2
-    }
-    $detail = ($last.Output -join ' ')
-    if ($session.Proxy) {
-        $log = (Invoke-PgSchemaDocker -Arguments @('logs', '--tail', '15', $session.Proxy)).Output -join "`n"
-        $detail = "$detail`n$log"
-    }
-    Remove-PgSchemaSession -Session $session
-    throw "No se pudo conectar a '$($Target.Label)' como '$($Target.User)':`n$detail"
 }
 
 function Remove-PgSchemaSession {
@@ -332,10 +345,51 @@ function Test-PgSchemaConnectionError {
     return [bool](($Output -join "`n") -match 'failed to connect to|failed to ping database')
 }
 
+function Get-PgSchemaSeedSchema {
+    <#
+    .SYNOPSIS
+        Esquemas cuya estructura se copia a la base de planificación.
+    .DESCRIPTION
+        Los que el despliegue administra (schemas) más los que declare plan_seed_schemas:
+        esquemas ajenos que los propios leen y que quien despliega puede leer.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param([Parameter(Mandatory)]$Config)
+
+    $names = @($Config.schemas | ForEach-Object { $_.name }) + @($Config.plan_seed_schemas | Where-Object { $_ })
+    return [string[]]@($names | ForEach-Object { "$_" } | Select-Object -Unique)
+}
+
+function Get-PgSchemaSeedScript {
+    <#
+    .SYNOPSIS
+        Orden de shell que rehace la base de planificación con la estructura de los esquemas dados.
+    .DESCRIPTION
+        Termina con 3 si pg_dump no pudo leer el destino: la base de planificación queda
+        vacía y la causa sale por la salida. Cualquier otro código distinto de 0 es un
+        fallo de la propia base de planificación.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Conn, [Parameter(Mandatory)][string[]]$Schemas)
+
+    $only = ($Schemas | ForEach-Object { "--schema=$_" }) -join ' '
+    return @(
+        "pg_dump '$Conn' --schema-only --no-owner --no-privileges --no-comments $only -f /tmp/seed.sql 2>/tmp/seed.err"
+        'dumped=$?'
+        'psql -h 127.0.0.1 -U postgres -d postgres -X -q -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS plan WITH (FORCE)" -c "CREATE DATABASE plan" || exit 1'
+        'if [ $dumped -ne 0 ]; then cat /tmp/seed.err; exit 3; fi'
+        # La copia es de apoyo: un objeto que no se pueda recrear aquí (una extensión que
+        # la imagen no trae, por ejemplo) no detiene el plan; si hacía falta, pgschema lo dirá.
+        'psql -h 127.0.0.1 -U postgres -d plan -X -q -v ON_ERROR_STOP=0 -f /tmp/seed.sql >/dev/null 2>&1 || true'
+    ) -join "`n"
+}
+
 function Sync-PgSchemaPlanDatabase {
     <#
     .SYNOPSIS
-        Deja la base de planificación con la misma estructura que el destino.
+        Deja la base de planificación con la estructura que el destino tiene en los esquemas del despliegue.
     .DESCRIPTION
         pgschema valida el estado deseado de cada esquema en la base de planificación.
         De los demás esquemas solo simula las tablas que son destino de una clave
@@ -343,23 +397,45 @@ function Sync-PgSchemaPlanDatabase {
         esquema falla con "relation ... does not exist". Con la estructura del destino
         copiada (sin datos, dueños ni permisos), esas referencias se resuelven contra lo
         que el destino tiene de verdad. Se repite después de aplicar cada esquema.
+
+        Solo se copian los esquemas de pgschema.yaml (schemas y plan_seed_schemas): el
+        despliegue no necesita leer lo que no administra. La copia es de apoyo: si
+        pg_dump no puede leer un esquema de plan_seed_schemas, se avisa con la causa y
+        se reintenta solo con los esquemas propios; si tampoco, se sigue con la base de
+        planificación vacía.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Session)
 
-    $conn   = Get-PgSchemaConnString -Session $Session
-    $script = @(
-        'set -e'
-        "pg_dump '$conn' --schema-only --no-owner --no-privileges --no-comments -f /tmp/seed.sql"
-        'psql -h 127.0.0.1 -U postgres -d postgres -X -q -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS plan WITH (FORCE)" -c "CREATE DATABASE plan"'
-        # La copia es de apoyo: un objeto que no se pueda recrear aquí (una extensión que
-        # la imagen no trae, por ejemplo) no detiene el plan; si hacía falta, pgschema lo dirá.
-        'psql -h 127.0.0.1 -U postgres -d plan -X -q -v ON_ERROR_STOP=0 -f /tmp/seed.sql >/dev/null 2>&1 || true'
-    ) -join "`n"
-    $r = Invoke-PgSchemaDocker -Environment @{ PGPASSWORD = [string]$Session.Target.Password } -Arguments @(
-        'exec', '-e', 'PGPASSWORD', $Session.Plan, 'sh', '-c', $script)
-    if ($r.ExitCode -ne 0) {
-        throw "No se pudo copiar la estructura de '$($Session.Target.Label)' a la base de planificación (plan_image debe ser de la misma versión mayor que el destino, o más nueva):`n$($r.Output -join "`n")"
+    $conn    = Get-PgSchemaConnString -Session $Session
+    $managed = [string[]]@($Session.Config.schemas | ForEach-Object { "$($_.name)" })
+    $all     = Get-PgSchemaSeedSchema -Config $Session.Config
+
+    # Primero con todo lo declarado; si un esquema ajeno no se puede leer, solo con los propios.
+    $attempts = @(, $all)
+    if ($all.Count -gt $managed.Count) { $attempts += , $managed }
+
+    foreach ($schemas in $attempts) {
+        $r = Invoke-PgSchemaDocker -Environment @{ PGPASSWORD = [string]$Session.Target.Password } -Arguments @(
+            'exec', '-e', 'PGPASSWORD', $Session.Plan, 'sh', '-c', (Get-PgSchemaSeedScript -Conn $conn -Schemas $schemas))
+        if ($r.ExitCode -eq 0) { return }
+
+        $cause = ($r.Output -join "`n").Trim()
+        if ($r.ExitCode -ne 3) {
+            throw "No se pudo rehacer la base de planificación:`n$cause"
+        }
+        # Sin ningún esquema todavía en el destino no hay nada que copiar: no es un problema.
+        if ($cause -match 'no matching schemas were found') { return }
+
+        $hint = if ($cause -match 'server version mismatch|aborting because of server version') {
+            ' plan_image debe ser de la misma versión mayor que el destino, o más nueva.'
+        } else { '' }
+        $next = if ($schemas.Count -gt $managed.Count) {
+            "se reintenta solo con los esquemas del despliegue ($($managed -join ', '))."
+        } else { 'se sigue con ella vacía.' }
+        Write-Host "  Aviso: no se pudo copiar a la base de planificación la estructura de $($schemas -join ', ') en '$($Session.Target.Label)'; $next$hint" -ForegroundColor Yellow
+        $cause -split "`n" | ForEach-Object { Write-Host "    $_" -ForegroundColor Yellow }
+        Write-Host ''
     }
 }
 

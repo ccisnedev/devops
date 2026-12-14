@@ -565,3 +565,58 @@ Describe 'Get-PgSchemaToolArgs' {
         { Get-ToolArgs -Action plan -FromPlan } | Should -Throw '*-FromPlan*'
     }
 }
+
+Describe 'Semilla de la base de planificación' {
+
+    It 'copia solo los esquemas del despliegue' {
+        InModuleScope macss-devops {
+            Get-PgSchemaSeedSchema -Config @{ schemas = @(@{ name = 'catalogo' }, @{ name = 'ventas' }) }
+        } | Should -Be @('catalogo', 'ventas')
+    }
+
+    It 'agrega plan_seed_schemas sin repetir' {
+        InModuleScope macss-devops {
+            Get-PgSchemaSeedSchema -Config @{ schemas = @(@{ name = 'catalogo' }, @{ name = 'ventas' }); plan_seed_schemas = @('compartido', 'ventas') }
+        } | Should -Be @('catalogo', 'ventas', 'compartido')
+    }
+
+    It 'la orden de copia limita pg_dump a esos esquemas' {
+        $script = InModuleScope macss-devops { Get-PgSchemaSeedScript -Conn 'host=h dbname=d' -Schemas 'catalogo', 'ventas' }
+        $script | Should -Match 'pg_dump .*--schema=catalogo --schema=ventas '
+        $script | Should -Match 'exit 3'
+    }
+
+    It 'rechaza un nombre de esquema que no es un identificador simple' {
+        $dir = New-PgSchemaFixture -Yaml @"
+database: demo
+image: $script:digest
+schemas:
+  - name: catalogo
+    file: catalogo/main.sql
+plan_seed_schemas:
+  - "x; rm -rf /"
+"@
+        { Read-ConfigIn $dir } | Should -Throw '*no es válido*'
+    }
+}
+
+Describe 'New-PgSchemaSession limpia si falla al levantar' {
+
+    It 'quita lo ya creado cuando no se obtiene el token de Cloud SQL' {
+        InModuleScope macss-devops {
+            Mock Get-Command { $true } -ParameterFilter { $Name -eq 'docker' }
+            Mock Invoke-PgSchemaDocker { [pscustomobject]@{ Output = @('ok'); ExitCode = 0 } }
+            Mock Get-PgSchemaAccessToken { throw 'No se pudo obtener un token' }
+            $before = @(Get-ChildItem ([IO.Path]::GetTempPath()) -Directory -Filter 'macss-pgs-*' | ForEach-Object Name)
+            $src = Join-Path ([IO.Path]::GetTempPath()) ("pgs-src-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            New-Item -ItemType Directory -Path $src | Out-Null
+            $target = @{ Kind = 'cloudsql'; Host = $null; Port = $null; Instance = 'p:r:i'; ServiceAccount = 'sa@p.iam.gserviceaccount.com'; Iam = $true; Label = 'p:r:i'; User = 'u' }
+            { New-PgSchemaSession -Config @{ plan_image = 'postgres:16'; proxy_image = 'proxy' } -Target $target -SourceDir $src } |
+                Should -Throw '*token*'
+            Should -Invoke Invoke-PgSchemaDocker -ParameterFilter { $Arguments[0] -eq 'network' -and $Arguments[1] -eq 'rm' } -Times 1 -Exactly
+            Remove-Item $src -Recurse -Force
+            $after = @(Get-ChildItem ([IO.Path]::GetTempPath()) -Directory -Filter 'macss-pgs-*' | ForEach-Object Name)
+            @($after | Where-Object { $_ -notin $before }) | Should -BeNullOrEmpty
+        }
+    }
+}

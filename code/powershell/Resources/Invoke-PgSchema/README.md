@@ -55,6 +55,7 @@ Claves de `pgschema.yaml`:
 | `image` | sí | Imagen de pgschema con digest (`imagen@sha256:<64 hex>`). Una etiqueta se rechaza. |
 | `schemas` | sí | Lista de `name` y `file`, en orden de dependencia: un esquema que referencia a otro va después. |
 | `plan_image` | no | Imagen del PostgreSQL de planificación. Por omisión `postgres:16`. |
+| `plan_seed_schemas` | no | Esquemas que el despliegue no administra pero sus vistas o funciones leen. Su estructura se copia a la base de planificación; quien despliega debe poder leerlos. |
 | `proxy_image` | no | Imagen del Cloud SQL Auth Proxy. Por omisión una versión fijada en el módulo. |
 | `owner_role` | no | Si se declara, tras aplicar se verifica que ningún objeto tenga otro dueño. |
 | `init` | para `-Bootstrap` | Ruta del script de inicialización. |
@@ -100,12 +101,20 @@ elimina los contenedores y la red. Todo el flujo es igual para una persona y par
 
 1. Levanta la sesión (red, base de planificación, proxy si corresponde) y espera a que el destino responda.
 2. Toma un candado consultivo: si hay otro despliegue sobre la misma base, falla.
-3. Planifica todos los esquemas antes de aplicar el primero. Un esquema que depende de otro que
-   todavía no existe no se puede planificar: queda diferido y su plan se ve al aplicarlo.
-4. Lista aparte los pasos que pueden perder datos o acceso (`DROP`, `DROP COLUMN`, cambio de
+3. Copia a la base de planificación la estructura de los esquemas de `pgschema.yaml` (`schemas`
+   y `plan_seed_schemas`), para que las referencias entre esquemas se resuelvan. No lee ningún
+   otro esquema de la base.
+4. Planifica todos los esquemas antes de aplicar el primero y guarda cada plan con la huella
+   del esquema. Un esquema que depende de otro que todavía no existe no se puede planificar:
+   queda diferido.
+5. Lista aparte los pasos que pueden perder datos o acceso (`DROP`, `DROP COLUMN`, cambio de
    tipo, `REVOKE`, `TRUNCATE`, `DELETE FROM`). La lista es informativa y no frena nada: el control
    es la revisión del plan real.
-5. Pide confirmación (salvo `-AutoApprove`) y aplica esquema por esquema en el orden declarado.
+6. Pide confirmación (salvo `-AutoApprove`) y aplica esquema por esquema, en el orden declarado,
+   el plan guardado: lo aplicado es lo mostrado. Si un esquema cambió en el destino después de
+   planificar, pgschema rechaza su plan, a ese esquema no se le aplica nada y hay que repetir la orden.
+7. Al llegar a un esquema diferido, lo planifica, muestra su plan y sus pasos de riesgo, y pide
+   confirmación de nuevo (salvo `-AutoApprove`). Si se rechaza, termina y dice qué quedó aplicado.
 
 ## Qué verifica después de aplicar
 
