@@ -54,8 +54,25 @@ tiene el candado, el cmdlet falla con un mensaje que lo dice.
 Se planifican todos los esquemas antes de aplicar el primero, para que un error del último no
 aparezca con los anteriores ya aplicados. Un esquema con claves foráneas hacia otro que todavía
 no existe no se puede planificar. Si falla el plan de un esquema que no es el primero con
-cambios pendientes, queda **diferido**: se informa y su plan real se ve en el momento de aplicarlo.
-Si falla el primero, es un error.
+cambios pendientes, queda **diferido**: se informa en el plan general. Al llegar su turno, con lo
+anterior ya aplicado, se planifica, se muestra su plan con sus pasos de riesgo y se pide
+confirmación como para cualquier otro (`-AutoApprove` la omite). Si se rechaza, el cmdlet termina
+y dice qué esquemas quedaron aplicados. Si falla el primero, es un error.
+
+### 4 bis. `-Apply` ejecuta el plan que mostró
+
+Cada `pgschema plan` guarda además el plan en JSON (`--output-json`), que incluye la huella del
+esquema en el destino. `-Apply` ejecuta ese archivo (`pgschema apply --plan`) en lugar de volver a
+planificar desde los archivos. Dos consecuencias:
+
+- lo aplicado es lo mostrado y confirmado, sentencia por sentencia;
+- si el esquema cambió entre el plan y su aplicación, pgschema rechaza el plan por la huella. El
+  cmdlet se detiene, dice que a ese esquema no se le aplicó nada y pide repetir la orden.
+
+La huella es por esquema: aplicar un esquema anterior no invalida el plan guardado de los
+siguientes. Los planes viven en una carpeta temporal de la sesión, fuera de la copia de trabajo, y
+se borran al terminar. No hay modo para aplicar un plan de una ejecución anterior: el plan es
+instantáneo y cada `-Apply` genera el suyo.
 
 ### 5. Lista informativa de pasos de riesgo, sin freno
 

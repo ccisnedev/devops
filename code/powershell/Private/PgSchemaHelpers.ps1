@@ -199,6 +199,7 @@ function New-PgSchemaSession {
         Config     = $Config
         Target     = $Target
         Stage      = Join-Path ([IO.Path]::GetTempPath()) $id
+        Plans      = Join-Path ([IO.Path]::GetTempPath()) "$id-plans"
         PlanPass   = [guid]::NewGuid().ToString('N')
         TargetHost = $Target.Host
         TargetPort = $Target.Port
@@ -206,6 +207,7 @@ function New-PgSchemaSession {
 
     # Copia de trabajo sin env files: lo único que no debe entrar a un contenedor.
     New-Item -ItemType Directory -Path $session.Stage -Force | Out-Null
+    New-Item -ItemType Directory -Path $session.Plans -Force | Out-Null
     Get-ChildItem -LiteralPath $SourceDir -Force |
         Where-Object { $_.Name -notlike '.env*' -and $_.Name -ne '.git' } |
         Copy-Item -Destination $session.Stage -Recurse -Force
@@ -272,8 +274,10 @@ function Remove-PgSchemaSession {
         Invoke-PgSchemaDocker -Arguments @('rm', '-f', '-v', $c) | Out-Null
     }
     Invoke-PgSchemaDocker -Arguments @('network', 'rm', $Session.Network) | Out-Null
-    if ($Session.Stage -and (Test-Path -LiteralPath $Session.Stage)) {
-        Remove-Item -LiteralPath $Session.Stage -Recurse -Force -ErrorAction SilentlyContinue
+    foreach ($dir in @($Session.Stage, $Session.Plans) | Where-Object { $_ }) {
+        if (Test-Path -LiteralPath $dir) {
+            Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -316,7 +320,8 @@ function Test-PgSchemaConnectionError {
     .DESCRIPTION
         pgschema abre varias conexiones por esquema. Con una red inestable o un túnel que
         reinicia una conexión, una de ellas falla antes de que la herramienta haga nada; en ese
-        caso repetir la orden es seguro, también para apply, que vuelve a planificar. Un corte a
+        caso repetir la orden es seguro, también para apply: aplica el plan guardado, y pgschema
+        lo rechaza por su huella si el esquema ya no está como cuando se planificó. Un corte a
         mitad de una sentencia no entra aquí: no se sabe qué alcanzó a ejecutarse.
     #>
     [CmdletBinding()]
@@ -358,6 +363,63 @@ function Sync-PgSchemaPlanDatabase {
     }
 }
 
+function Get-PgSchemaToolArgs {
+    <#
+    .SYNOPSIS
+        Argumentos de pgschema para planificar o aplicar un esquema.
+    .DESCRIPTION
+        Con -SavePlan, plan guarda además el plan en JSON, con la huella del esquema.
+        Con -FromPlan, apply ejecuta ese plan guardado en lugar de volver a planificar
+        desde los archivos: aplica lo mismo que se mostró, y pgschema lo rechaza si el
+        esquema cambió desde entonces.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param(
+        [Parameter(Mandatory)]$Session,
+        [Parameter(Mandatory)][ValidateSet('plan', 'apply')][string]$Action,
+        [Parameter(Mandatory)]$SchemaEntry,
+        [string[]]$ExtraArgs = @(),
+        [switch]$SavePlan,
+        [switch]$FromPlan
+    )
+
+    if ($SavePlan -and $Action -ne 'plan')  { throw '-SavePlan solo vale para plan.' }
+    if ($FromPlan -and $Action -ne 'apply') { throw '-FromPlan solo vale para apply.' }
+
+    $sslmode  = if ($Session.Proxy) { 'disable' } else { 'prefer' }
+    $toolArgs = @($Action,
+        '--host', $Session.TargetHost, '--port', $Session.TargetPort,
+        '--db', $Session.Config.database, '--user', $Session.Target.User, '--sslmode', $sslmode,
+        '--schema', $SchemaEntry.name)
+    if ($FromPlan) {
+        $toolArgs += '--plan', $script:PgSchemaPlanPath
+    }
+    else {
+        $toolArgs += '--file', ($SchemaEntry.file -replace '\\', '/'),
+            '--plan-host', $Session.Plan, '--plan-port', '5432', '--plan-db', 'plan',
+            '--plan-user', 'postgres', '--plan-sslmode', 'disable'
+    }
+    if ($SavePlan) { $toolArgs += '--output-json', $script:PgSchemaPlanPath }
+    return [string[]]($toolArgs + '--no-color' + $ExtraArgs)
+}
+
+# Ruta del plan dentro del contenedor de pgschema. En /tmp porque la imagen no corre como root.
+$script:PgSchemaPlanPath = '/tmp/plan.json'
+
+function Test-PgSchemaFingerprintMismatch {
+    <#
+    .SYNOPSIS
+        $true si pgschema rechazó un plan guardado porque el esquema cambió después de planificar.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([AllowNull()][AllowEmptyCollection()][string[]]$Output)
+
+    if (-not $Output) { return $false }
+    return [bool](($Output -join "`n") -match 'fingerprint mismatch')
+}
+
 function Invoke-PgSchemaTool {
     <#
     .SYNOPSIS
@@ -365,6 +427,8 @@ function Invoke-PgSchemaTool {
     .DESCRIPTION
         Si pgschema no logra abrir la conexión con el destino, repite la orden hasta
         -MaxAttempts veces antes de devolver el fallo.
+        Con -PlanFile, plan deja en esa ruta del anfitrión el plan en JSON, y apply
+        ejecuta el plan de esa ruta en lugar de volver a planificar.
     #>
     [CmdletBinding()]
     param(
@@ -372,17 +436,18 @@ function Invoke-PgSchemaTool {
         [Parameter(Mandatory)][ValidateSet('plan', 'apply')][string]$Action,
         [Parameter(Mandatory)]$SchemaEntry,
         [string[]]$ExtraArgs = @(),
+        [string]$PlanFile,
         [ValidateRange(1, 10)][int]$MaxAttempts = 4,
         [ValidateRange(0, 120)][int]$RetryDelaySeconds = 5
     )
 
-    $sslmode  = if ($Session.Proxy) { 'disable' } else { 'prefer' }
-    $toolArgs = @($Action,
-        '--host', $Session.TargetHost, '--port', $Session.TargetPort,
-        '--db', $Session.Config.database, '--user', $Session.Target.User, '--sslmode', $sslmode,
-        '--schema', $SchemaEntry.name, '--file', ($SchemaEntry.file -replace '\\', '/'),
-        '--plan-host', $Session.Plan, '--plan-port', '5432', '--plan-db', 'plan',
-        '--plan-user', 'postgres', '--plan-sslmode', 'disable', '--no-color') + $ExtraArgs
+    $savePlan = [bool]$PlanFile -and $Action -eq 'plan'
+    $fromPlan = [bool]$PlanFile -and $Action -eq 'apply'
+    if ($fromPlan -and -not (Test-Path -LiteralPath $PlanFile)) {
+        throw "No existe el plan guardado de '$($SchemaEntry.name)': $PlanFile"
+    }
+    $toolArgs = Get-PgSchemaToolArgs -Session $Session -Action $Action -SchemaEntry $SchemaEntry `
+        -ExtraArgs $ExtraArgs -SavePlan:$savePlan -FromPlan:$fromPlan
 
     $environment = @{ PGPASSWORD = [string]$Session.Target.Password; PGSCHEMA_PLAN_PASSWORD = $Session.PlanPass }
     for ($attempt = 1; ; $attempt++) {
@@ -394,7 +459,18 @@ function Invoke-PgSchemaTool {
         try {
             $cp = Invoke-PgSchemaDocker -Arguments @('cp', (Join-Path $Session.Stage '.'), "${cid}:/work")
             if ($cp.ExitCode -ne 0) { throw "No se pudieron copiar los archivos al contenedor de pgschema: $($cp.Output -join ' ')" }
+            if ($fromPlan) {
+                $cp = Invoke-PgSchemaDocker -Arguments @('cp', $PlanFile, "${cid}:$script:PgSchemaPlanPath")
+                if ($cp.ExitCode -ne 0) { throw "No se pudo copiar el plan guardado al contenedor de pgschema: $($cp.Output -join ' ')" }
+            }
             $result = Invoke-PgSchemaDocker -Arguments @('start', '-a', $cid)
+            if ($savePlan -and $result.ExitCode -eq 0) {
+                if (Test-Path -LiteralPath $PlanFile) { Remove-Item -LiteralPath $PlanFile -Force }
+                $cp = Invoke-PgSchemaDocker -Arguments @('cp', "${cid}:$script:PgSchemaPlanPath", $PlanFile)
+                if ($cp.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $PlanFile)) {
+                    throw "No se pudo guardar el plan de '$($SchemaEntry.name)': $($cp.Output -join ' ')"
+                }
+            }
         }
         finally {
             Invoke-PgSchemaDocker -Arguments @('rm', '-f', $cid) | Out-Null
@@ -407,6 +483,22 @@ function Invoke-PgSchemaTool {
         Write-Host "  No se pudo abrir la conexión con el destino (intento $attempt de $MaxAttempts). Se repite en $RetryDelaySeconds s." -ForegroundColor Yellow
         Start-Sleep -Seconds $RetryDelaySeconds
     }
+}
+
+function Write-PgSchemaRiskyStep {
+    <#
+    .SYNOPSIS
+        Muestra juntos los pasos de un plan que pueden perder datos o acceso.
+    #>
+    [CmdletBinding()]
+    param([AllowEmptyCollection()][object[]]$Risky = @())
+
+    if ($Risky.Count -eq 0) { return }
+    Write-Host "  ─── Pasos que pueden perder datos o acceso: $($Risky.Count) ───" -ForegroundColor Red
+    foreach ($x in $Risky) {
+        Write-Host "  [$($x.Esquema)] $($x.Motivo): $($x.Sentencia)" -ForegroundColor Red
+    }
+    Write-Host ''
 }
 
 function Test-PgSchemaPlanEmpty {

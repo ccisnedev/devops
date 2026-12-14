@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [8.1.3] - 2026-12-14
+
+### Fixed
+
+- `Invoke-PgSchema -Apply`: aplica exactamente el plan que mostró. Cada plan se guarda en JSON con la huella del esquema y `apply` ejecuta ese archivo en lugar de volver a planificar; si el esquema cambió entre el plan y su aplicación, pgschema lo rechaza y el cmdlet lo informa sin tocar ese esquema (#119).
+- `Invoke-PgSchema -Apply`: un esquema diferido muestra su plan, lista sus pasos de riesgo y pide confirmación antes de aplicarse (con `-AutoApprove` sigue sin preguntar). Antes se aplicaba sin mostrar nada (#118).
+- `Invoke-PgSchema`: el reintento por fallo al abrir la conexión ya no puede repetir un `apply` sobre un esquema que cambió: lo impide la huella del plan guardado.
+
 ## [8.1.2] - 2026-12-10
 
 ### Fixed
