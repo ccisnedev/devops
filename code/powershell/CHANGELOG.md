@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [8.1.4] - 2026-12-14
+
+### Fixed
+
+- `Invoke-PgSchema`: la copia a la base de planificación se limita a los esquemas de `pgschema.yaml`. Desde 8.1.2 copiaba toda la base y el despliegue fallaba si no podía leer un esquema ajeno (#133).
+- `Invoke-PgSchema`: si la copia falla, avisa con la causa real y sigue (primero solo con los esquemas propios, después con la base de planificación vacía) en lugar de abortar culpando a `plan_image`.
+- `Invoke-PgSchema`: cualquier fallo al levantar la sesión (token de Cloud SQL, proxy, base de planificación) limpia los contenedores, la red y los temporales que ya había creado (#121).
+
+### Added
+
+- `pgschema.yaml`: `plan_seed_schemas`, lista opcional de esquemas no administrados cuya estructura se copia a la base de planificación.
+
 ## [8.1.3] - 2026-12-14
 
 ### Fixed
