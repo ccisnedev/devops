@@ -128,15 +128,51 @@ function Get-CloudRunRevisionName {
         [Parameter(Mandatory)][string]$Service,
         [Parameter(Mandatory)][string]$Version,
         [Parameter(Mandatory)][string]$ShortSha,
-        [Parameter(Mandatory)][string]$ConfigYaml
+        [Parameter(Mandatory)][string]$ConfigYaml,
+        # Huella de lo que no está en commit (Get-CloudRunDirtyFingerprint). Con el árbol
+        # limpio va vacía y el nombre es el mismo de siempre.
+        [string]$DirtyFingerprint
     )
-    $bytes = [Text.Encoding]::UTF8.GetBytes(($ConfigYaml -replace "`r`n", "`n"))
+    $text = $ConfigYaml -replace "`r`n", "`n"
+    if ($DirtyFingerprint) { $text += "`n# sin commit: $DirtyFingerprint" }
+    $bytes = [Text.Encoding]::UTF8.GetBytes($text)
     $hash  = ([BitConverter]::ToString([Security.Cryptography.SHA256]::HashData($bytes)) -replace '-', '').Substring(0, 6).ToLower()
     $name  = ("$Service-v$Version-$ShortSha-$hash").ToLower() -replace '[^a-z0-9-]', '-'
     if ($name.Length -gt 63) {
         throw "El nombre de revisión '$name' supera los 63 caracteres que admite Cloud Run."
     }
     return $name
+}
+
+function Get-CloudRunDirtyFingerprint {
+    <#
+    .SYNOPSIS
+        Huella del contenido sin commit de una carpeta: cambios sobre HEAD y archivos sin seguimiento.
+    .DESCRIPTION
+        Con -AllowDirty el commit no cubre el código que se despliega. Esta huella entra
+        en el nombre de la revisión, para que cada contenido distinto dé una revisión
+        distinta y el mismo contenido dé la misma. Mismo alcance que la comprobación de
+        árbol limpio: el subárbol de -Path.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Path)
+
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        $parts = @()
+        $diff  = & git -C $Path diff HEAD --binary --no-color -- . 2>$null
+        $parts += ($diff -join "`n")
+        $untracked = @(& git -C $Path ls-files --others --exclude-standard -- . 2>$null) | Sort-Object
+        foreach ($file in $untracked) {
+            $full = Join-Path $Path $file
+            $hash = if (Test-Path -LiteralPath $full -PathType Leaf) { (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash } else { '' }
+            $parts += "$file $hash"
+        }
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($parts -join "`n"))
+        return ([BitConverter]::ToString($sha256.ComputeHash($bytes)) -replace '-', '').ToLower()
+    }
+    finally { $sha256.Dispose() }
 }
 
 function Invoke-CloudRunGcloud {
@@ -205,16 +241,22 @@ function ConvertTo-CloudRunTrafficYaml {
     .DESCRIPTION
         Conserva el reparto vivo tal como está y agrega la candidata con 0 % y su
         etiqueta. En el primer despliegue no hay a quién dejarle el tráfico: la
-        revisión nueva recibe el 100 %.
+        revisión nueva recibe el 100 %. Las etiquetas que no son del cmdlet (por
+        ejemplo `beta` o `qa`, que dan URLs estables) se conservan en su revisión.
     #>
     [CmdletBinding()]
     param([AllowEmptyCollection()][hashtable[]]$Live, [Parameter(Mandatory)][string]$Candidate)
 
     $serving = @($Live | Where-Object { $_.Percent -gt 0 -and $_.Revision -ne $Candidate })
+    # `services replace` reescribe el bloque entero: lo que no se escriba aquí, se pierde.
+    $foreign = @()
+    foreach ($t in @($Live | Where-Object { $_.Tag -and $_.Tag -notin $script:CloudRunCandidateTag, $script:CloudRunPreviousTag })) {
+        $foreign += "    - revisionName: $($t.Revision)", '      percent: 0', "      tag: $($t.Tag)"
+    }
     $lines = @('  traffic:')
     if ($serving.Count -eq 0) {
         $lines += "    - revisionName: $Candidate", '      percent: 100', "      tag: $($script:CloudRunCandidateTag)"
-        return ($lines -join "`n")
+        return (($lines + $foreign) -join "`n")
     }
     foreach ($t in $serving) {
         $lines += "    - revisionName: $($t.Revision)", "      percent: $($t.Percent)"
@@ -232,7 +274,7 @@ function ConvertTo-CloudRunTrafficYaml {
     if (($sum + $own) -ne 100) {
         throw "El reparto de tráfico vivo no suma 100 % ($($sum + $own) %). Revise el servicio antes de desplegar."
     }
-    return ($lines -join "`n")
+    return (($lines + $foreign) -join "`n")
 }
 
 function Get-CloudRunIdentityToken {

@@ -158,7 +158,13 @@ function Publish-CloudRun {
     $version = Get-CloudRunVersion -Path $config.version_file -Pattern $config.version_pattern
     $sha = (& git rev-parse --short=7 HEAD 2>$null | Out-String).Trim()
     if (-not $sha) { throw 'Publish-CloudRun necesita un repositorio git con al menos un commit.' }
-    if (-not $clean) { $sha = "$sha-dirty" }
+    # Sin commit, el commit no dice qué código va: la huella de lo no confirmado entra en
+    # el nombre de la revisión, para que un cambio nuevo no se tome por ya desplegado.
+    $dirty = ''
+    if (-not $clean) {
+        $sha   = "$sha-dirty"
+        $dirty = Get-CloudRunDirtyFingerprint -Path (Get-Location).Path
+    }
 
     $values = @{}
     foreach ($k in $envVars.Keys) { $values[$k] = $envVars[$k] }
@@ -170,7 +176,7 @@ function Publish-CloudRun {
 
     # Huella de la configuración: el YAML generado sin imagen ni nombre de revisión.
     $configYaml = Expand-CloudRunTemplate -Template $template -Values ($values + @{ IMAGE = '__IMAGE__'; REVISION = '__REVISION__' })
-    $revision   = Get-CloudRunRevisionName -Service $service -Version $version -ShortSha $sha -ConfigYaml $configYaml
+    $revision   = Get-CloudRunRevisionName -Service $service -Version $version -ShortSha $sha -ConfigYaml $configYaml -DirtyFingerprint $dirty
     $imageTag   = "$($target.Repository)/${service}:$version-$sha"
 
     $exists = (Invoke-CloudRunGcloud -Target $target -Arguments @(

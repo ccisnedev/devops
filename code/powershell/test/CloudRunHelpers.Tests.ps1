@@ -393,3 +393,78 @@ Describe 'ConvertFrom-CloudRunResponseContent' {
         Convert-Body $null | Should -Be ''
     }
 }
+
+Describe 'Publish-CloudRun con cambios sin commit (#122)' {
+
+    BeforeAll {
+        $script:repo = Join-Path ([IO.Path]::GetTempPath()) ("cr-dirty-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        New-Item -ItemType Directory -Path $script:repo | Out-Null
+        Push-Location $script:repo
+        git init -q . 2>$null
+        git config user.email prueba@ejemplo.test; git config user.name prueba; git config core.autocrlf false
+        Set-Content index.js 'v1'
+        git add -A; git commit -q -m inicial
+        Pop-Location
+        function Get-Dirty { InModuleScope macss-devops -Parameters @{ P = $script:repo } { param($P) Get-CloudRunDirtyFingerprint -Path $P } }
+        function Get-Name { param([string]$Dirty) InModuleScope macss-devops -Parameters @{ D = $Dirty } { param($D) Get-CloudRunRevisionName -Service svc -Version 1.0.0 -ShortSha abc1234-dirty -ConfigYaml 'a: 1' -DirtyFingerprint $D } }
+    }
+    AfterAll { Remove-Item -LiteralPath $script:repo -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'cada contenido sin commit da una revisión distinta, y el mismo contenido la misma' {
+        Set-Content (Join-Path $script:repo 'index.js') 'v2'
+        $v2 = Get-Dirty
+        Get-Dirty | Should -Be $v2
+        Set-Content (Join-Path $script:repo 'index.js') 'v3'
+        $v3 = Get-Dirty
+        $v3 | Should -Not -Be $v2
+        Get-Name $v3 | Should -Not -Be (Get-Name $v2)
+        Get-Name $v2 | Should -Be (Get-Name $v2)
+    }
+
+    It 'un archivo sin seguimiento también cambia la huella, y su contenido cuenta' {
+        $before = Get-Dirty
+        Set-Content (Join-Path $script:repo 'nuevo.js') 'a'
+        $withA = Get-Dirty
+        $withA | Should -Not -Be $before
+        Set-Content (Join-Path $script:repo 'nuevo.js') 'b'
+        Get-Dirty | Should -Not -Be $withA
+    }
+
+    It 'sin huella el nombre es el de siempre' {
+        $plain = InModuleScope macss-devops { Get-CloudRunRevisionName -Service svc -Version 1.0.0 -ShortSha abc1234 -ConfigYaml 'a: 1' }
+        InModuleScope macss-devops { Get-CloudRunRevisionName -Service svc -Version 1.0.0 -ShortSha abc1234 -ConfigYaml 'a: 1' -DirtyFingerprint '' } | Should -Be $plain
+    }
+}
+
+Describe 'ConvertTo-CloudRunTrafficYaml conserva las etiquetas ajenas (#124)' {
+
+    BeforeAll {
+        function ConvertTo-TrYaml2 {
+            param([hashtable[]]$Live = @(), [string]$Candidate = 'svc-r2')
+            InModuleScope macss-devops -Parameters @{ L = $Live; C = $Candidate } { param($L, $C) ConvertTo-CloudRunTrafficYaml -Live $L -Candidate $C }
+        }
+        function Parse-Traffic2 { param([string]$Yaml) @((ConvertFrom-Yaml ($Yaml -replace '(?m)^  ', '')).traffic) }
+    }
+
+    It 'conserva una etiqueta ajena en la revisión que atiende' {
+        $t = @(Parse-Traffic2 (ConvertTo-TrYaml2 -Live @(@{ Revision = 'svc-r1'; Percent = 100; Tag = 'beta' })))
+        ($t | Where-Object { $_.tag -eq 'beta' }).revisionName | Should -Be 'svc-r1'
+        ($t | Where-Object { $_.tag -eq 'beta' }).percent | Should -Be 0
+        ($t | ForEach-Object { [int]$_.percent } | Measure-Object -Sum).Sum | Should -Be 100
+        ($t | Where-Object { $_.tag -eq 'candidata' }).revisionName | Should -Be 'svc-r2'
+    }
+
+    It 'conserva una etiqueta ajena en una revisión sin tráfico' {
+        $live = @(@{ Revision = 'svc-r1'; Percent = 100; Tag = $null }, @{ Revision = 'svc-r0'; Percent = 0; Tag = 'qa' })
+        $t = @(Parse-Traffic2 (ConvertTo-TrYaml2 -Live $live))
+        ($t | Where-Object { $_.tag -eq 'qa' }).revisionName | Should -Be 'svc-r0'
+    }
+
+    It 'no duplica las etiquetas propias' {
+        $live = @(@{ Revision = 'svc-r1'; Percent = 100; Tag = $null }, @{ Revision = 'svc-r0'; Percent = 0; Tag = 'anterior' }, @{ Revision = 'svc-rx'; Percent = 0; Tag = 'candidata' })
+        $t = @(Parse-Traffic2 (ConvertTo-TrYaml2 -Live $live))
+        @($t | Where-Object { $_.tag -eq 'anterior' }).Count | Should -Be 1
+        @($t | Where-Object { $_.tag -eq 'candidata' }).Count | Should -Be 1
+        ($t | Where-Object { $_.tag -eq 'candidata' }).revisionName | Should -Be 'svc-r2'
+    }
+}

@@ -34,7 +34,8 @@ Los modos son excluyentes. `-Traffic` solo existe con `-Apply`.
   (`roles/iam.serviceAccountTokenCreator`). Toda llamada a Google Cloud suplanta
   `DEPLOY_SERVICE_ACCOUNT`, así que una persona y un job de CI actúan con la misma identidad.
 - **git**, con al menos un commit. Lo que se despliega debe ser un commit; con cambios sin
-  commit `-Apply` falla salvo `-AllowDirty`, y el nombre de la revisión lleva `-dirty`.
+  commit `-Apply` falla salvo `-AllowDirty`. En ese caso el nombre de la revisión lleva `-dirty`
+  y su huella incluye el contenido sin commit: cada cambio da una revisión distinta.
 - Módulo `powershell-yaml`.
 
 ## Archivos del proyecto
@@ -89,7 +90,8 @@ Cloud Run admite 63 caracteres como máximo; si el nombre los supera, el cmdlet 
 2. Pide confirmación (salvo `-AutoApprove`).
 3. Construye la imagen, la sube con credenciales de la cuenta suplantada (en una configuración de
    Docker temporal) y la cita por digest.
-4. Crea la revisión **sin tráfico**, con la etiqueta `candidata`. Conserva el reparto vivo. En el
+4. Crea la revisión **sin tráfico**, con la etiqueta `candidata`. Conserva el reparto vivo y las
+   etiquetas que no son del cmdlet (por ejemplo `beta`), con sus URLs. En el
    primer despliegue de un servicio no hay a quién dejar el tráfico: la primera revisión recibe el 100 %.
 5. Verifica la candidata por su URL de etiqueta con un token de identidad cuya audiencia es la
    URL principal del servicio.
