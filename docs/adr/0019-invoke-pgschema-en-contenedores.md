@@ -103,10 +103,21 @@ ve: índices inválidos y objetos con un dueño distinto de `owner_role`.
 
 ### 7. Taxonomía y retiros
 
-Los modos son `-Init` (copia las plantillas, sin acción remota, según ADR 0002), `-Bootstrap`
-(ejecuta `init.sql` con el administrador: roles, dueños, esquemas y permisos de esquema, que
-pgschema no gestiona), `-Plan` y `-Apply`. Son excluyentes; `-AutoApprove` guarda `-Bootstrap` y
-`-Apply`.
+Los modos son `-Init` (copia las plantillas, sin acción remota, según ADR 0002), `-Plan` y
+`-Apply`. Son excluyentes; `-AutoApprove` guarda `-Apply`.
+
+`-Bootstrap` modifica a `-Plan` y a `-Apply`: en lugar de los esquemas, trabaja sobre `init.sql`
+con el administrador (roles, dueños, esquemas y permisos de esquema, que pgschema no gestiona).
+Hasta la 8.1.5 era un modo propio que aplicaba directamente, la única acción remota sin plan.
+Desde la 9.0.0:
+
+- el script corre en una sola transacción que abre el cmdlet. `-Bootstrap -Plan` la deshace (un
+  ensayo real, porque el script lo ejecuta psql y no hay diferencia que calcular) y
+  `-Bootstrap -Apply` la confirma, con el candado de despliegue tomado;
+- un script con control de transacciones propio o con `\connect` se rechaza antes de conectar;
+- `-Bootstrap` solo falla nombrando las dos formas (ADR 0012: el retiro falla con mensaje claro);
+- las `init_vars` viajan por el entorno del proceso y el script las recibe con `\getenv`, para
+  que ninguna contraseña quede en la línea de órdenes; la salida las muestra como `***`.
 
 Se retiran `-Dump`, `-Script` y la ejecución por WSL **sin andamiaje**: no se deja un parámetro
 que falle con instrucciones. La búsqueda de uso real no encontró llamadores, y conforme al ADR

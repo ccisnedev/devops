@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [9.0.0] - 2026-12-14
+
+### Changed (breaking)
+
+- `Invoke-PgSchema -Bootstrap` ya no aplica por sí solo: modifica a `-Plan` y a `-Apply`. `-Bootstrap -Plan` ensaya el script de inicialización (lo ejecuta, muestra cada sentencia y lo deshace) y `-Bootstrap -Apply` lo aplica. `-Bootstrap` solo falla indicando las dos formas (#125).
+- `Invoke-PgSchema -Bootstrap`: el script corre en una sola transacción que abre el cmdlet. Un script con `BEGIN`, `COMMIT`, `ROLLBACK` o `\connect` propios se rechaza antes de conectar.
+- `Invoke-PgSchema` sin modo ejecuta `-Plan`, que ya estaba documentado como modo por omisión; antes pedía el parámetro.
+
+### Fixed
+
+- `Invoke-PgSchema -Bootstrap`: los valores de `init_vars` (contraseñas en DEV) ya no van en la línea de órdenes de `docker` y `psql`: viajan por el entorno y el script los recibe con `\getenv`. `init.sql` no cambia. Requiere psql 15 o superior en `plan_image` (#120).
+- `Invoke-PgSchema -Bootstrap -Apply` toma el candado de despliegue.
+
 ## [8.1.5] - 2026-12-14
 
 ### Fixed

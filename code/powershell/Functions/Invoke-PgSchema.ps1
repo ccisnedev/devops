@@ -9,7 +9,8 @@
         a mano y en CI: lo único que cambia entre ambientes es el env file.
 
             Invoke-PgSchema -Init
-            Invoke-PgSchema -Bootstrap -EnvFile .env.production
+            Invoke-PgSchema -Bootstrap -Plan  -EnvFile .env.production
+            Invoke-PgSchema -Bootstrap -Apply -EnvFile .env.production [-AutoApprove]
             Invoke-PgSchema -Plan      -EnvFile .env.production
             Invoke-PgSchema -Apply     -EnvFile .env.production [-AutoApprove]
 
@@ -36,9 +37,11 @@
         sobrescribe los que existan y no hace ninguna acción remota (ADR 0002).
 
     .PARAMETER Bootstrap
-        Ejecuta el script de inicialización (clave `init` de pgschema.yaml) con el
-        administrador de la instancia: roles, dueños, esquemas y permisos de esquema,
-        que pgschema no gestiona. Idempotente.
+        Con -Plan o -Apply, trabaja sobre el script de inicialización (clave `init` de
+        pgschema.yaml) en lugar de los esquemas: roles, dueños, esquemas y permisos de
+        esquema, que pgschema no gestiona. Entra con el administrador de la instancia y
+        ejecuta el script en una sola transacción. -Bootstrap -Plan es un ensayo: lo
+        ejecuta, muestra cada sentencia y lo deshace. -Bootstrap -Apply lo confirma.
 
     .PARAMETER Plan
         Muestra qué cambiaría en cada esquema. No modifica nada.
@@ -66,10 +69,13 @@
         [Parameter(Mandatory, ParameterSetName = 'Init')]
         [switch]$Init,
 
-        [Parameter(Mandatory, ParameterSetName = 'Bootstrap')]
+        [Parameter(ParameterSetName = 'Plan')]
+        [Parameter(ParameterSetName = 'Apply')]
         [switch]$Bootstrap,
 
-        [Parameter(Mandatory, ParameterSetName = 'Plan')]
+        # No es obligatorio: Plan es el modo por omisión. Con -Bootstrap sí hay que
+        # escribirlo, para que nadie ensaye o aplique sin decirlo.
+        [Parameter(ParameterSetName = 'Plan')]
         [switch]$Plan,
 
         [Parameter(Mandatory, ParameterSetName = 'Apply')]
@@ -79,12 +85,10 @@
         [Parameter(ParameterSetName = 'Apply')]
         [string]$Schema,
 
-        [Parameter(ParameterSetName = 'Bootstrap')]
         [Parameter(ParameterSetName = 'Plan')]
         [Parameter(ParameterSetName = 'Apply')]
         [string]$EnvFile = '.env',
 
-        [Parameter(ParameterSetName = 'Bootstrap')]
         [Parameter(ParameterSetName = 'Apply')]
         [switch]$AutoApprove
     )
@@ -95,8 +99,15 @@
     if ($Init) {
         Copy-MacssScaffold -Cmdlet 'Invoke-PgSchema' -Files 'pgschema.yaml', 'pgschema.toml', 'init.sql', '.env.example'
         Write-Host ''
-        Write-Host '  Siguiente paso: complete pgschema.yaml e init.sql, copie .env.example a .env y ejecute -Bootstrap.' -ForegroundColor Cyan
+        Write-Host '  Siguiente paso: complete pgschema.yaml e init.sql, copie .env.example a .env y ejecute -Bootstrap -Plan.' -ForegroundColor Cyan
         return
+    }
+
+    if ($Bootstrap -and -not $Plan -and -not $Apply) {
+        throw '-Bootstrap va con -Plan o con -Apply: "Invoke-PgSchema -Bootstrap -Plan" ensaya el script de inicialización y lo deshace; "Invoke-PgSchema -Bootstrap -Apply" lo aplica.'
+    }
+    if ($Bootstrap -and $Schema) {
+        throw '-Bootstrap no acepta -Schema: el script de inicialización es uno para toda la base.'
     }
 
     $config = Read-PgSchemaConfig
@@ -121,37 +132,70 @@
     Write-Host "  Destino:  $($target.Label)  (desde '$EnvFile')" -ForegroundColor Cyan
     Write-Host "  Base:     $($config.database)" -ForegroundColor Cyan
     Write-Host "  Usuario:  $($target.User)" -ForegroundColor Cyan
-    if ($mode -ne 'Bootstrap') { Write-Host "  Esquemas: $($schemas.name -join ', ')" -ForegroundColor Cyan }
-    Write-Host "  Modo:     $($mode.ToUpper())" -ForegroundColor $(if ($mode -eq 'Plan') { 'Cyan' } else { 'Yellow' })
+    if (-not $Bootstrap) { Write-Host "  Esquemas: $($schemas.name -join ', ')" -ForegroundColor Cyan }
+    $modeText = if ($Bootstrap) { "BOOTSTRAP $($mode.ToUpper())" } else { $mode.ToUpper() }
+    Write-Host "  Modo:     $modeText" -ForegroundColor $(if ($mode -eq 'Plan') { 'Cyan' } else { 'Yellow' })
     Write-Host ''
 
     $session = $null
     try {
-        if ($mode -eq 'Bootstrap') {
+        if ($Bootstrap) {
             if (-not $config.init) { throw "pgschema.yaml no declara 'init' (el script de inicialización)." }
             if (-not (Test-Path -LiteralPath $config.init)) { throw "No existe el script de inicialización '$($config.init)'." }
-            if (-not (Confirm-MacssChange -Action "Inicializar '$($config.database)' en '$($target.Label)' con $($config.init)" -AutoApprove:$AutoApprove)) {
+
+            # El script corre en una sola transacción: no puede traer la suya.
+            $problems = @(Get-PgSchemaInitScriptProblem -Lines (Get-Content -LiteralPath $config.init))
+            if ($problems.Count -gt 0) {
+                throw "'$($config.init)' no puede correr dentro de la transacción de -Bootstrap:`n  $($problems -join "`n  ")`nQuite esas líneas: -Bootstrap abre la transacción, y -Plan la deshace o -Apply la confirma."
+            }
+            $vars = @(Get-PgSchemaInitVariable -Config $config -EnvVars $envVars)
+
+            if ($mode -eq 'Apply' -and -not (Confirm-MacssChange -Action "Inicializar '$($config.database)' en '$($target.Label)' con $($config.init)" -AutoApprove:$AutoApprove)) {
                 Write-Host '  Cancelado.' -ForegroundColor Yellow
                 return
             }
 
             $session = New-PgSchemaSession -Config $config -Target $target -SourceDir (Get-Location).Path
-            $cp = Invoke-PgSchemaDocker -Arguments @('cp', (Join-Path $session.Stage $config.init), "$($session.Plan):/tmp/init.sql")
-            if ($cp.ExitCode -ne 0) { throw "No se pudo copiar $($config.init): $($cp.Output -join ' ')" }
+            if ($mode -eq 'Apply') { Lock-PgSchemaDeploy -Session $session }
 
-            # Variables de psql que el script recibe, tomadas del env file. Las que el
-            # ambiente no define no se pasan (por ejemplo, las contraseñas en la nube).
-            $vars = @()
-            if ($config.init_vars) {
-                foreach ($name in $config.init_vars.Keys) {
-                    $value = $envVars[$config.init_vars[$name]]
-                    if ($value) { $vars += "$name=$value" }
-                }
+            $wrapper = Join-Path $session.Plans 'bootstrap.sql'
+            [IO.File]::WriteAllText($wrapper, (Get-PgSchemaBootstrapScript -Variables $vars -ScriptPath '/tmp/init.sql' -Rollback:($mode -eq 'Plan')))
+            foreach ($copy in @(@((Join-Path $session.Stage $config.init), '/tmp/init.sql'), @($wrapper, '/tmp/bootstrap.sql'))) {
+                $cp = Invoke-PgSchemaDocker -Arguments @('cp', $copy[0], "$($session.Plan):$($copy[1])")
+                if ($cp.ExitCode -ne 0) { throw "No se pudo copiar $($config.init): $($cp.Output -join ' ')" }
             }
-            $r = Invoke-PgSchemaSql -Session $session -File '/tmp/init.sql' -Variables $vars
-            $r.Output | ForEach-Object { Write-Host "  $_" }
+
+            # Los valores (contraseñas en DEV) viajan por el entorno, no por la línea de órdenes.
+            $secrets = @{}
+            foreach ($v in $vars) { $secrets[$v.EnvName] = $v.Value }
+            $r = Invoke-PgSchemaSql -Session $session -File '/tmp/bootstrap.sql' -Environment $secrets -Echo -NoThrow
+            $complete = $r.Output -contains $script:PgSchemaBootstrapMark
+            $hidden = @($vars | Where-Object Secret | ForEach-Object Value)
+            $r.Output | Where-Object { $_ -ne $script:PgSchemaBootstrapMark } | ForEach-Object {
+                Write-Host "  $(Hide-PgSchemaSecret -Line $_ -Secrets $hidden)"
+            }
             Write-Host ''
-            Write-Host '  Inicialización aplicada.' -ForegroundColor Green
+
+            $nothing = if ($mode -eq 'Plan') { 'El ensayo falló' } else { 'No se aplicó ningún cambio' }
+            if ($r.ExitCode -ne 0) {
+                $why = if (($r.Output -join "`n") -match 'cannot run inside a transaction block') {
+                    ' El script tiene una sentencia que PostgreSQL no ejecuta dentro de una transacción (CREATE DATABASE, VACUUM, CREATE INDEX CONCURRENTLY, ALTER SYSTEM): no va en el script de inicialización.'
+                }
+                elseif (($r.Output -join "`n") -match 'invalid command \\getenv') {
+                    ' plan_image debe traer psql 15 o superior.'
+                }
+                else { '' }
+                throw "El script de inicialización falló en '$($target.Label)'. $nothing.$why"
+            }
+            if (-not $complete) {
+                throw "El script de inicialización terminó antes del final (por ejemplo con \quit). $nothing."
+            }
+            if ($mode -eq 'Plan') {
+                Write-Host '  Ensayo terminado: no se aplicó ningún cambio.' -ForegroundColor Green
+            }
+            else {
+                Write-Host '  Inicialización aplicada.' -ForegroundColor Green
+            }
             return
         }
 

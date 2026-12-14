@@ -1,6 +1,7 @@
 # InvokePgSchema.Taxonomy.Tests.ps1
-# ADR 0002 y ADR 0019: Invoke-PgSchema expone -Init | -Bootstrap | -Plan | -Apply como
-# modos excluyentes. -AutoApprove guarda las acciones que modifican (-Bootstrap, -Apply).
+# ADR 0002 y ADR 0019: Invoke-PgSchema expone -Init | -Plan | -Apply como modos
+# excluyentes. -Bootstrap modifica a -Plan y -Apply: trabaja sobre el script de
+# inicialización. -AutoApprove guarda la acción que modifica (-Apply).
 # -Dump, -Script y la ejecución por WSL se retiraron sin andamiaje (ADR 0012).
 # Los intentos de combinación inválida fallan al enlazar parámetros, antes de ejecutar nada.
 
@@ -21,40 +22,65 @@ AfterAll {
 
 Describe 'Invoke-PgSchema taxonomía (ADR 0002 y 0019)' {
 
-    It 'declara los cuatro conjuntos de modos' {
-        Get-ModeSets | Should -Contain 'Init'
-        Get-ModeSets | Should -Contain 'Bootstrap'
-        Get-ModeSets | Should -Contain 'Plan'
-        Get-ModeSets | Should -Contain 'Apply'
-        @(Get-ModeSets).Count | Should -Be 4
+    It 'declara los tres conjuntos de modos' {
+        Get-ModeSets | Sort-Object | Should -Be @('Apply', 'Init', 'Plan')
     }
 
     It 'el modo por omisión es Plan, que no modifica nada' {
         $script:cmd.DefaultParameterSet | Should -Be 'Plan'
+        $script:cmd.Parameters['Plan'].ParameterSets['Plan'].IsMandatory | Should -BeFalse
     }
 
-    It '-<Mode> es obligatorio y pertenece solo a su propio conjunto' -ForEach @(
-        @{ Mode = 'Init' }, @{ Mode = 'Bootstrap' }, @{ Mode = 'Plan' }, @{ Mode = 'Apply' }
+    It '-<Mode> pertenece solo a su propio conjunto' -ForEach @(
+        @{ Mode = 'Init' }, @{ Mode = 'Plan' }, @{ Mode = 'Apply' }
     ) {
         $p = $script:cmd.Parameters[$Mode]
         $p.SwitchParameter | Should -BeTrue
         @($p.ParameterSets.Keys) | Should -Be @($Mode)
-        $p.ParameterSets[$Mode].IsMandatory | Should -BeTrue
+    }
+
+    It '-Init y -Apply son obligatorios en su conjunto' -ForEach @(@{ Mode = 'Init' }, @{ Mode = 'Apply' }) {
+        $script:cmd.Parameters[$Mode].ParameterSets[$Mode].IsMandatory | Should -BeTrue
     }
 
     It 'no admite dos modos a la vez (<A> con <B>)' -ForEach @(
         @{ A = 'Plan'; B = 'Apply' }
-        @{ A = 'Plan'; B = 'Bootstrap' }
-        @{ A = 'Apply'; B = 'Bootstrap' }
+        @{ A = 'Init'; B = 'Plan' }
         @{ A = 'Init'; B = 'Apply' }
+        @{ A = 'Init'; B = 'Bootstrap' }
     ) {
         Push-Location $script:work
         try { { & $script:cmd "-$A" "-$B" } | Should -Throw }
         finally { Pop-Location }
     }
 
-    It '-AutoApprove solo vale en los modos que modifican' {
-        Get-SetsOf 'AutoApprove' | Sort-Object | Should -Be @('Apply', 'Bootstrap')
+    It '-Bootstrap modifica a -Plan y a -Apply' {
+        Get-SetsOf 'Bootstrap' | Sort-Object | Should -Be @('Apply', 'Plan')
+    }
+
+    It '-Bootstrap solo falla nombrando las dos formas' {
+        Push-Location $script:work
+        try { { Invoke-PgSchema -Bootstrap } | Should -Throw '*-Bootstrap -Plan*-Bootstrap -Apply*' }
+        finally { Pop-Location }
+    }
+
+    It '-Bootstrap no acepta -Schema' {
+        Push-Location $script:work
+        try {
+            { Invoke-PgSchema -Bootstrap -Plan -Schema ventas } | Should -Throw '*-Bootstrap no acepta -Schema*'
+            { Invoke-PgSchema -Bootstrap -Apply -Schema ventas -AutoApprove } | Should -Throw '*-Bootstrap no acepta -Schema*'
+        }
+        finally { Pop-Location }
+    }
+
+    It '-Bootstrap -Plan no acepta -AutoApprove' {
+        Push-Location $script:work
+        try { { Invoke-PgSchema -Bootstrap -Plan -AutoApprove } | Should -Throw }
+        finally { Pop-Location }
+    }
+
+    It '-AutoApprove solo vale en el modo que modifica' {
+        Get-SetsOf 'AutoApprove' | Should -Be @('Apply')
     }
 
     It '-AutoApprove no se acepta con -Plan' {
@@ -69,12 +95,12 @@ Describe 'Invoke-PgSchema taxonomía (ADR 0002 y 0019)' {
         finally { Pop-Location }
     }
 
-    It '-Schema vale con -Plan y -Apply, no con -Bootstrap ni -Init' {
+    It '-Schema vale con -Plan y -Apply, no con -Init' {
         Get-SetsOf 'Schema' | Sort-Object | Should -Be @('Apply', 'Plan')
     }
 
-    It '-EnvFile vale con -Bootstrap, -Plan y -Apply, no con -Init' {
-        Get-SetsOf 'EnvFile' | Sort-Object | Should -Be @('Apply', 'Bootstrap', 'Plan')
+    It '-EnvFile vale con -Plan y -Apply, no con -Init' {
+        Get-SetsOf 'EnvFile' | Sort-Object | Should -Be @('Apply', 'Plan')
     }
 
     It '-EnvFile no se acepta con -Init (no toca la red)' {

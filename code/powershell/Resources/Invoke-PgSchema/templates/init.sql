@@ -1,7 +1,8 @@
 -- Inicialización de la base <base>: lo que pgschema NO gestiona (roles, dueños,
 -- esquemas y permisos de esquema). Idempotente. Lo ejecuta `Invoke-PgSchema -Bootstrap`
 -- con el administrador de la instancia (PGINIT_USER), una vez por ambiente y cada vez
--- que este archivo cambie.
+-- que este archivo cambie: `-Bootstrap -Plan` lo ensaya y lo deshace, `-Bootstrap -Apply`
+-- lo aplica. Corre en una sola transacción que abre el cmdlet: no lleva BEGIN ni COMMIT.
 --
 -- Variables de psql (se definen en `init_vars` de pgschema.yaml):
 --   deploy : rol de base de quien despliega (usuario IAM en la nube)

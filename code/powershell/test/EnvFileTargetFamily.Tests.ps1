@@ -95,9 +95,9 @@ Describe "REQ-7: Invoke-PgSchema gana -EnvFile y nada más" {
     }
 
     # -Init solo genera archivos (ADR 0002): no apunta a ningún ambiente y no recibe env file.
-    It "ofrece -EnvFile en los tres modos que tocan una base" {
+    It "ofrece -EnvFile en los modos que tocan una base (con -Bootstrap o sin él)" {
         $sets = Get-ParamSetsWithEnvFile -CmdletName 'Invoke-PgSchema'
-        foreach ($set in @('Plan', 'Apply', 'Bootstrap')) {
+        foreach ($set in @('Plan', 'Apply')) {
             $sets | Should -Contain $set
         }
     }
