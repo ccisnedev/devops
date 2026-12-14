@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [9.0.2] - 2026-12-14
+
+### Fixed
+
+- `Publish-CloudRun -AllowDirty`: el nombre de la revisión incluye una huella de lo que no está en commit. Antes, un segundo cambio sin commit daba el mismo nombre y el cmdlet respondía "Sin cambios" sin construir ni desplegar (#122).
+- `Publish-CloudRun -Apply`: conserva las etiquetas de tráfico que no son suyas (`beta`, `qa`, etc.). Antes las eliminaba al crear la revisión candidata, y con ellas sus URLs (#124).
+
 ## [9.0.1] - 2026-12-14
 
 ### Fixed

@@ -28,8 +28,9 @@ administra y la rechaza si lo hace.
 YAML generado sin imagen ni nombre. La versión viene de `pubspec.yaml` o `package.json`, el
 commit cubre el código y la huella cubre la configuración (una variable o la versión de un
 secreto). Se conoce antes de construir, así que `-Plan` y `-Apply` nombran igual y repetir
-`-Apply` sin cambios no crea otra revisión. Con cambios sin commit el commit lleva `-dirty` y
-`-Apply` exige `-AllowDirty`. El nombre cumple las reglas de Cloud Run (minúsculas, dígitos y
+`-Apply` sin cambios no crea otra revisión. Con cambios sin commit el commit lleva `-dirty`,
+`-Apply` exige `-AllowDirty` y la huella incluye el contenido sin commit (el diff contra HEAD y
+los archivos sin seguimiento), porque ahí el commit ya no identifica el código. El nombre cumple las reglas de Cloud Run (minúsculas, dígitos y
 guiones, hasta 63 caracteres); si las supera, el cmdlet falla.
 
 ### 3. La imagen se cita por digest
@@ -42,7 +43,8 @@ que se subió, aunque la etiqueta se mueva.
 ### 4. Candidata sin tráfico, verificación, promoción
 
 1. Se crea la revisión con 0 % de tráfico y la etiqueta `candidata`, que le da una URL propia.
-   Se conserva el reparto vivo.
+   Se conserva el reparto vivo, y con él las etiquetas ajenas al cmdlet: el bloque `traffic` se
+   reemplaza entero, así que cada etiqueta viva se vuelve a escribir.
 2. Se verifica por esa URL: cada ruta de `verify` debe responder 2xx, y con `version: true` el
    campo `version` debe ser el desplegado. Se usa un token de identidad de la cuenta suplantada
    cuya audiencia es la **URL principal** del servicio, porque Cloud Run valida el token contra
