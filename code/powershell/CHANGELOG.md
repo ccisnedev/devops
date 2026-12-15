@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [9.1.0] - 2026-12-15
+
+### Added
+
+- `Publish-FirebaseHosting`: compila una web Flutter y la publica en un sitio de Firebase Hosting con el contrato `-Plan` / `-Apply` / `-EnvFile` / `-AutoApprove` / `-AllowDirty` de `Publish-CloudRun`. El env file da `GCP_PROJECT`, `FIREBASE_HOSTING_TARGET` y, opcional, `DEPLOY_SERVICE_ACCOUNT`; el resto son dart-defines (ADR 0018). `-Plan` lee la versión y el commit publicados en el canal `live` sin compilar; `-Apply` publica solo `--only hosting:<target>` y verifica el sitio. La CLI de Firebase se autentica con Application Default Credentials, sin `firebase login` ni `FIREBASE_TOKEN` (ADR 0021, #144).
+
 ## [9.0.2] - 2026-12-14
 
 ### Fixed
