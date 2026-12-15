@@ -18,13 +18,13 @@
     Hashtable para filtrar resultados de -List. Keys: Type, HasMetadata, DeployStatus, Stack.
 
     .PARAMETER Org
-    Organización GitHub. Default: cacsi-dev.
+    Organización GitHub. Obligatorio.
 
     .PARAMETER Json
     Retorna el resultado como JSON string.
 
     .EXAMPLE
-    Get-RepoInfo -Name gabinete_ui
+    Get-RepoInfo -Name panel_ui -Org mi-org
     #>
     [CmdletBinding(DefaultParameterSetName = 'Single')]
     param(
@@ -40,7 +40,8 @@
         [Parameter(ParameterSetName = 'List')]
         [int]$First = 0,
 
-        [string]$Org = 'cacsi-dev',
+        [Parameter(Mandatory)]
+        [string]$Org,
 
         [switch]$Json
     )
@@ -90,7 +91,8 @@ function Get-SingleRepoInfo {
     param(
         [Parameter(Mandatory)]
         [string]$RepoName,
-        [string]$Org = 'cacsi-dev'
+        [Parameter(Mandatory)]
+        [string]$Org
     )
 
     # Get default branch
@@ -159,7 +161,7 @@ function Get-SingleRepoInfo {
     if ($deploy.TemplateHash -and $deploy.TemplateVersion) {
         # Determine canonical template based on type
         $tplType = if ($type) { $type } elseif ($suggestedType) { $suggestedType } else { $null }
-        $canonicalHash = Get-CanonicalTemplateHash -Type $tplType
+        $canonicalHash = Get-CanonicalTemplateHash -Type $tplType -Org $Org
         if ($canonicalHash) {
             $templateIsCurrent = ($deploy.TemplateHash -eq $canonicalHash)
         }
@@ -199,7 +201,8 @@ function Get-CanonicalTemplateHash {
     #>
     [CmdletBinding()]
     param(
-        [string]$Type
+        [string]$Type,
+        [string]$Org
     )
 
     $templateMap = @{
@@ -214,7 +217,7 @@ function Get-CanonicalTemplateHash {
     # Look for canonical templates in the .github repo templates dir
     $searchPaths = @(
         (Join-Path $PSScriptRoot "..\..\..\..\..\.github\templates\workflows\$templateFile")
-        (Join-Path $env:USERPROFILE "Code\cacsi-dev\.github\templates\workflows\$templateFile")
+        (Join-Path $env:USERPROFILE "Code\$Org\.github\templates\workflows\$templateFile")
     )
 
     foreach ($path in $searchPaths) {

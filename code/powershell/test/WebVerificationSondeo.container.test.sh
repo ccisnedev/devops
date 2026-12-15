@@ -141,7 +141,7 @@ grep -q "LOCATION:http://demo.local:8100" "$TMP/salida.txt" \
 echo "  caso 2 (301 a otro bloque, puerto explicito, --resolve): PASS"
 
 # ── Caso 3: responde bien pero sirve lo viejo ─────────────────────────────────────────
-# El caso de 'micro': el sitio contesta perfecto desde donde siempre, y el despliegue no
+# El caso de 'agenda': el sitio contesta perfecto desde donde siempre, y el despliegue no
 # cambio nada. El check anterior lo daba por bueno.
 R="$(veredicto 8081 '1.7.3')"
 [ "${R%%|*}" = "error" ] || fallar "caso 3: sirviendo una version vieja no dio 'error'" "$R"

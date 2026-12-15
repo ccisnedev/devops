@@ -24,19 +24,19 @@ trampa.
 
 ### El dato
 
-Al agregar tres columnas a una tabla en el repositorio `fotos` (2026-08-05), el plan contra
+Al agregar tres columnas a una tabla en el repositorio `galeria` (2026-08-05), el plan contra
 **producción** contenía esto:
 
 ```
 Alter  → [metadata].[Archivo]              <- el cambio buscado
-Drop   → [uu_tigre]  [MCP_SQL]  [EBECERRA]
-Drop   → [CACSI\72008307]  [CACSI\74499889]  [CACSI\75554913]  [CACSI\promero]
+Drop   → [svc_lector]  [svc_historico]  [usuario5]
+Drop   → [DOMINIO\usuario1]  [DOMINIO\usuario2]  [DOMINIO\usuario3]  [DOMINIO\usuario4]
 Drop   → db_datareader / db_datawriter de esas cuentas (12)
 Drop   → 8 permisos
 ```
 
-Siete usuarios, de los cuales **dos eran cuentas de servicio en uso**: `uu_tigre` (el acceso de un
-consumidor) y `MCP_SQL` (con la que una API lee una base histórica). El proyecto llevaba meses con
+Siete usuarios, de los cuales **dos eran cuentas de servicio en uso**: `svc_lector` (el acceso de un
+consumidor) y `svc_historico` (con la que una API lee una base histórica). El proyecto llevaba meses con
 esa configuración; sólo no había explotado porque no se había desplegado desde que esas cuentas
 existen.
 

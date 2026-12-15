@@ -18,7 +18,7 @@ k8s) y anticipó que `macss-devops` evoluciona a **emisor multi-target**
 El nuevo ambiente **`demo`** (ADR 0008 del repositorio `handbook`, «Ambiente demo:
 réplica autocontenida de producción con datos sintéticos») es el disparador.
 `demo` debe ser una **réplica autocontenida del release de
-producción** de cuatro productos (`micro`, `impulsa`, `pyme`, `tigre`) —cada uno
+producción** de cuatro productos (`agenda`, `portal`, `tienda`, `catalogo`) —cada uno
 con API, base de datos y web— más las complementarias imprescindibles: del orden de
 **20+ workloads** en un mismo substrato, que además debe **resetearse entre
 cohortes** de capacitación. Con esa cardinalidad y ese requisito de reset, la

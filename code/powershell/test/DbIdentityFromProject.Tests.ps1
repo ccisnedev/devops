@@ -92,18 +92,18 @@ Describe "SQL Server — REQ-2: un DB_NAME distinto es override explícito" {
     # El caso real: DB Tier-1 desechables (dev_<nombre>), donde el mismo dacpac se publica a una
     # base con otro nombre. Derivar a secas eliminaria ese flujo.
     It "honra el override" {
-        $root = New-SqlProject -Name 'impulsa' -EnvContent "DB_NAME=dev_carlos"
-        (Resolve-SqlDbIdentity -ProjectRoot $root).Name | Should -Be 'dev_carlos'
+        $root = New-SqlProject -Name 'portal' -EnvContent "DB_NAME=dev_local"
+        (Resolve-SqlDbIdentity -ProjectRoot $root).Name | Should -Be 'dev_local'
     }
 
     It "lo marca como override para que el plan pueda mostrarlo" {
-        $root = New-SqlProject -Name 'impulsa' -EnvContent "DB_NAME=dev_carlos"
+        $root = New-SqlProject -Name 'portal' -EnvContent "DB_NAME=dev_local"
         (Resolve-SqlDbIdentity -ProjectRoot $root).IsOverride | Should -BeTrue
     }
 
     It "expone también el nombre del proyecto, para poder contrastarlos" {
-        $root = New-SqlProject -Name 'impulsa' -EnvContent "DB_NAME=dev_carlos"
-        (Resolve-SqlDbIdentity -ProjectRoot $root).ProjectName | Should -Be 'impulsa'
+        $root = New-SqlProject -Name 'portal' -EnvContent "DB_NAME=dev_local"
+        (Resolve-SqlDbIdentity -ProjectRoot $root).ProjectName | Should -Be 'portal'
     }
 }
 

@@ -43,7 +43,7 @@ Describe "ConvertTo-WebVerification — respuestas sanas" {
 
     It "un 301 que termina en 200 con la versión esperada es 'ok'" {
         $r = Get-Resultado (New-Sonda -Http '301' -Final '200' -Version '1.7.3' `
-                                      -Location 'https://impulsa.santaisabel.com.pe/')
+                                      -Location 'https://portal.ejemplo.com/')
         $r.Level | Should -Be 'ok'
     }
 
@@ -71,7 +71,7 @@ Describe "ConvertTo-WebVerification — el desajuste de versión es un fallo" {
         $r.Text | Should -Match '1\.7\.3'
     }
 
-    It "detecta el caso de 'micro': 200 sano pero sirviendo lo viejo" {
+    It "detecta el caso de 'agenda': 200 sano pero sirviendo lo viejo" {
         # El sitio respondía bien desde un directorio plano, así que mover 'current' no
         # cambiaba nada. El check anterior lo daba por bueno.
         $r = Get-Resultado (New-Sonda -Http '200' -Final '200' -Version '0.15.0') -Esperada '0.15.1'
@@ -113,7 +113,7 @@ Describe "ConvertTo-WebVerification — anomalías reales" {
 
     It "una cadena de redirección rota es 'error', aunque el primer salto sea 3xx" {
         $r = Get-Resultado (New-Sonda -Http '301' -Final '000' -Version '' `
-                                      -Location 'https://impulsa.santaisabel.com.pe/')
+                                      -Location 'https://portal.ejemplo.com/')
         $r.Level | Should -Be 'error'
     }
 

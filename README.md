@@ -130,7 +130,7 @@ New-MiFuncion -Path $examplePath -WhatIf
 
 ## 👤 Autor
 
-**@ccisnedev** | [ccisne.dev](https://ccisne.dev) | [@cacsi-dev](https://github.com/cacsi-dev)
+**@ccisnedev** | [ccisne.dev](https://ccisne.dev)
 
 ## 📄 Licencia
 

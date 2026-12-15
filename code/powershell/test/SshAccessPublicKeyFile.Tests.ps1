@@ -49,7 +49,7 @@ Describe "New-SshAccess -PublicKeyFile end-to-end (remote mocked)" -Skip:(-not $
 
     BeforeAll {
         $script:key = Join-Path $TestDrive 'colleague'
-        New-SshKeyPair -Path $script:key -Type ed25519 -Comment 'soporte@prod-mmeca-20260909' | Out-Null
+        New-SshKeyPair -Path $script:key -Type ed25519 -Comment 'soporte@prod-demo-20260909' | Out-Null
         $script:pub = (Get-Content "$($script:key).pub" -Raw).Trim()
 
         Mock -ModuleName macss-devops Invoke-RemoteBash { $global:LASTEXITCODE = 0 }
@@ -58,11 +58,11 @@ Describe "New-SshAccess -PublicKeyFile end-to-end (remote mocked)" -Skip:(-not $
     }
 
     It "installs the received key via the bootstrap user with sudo, without generating a key or touching ~/.ssh/config" {
-        $r = New-SshAccess -PublicKeyFile "$($script:key).pub" -Server prod -HostName 192.168.10.18 -User soporte `
-                -BootstrapUser cacsiadmin -BootstrapIdentityFile 'C:\fake\prod' 6>$null
+        $r = New-SshAccess -PublicKeyFile "$($script:key).pub" -Server prod -HostName 192.0.2.18 -User soporte `
+                -BootstrapUser admin -BootstrapIdentityFile 'C:\fake\prod' 6>$null
 
         Should -Invoke -ModuleName macss-devops Invoke-RemoteBash -Times 1 -Exactly -ParameterFilter {
-            $User -eq 'cacsiadmin' -and $HostName -eq '192.168.10.18' -and $IdentityFile -eq 'C:\fake\prod' -and
+            $User -eq 'admin' -and $HostName -eq '192.0.2.18' -and $IdentityFile -eq 'C:\fake\prod' -and
             $Tty -eq $true -and
             $ScriptContent -match 'TARGET_USER="soporte"' -and
             $ScriptContent -match 'USE_SUDO="1"' -and
@@ -75,7 +75,7 @@ Describe "New-SshAccess -PublicKeyFile end-to-end (remote mocked)" -Skip:(-not $
         $r.Server      | Should -Be 'prod'
         $r.Verified    | Should -BeFalse
         $r.KeyPath     | Should -BeNullOrEmpty
-        $r.Comment     | Should -Be 'soporte@prod-mmeca-20260909'
+        $r.Comment     | Should -Be 'soporte@prod-demo-20260909'
         $r.Fingerprint | Should -Match '^SHA256:'
         $r.ConfigBlock | Should -Match '(?m)^Host prod$'
         $r.ConfigBlock | Should -Match '(?m)^    User soporte$'
@@ -83,18 +83,18 @@ Describe "New-SshAccess -PublicKeyFile end-to-end (remote mocked)" -Skip:(-not $
     }
 
     It "defaults the printed alias to -HostName when -Server is omitted" {
-        $r = New-SshAccess -PublicKeyFile "$($script:key).pub" -HostName 192.168.10.18 -User soporte -BootstrapUser cacsiadmin 6>$null
-        $r.Server | Should -Be '192.168.10.18'
+        $r = New-SshAccess -PublicKeyFile "$($script:key).pub" -HostName 192.0.2.18 -User soporte -BootstrapUser admin 6>$null
+        $r.Server | Should -Be '192.0.2.18'
     }
 
     It "fails when the remote install fails" {
         Mock -ModuleName macss-devops Invoke-RemoteBash { $global:LASTEXITCODE = 1 }
-        { New-SshAccess -PublicKeyFile "$($script:key).pub" -HostName 192.168.10.18 -User soporte -BootstrapUser cacsiadmin 6>$null } |
+        { New-SshAccess -PublicKeyFile "$($script:key).pub" -HostName 192.0.2.18 -User soporte -BootstrapUser admin 6>$null } |
             Should -Throw '*install failed*'
     }
 
     It "refuses a private key file before contacting the server" {
-        { New-SshAccess -PublicKeyFile $script:key -HostName 192.168.10.18 -User soporte -BootstrapUser cacsiadmin 6>$null } |
+        { New-SshAccess -PublicKeyFile $script:key -HostName 192.0.2.18 -User soporte -BootstrapUser admin 6>$null } |
             Should -Throw '*PRIVATE*'
         Should -Invoke -ModuleName macss-devops Invoke-RemoteBash -Times 0 -Exactly -ParameterFilter { $ScriptContent -match 'PRIVATE' }
     }
@@ -125,8 +125,8 @@ Describe "Read-SshPublicKeyFile (validation of the received .pub)" {
     }
 
     It "returns type, blob, comment and SHA256 fingerprint for a real ed25519 .pub" -Skip:(-not $script:HaveKeygen) {
-        $key = Join-Path $TestDrive 'mmeca'
-        $comment = 'soporte@prod-mmeca-20260909'
+        $key = Join-Path $TestDrive 'demo'
+        $comment = 'soporte@prod-demo-20260909'
         New-SshKeyPair -Path $key -Type ed25519 -Comment $comment | Out-Null
         $r = Read-SshPublicKeyFile -Path "$key.pub"
         $r.Type        | Should -Be 'ssh-ed25519'

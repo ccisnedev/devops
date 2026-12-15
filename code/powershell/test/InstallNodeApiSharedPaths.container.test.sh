@@ -23,30 +23,30 @@ run_case() {
     "$IMG" bash -euo pipefail -c '
       command -v useradd >/dev/null 2>&1 || { apt-get update -qq >/dev/null && apt-get install -y -qq passwd >/dev/null; }
       id -u deployer >/dev/null 2>&1 || useradd -m -s /bin/bash deployer
-      mkdir -p /opt/app/tigre && chown -R deployer:deployer /opt/app
+      mkdir -p /opt/app/catalogo && chown -R deployer:deployer /opt/app
 
       # Proyecto SOURCE falso (build:false): server.js + package.json, sin dist/ ni deps
       mkdir -p /tmp/fake/node_modules
       echo "console.log(1)" > /tmp/fake/server.js
-      echo "{\"name\":\"tigre\",\"version\":\"1.0.0\"}" > /tmp/fake/package.json
-      tar -czf /tmp/tigre-v1.0.0.tar.gz -C /tmp/fake server.js node_modules package.json
-      printf "PORT=3090\n" > /tmp/tigre.env.production
+      echo "{\"name\":\"catalogo\",\"version\":\"1.0.0\"}" > /tmp/fake/package.json
+      tar -czf /tmp/catalogo-v1.0.0.tar.gz -C /tmp/fake server.js node_modules package.json
+      printf "PORT=3090\n" > /tmp/catalogo.env.production
 
       # Estado de shared/key segun el caso
-      SD=/opt/app/tigre/shared/key
+      SD=/opt/app/catalogo/shared/key
       case "$SHARED_SETUP" in
         missing)  : ;;
         empty)    mkdir -p "$SD" ;;
         zerobyte) mkdir -p "$SD"; : > "$SD/privatekey.pem" ;;
         nonempty) mkdir -p "$SD"; echo "KEYDATA" > "$SD/privatekey.pem" ;;
       esac
-      chown -R deployer:deployer /opt/app/tigre
+      chown -R deployer:deployer /opt/app/catalogo
 
-      sed -e "s/__NAME__/tigre/g" -e "s/__VERSION__/1.0.0/g" -e "s#__REMOTE_ROOT__#/opt/app#g" \
+      sed -e "s/__NAME__/catalogo/g" -e "s/__VERSION__/1.0.0/g" -e "s#__REMOTE_ROOT__#/opt/app#g" \
           -e "s/__NODE_VERSION__/>=18/g" -e "s/__USER__/deployer/g" -e "s/__USE_SUDO__/0/g" \
           -e "s#__ENTRYPOINT__#server.js#g" -e "s/__SHARED_PATHS__/key/g" \
           /scripts/Install-NodeApi.sh > /tmp/install.sh
-      chown deployer:deployer /tmp/install.sh /tmp/tigre-v1.0.0.tar.gz /tmp/tigre.env.production
+      chown deployer:deployer /tmp/install.sh /tmp/catalogo-v1.0.0.tar.gz /tmp/catalogo.env.production
 
       set +e
       su deployer -c "bash /tmp/install.sh" >/tmp/out 2>&1
@@ -57,8 +57,8 @@ run_case() {
         if [ "$rc" -ne 6 ]; then echo "  FAIL: esperaba exit 6, obtuvo $rc"; cat /tmp/out; exit 1; fi
       else
         if [ "$rc" -ne 0 ]; then echo "  FAIL: esperaba exito, obtuvo $rc"; cat /tmp/out; exit 1; fi
-        test -L /opt/app/tigre/current/key || { echo "  FAIL: falta symlink current/key"; exit 1; }
-        test -s /opt/app/tigre/current/key/privatekey.pem || { echo "  FAIL: pem vacio tras symlink"; exit 1; }
+        test -L /opt/app/catalogo/current/key || { echo "  FAIL: falta symlink current/key"; exit 1; }
+        test -s /opt/app/catalogo/current/key/privatekey.pem || { echo "  FAIL: pem vacio tras symlink"; exit 1; }
       fi
     '
   echo "  $label: PASS"

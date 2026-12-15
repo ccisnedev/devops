@@ -174,7 +174,7 @@ function Build-SqlPackageArgs {
     }
 
     # Variables SqlCmd /v: desde .env: cualquier variable con prefijo SQLVAR_ se pasa como
-    # /v:<nombre>=<valor> (p. ej. SQLVAR_FotosApiLoginPassword -> /v:FotosApiLoginPassword=...).
+    # /v:<nombre>=<valor> (p. ej. SQLVAR_ArchivosApiLoginPassword -> /v:ArchivosApiLoginPassword=...).
     # Permite inyectar secretos (p. ej. contrasenas de logins en el modelo) en el deploy sin
     # commitearlos en el repo.
     if ($Action -in $propsActions) {
@@ -366,7 +366,7 @@ function Test-SqlCmdVariableContract {
 
 .DESCRIPTION
     Las seis invocaciones lanzaban "Verifique la conexion y permisos" pasara lo que pasara. En
-    el primer despliegue automatico de impulsa la conexion estaba perfecta y lo que faltaba era
+    el primer despliegue automatico de portal la conexion estaba perfecta y lo que faltaba era
     un archivo: el mensaje mandaba a revisar credenciales y firewall mientras sqlpackage ya
     habia dicho "Could not find file".
 #>
@@ -451,7 +451,7 @@ function Get-DeployReportAlert {
     Lee el archivo XML generado por SqlPackage /Action:DeployReport y muestra cada operación
     detectada con formato y colores, junto con las alertas que cada objeto arrastra.
 
-    Las alertas importan tanto como las operaciones. El 2026-08-10 un despliegue a IMPULSA
+    Las alertas importan tanto como las operaciones. El 2026-08-10 un despliegue a PORTAL
     mostró "Alter → [dbo].[CanastaPersona]" y nada más; ese Alter borraba tres columnas con
     datos y el despliegue abortó contra el guardián de BlockOnPossibleDataLoss. La advertencia
     existía —en la salida cruda de sqlpackage, sepultada entre 27 warnings de cuentas— pero el

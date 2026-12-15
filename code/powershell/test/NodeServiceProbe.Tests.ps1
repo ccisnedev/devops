@@ -143,6 +143,6 @@ Describe "New-NodeServiceProbeScript — el sondeo del servidor" {
     }
 
     It "consulta por el nombre de la app" {
-        (New-NodeServiceProbeScript -ProcessManager 'pm2' -AppName 'impulsa-api') | Should -Match 'impulsa-api'
+        (New-NodeServiceProbeScript -ProcessManager 'pm2' -AppName 'portal-api') | Should -Match 'portal-api'
     }
 }

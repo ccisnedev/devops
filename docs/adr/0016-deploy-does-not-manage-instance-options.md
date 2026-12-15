@@ -20,13 +20,15 @@ DacFx**. Para el modelo de recuperación, ese default es `FULL`.
 
 ### El dato
 
-El DBA reportó el 2026-08-17:
+El 2026-08-17, el DBA reportó que unas bases que había pasado a modo `SIMPLE` días antes volvían a
+estar en `FULL`, con esta sentencia:
 
-> El miércoles coloqué esas BD en modo SIMPLE, y hoy reviso que se cambiaron a FULL.
-> `ALTER DATABASE [TIGRE] SET RECOVERY FULL WITH ROLLBACK IMMEDIATE`
+```sql
+ALTER DATABASE [CATALOGO] SET RECOVERY FULL WITH ROLLBACK IMMEDIATE
+```
 
 Apuntaba al usuario con el que corren nuestros despliegues. Tenía razón. El script generado por
-nuestro propio proyecto (`pyme`, 2026-06-14) lo declara en su primera sentencia útil, antes de
+nuestro propio proyecto (`tienda`, 2026-06-14) lo declara en su primera sentencia útil, antes de
 cualquier cambio de esquema:
 
 ```sql
@@ -55,7 +57,7 @@ diecinueve líneas de cambios esperados. La conclusión de entonces fue que un a
 ruido no es un aviso.
 
 Acá es peor. El `DeployReport` —nuestro dry-run, el artefacto que una persona revisa antes de
-confirmar— **no lo declara en absoluto**. El reporte de `tigre` del 2026-08-14, generado contra
+confirmar— **no lo declara en absoluto**. El reporte de `catalogo` del 2026-08-14, generado contra
 producción, es íntegramente esto:
 
 ```xml
@@ -116,7 +118,7 @@ un parche contra un `ALTER DATABASE`.
 - Un `-Init` nuevo nace protegido. Igual que en la 0013, la corrección no depende de que alguien
   lea el plan con cuidado —y acá no podría, porque el plan no lo muestra.
 - Los repositorios existentes **no** se corrigen solos. Al 2026-08-18 se corrigieron cuatro
-  (`impulsa`, `micro`, `pyme`, `tigre`); quedan 16 `sqlpackage.yaml` versionados sin la propiedad.
+  (`portal`, `agenda`, `tienda`, `catalogo`); quedan 16 `sqlpackage.yaml` versionados sin la propiedad.
 - El proyecto pierde la capacidad de fijar opciones de base de datos de forma declarativa. Es una
   pérdida real y es el precio: cambiar el modelo de recuperación pasa a ser una tarea del DBA. A
   cambio, ningún despliegue de esquema puede alterar la política de respaldo ni cortar sesiones.

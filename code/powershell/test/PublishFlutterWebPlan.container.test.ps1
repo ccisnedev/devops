@@ -42,7 +42,7 @@ $ErrorActionPreference = 'Stop'
 
 $CONTAINER = 'macss-flutterwebplan-test'
 $IMG = 'debian:bookworm-slim'
-$APP = 'pyme'
+$APP = 'tienda'
 $RELEASE = 'v1.2.3'
 $WEBROOT = '/var/www'
 $HOSTKEY = "[127.0.0.1]:$SshHostPort"
@@ -170,7 +170,7 @@ try {
     Write-Host "==> B. Release ya existe y nginx configurado" -ForegroundColor Cyan
     # El site DEBE declarar 'root .../current': es lo que hace que mover el symlink surta
     # efecto. El fixture solo ponía 'listen', sin root, y desde que un root que no apunta a
-    # 'current' pasó a ser bloqueante —el despliegue silencioso detectado en 'micro'— eso
+    # 'current' pasó a ser bloqueante —el despliegue silencioso detectado en 'agenda'— eso
     # ya no describe un nginx bien configurado, sino justamente el caso roto.
     #
     # El escenario contrario ('root-mismatch') está cubierto por FlutterWebPlan.Tests.ps1;

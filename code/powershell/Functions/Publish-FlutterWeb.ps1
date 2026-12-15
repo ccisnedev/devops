@@ -380,7 +380,7 @@ function Publish-FlutterWeb {
                     # sirviendo LA VERSIÓN QUE SE ACABA DE DESPLEGAR (WebVerification.ps1).
                     #
                     # Un desajuste es un fallo del despliegue, no un aviso. El caso de
-                    # 'micro' —servía desde un directorio plano, así que mover 'current' no
+                    # 'agenda' —servía desde un directorio plano, así que mover 'current' no
                     # cambiaba nada de cara al usuario— terminaba en verde con el check
                     # anterior, que solo miraba el código HTTP del puerto declarado.
                     Write-Host "  Verificando lo que se sirve..." -ForegroundColor Cyan

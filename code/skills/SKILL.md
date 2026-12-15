@@ -1,6 +1,6 @@
 # macss-devops — Repository Governance & Deploy Automation
 
-PowerShell module for automating repository classification, health diagnostics, deploy workflow generation, and application deployment across the **cacsi-dev** GitHub organization.
+PowerShell module for automating repository classification, health diagnostics, deploy workflow generation, and application deployment across the **mi-org** GitHub organization.
 
 ## Quick Start
 
@@ -8,13 +8,13 @@ PowerShell module for automating repository classification, health diagnostics, 
 Import-Module macss-devops
 
 # 1. Classify a repo
-Get-RepoInfo -Name gabinete_ui
+Get-RepoInfo -Name panel_ui
 
 # 2. Diagnose health
-Test-RepoHealth -Name gabinete_ui
+Test-RepoHealth -Name panel_ui
 
 # 3. Generate deploy workflow
-New-DeployWorkflow -Name gabinete_ui -OutputPath .github/workflows/deploy.yml
+New-DeployWorkflow -Name panel_ui -OutputPath .github/workflows/deploy.yml
 
 # 4. Deploy (from project root)
 Publish-FlutterWeb -Publish       # Flutter web apps
@@ -58,7 +58,7 @@ Query metadata and deploy status of repositories.
 | `-Name` | string | Yes (Single) | Repository name |
 | `-List` | switch | Yes (List) | List all org repos |
 | `-Filter` | hashtable | No | Filter -List results by Type, HasMetadata, DeployStatus, Stack |
-| `-Org` | string | No | GitHub org (default: cacsi-dev) |
+| `-Org` | string | No | GitHub org (default: mi-org) |
 | `-Json` | switch | No | Output as JSON |
 
 **Output object properties:**
@@ -73,7 +73,7 @@ Query metadata and deploy status of repositories.
 
 ```powershell
 # Single repo info
-Get-RepoInfo -Name gabinete_ui
+Get-RepoInfo -Name panel_ui
 
 # List all repos with metadata
 Get-RepoInfo -List -Filter @{ HasMetadata = $true }
@@ -99,7 +99,7 @@ Run health checks on a repository: metadata validity, deploy.yaml presence, work
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `-Name` | string | Yes | Repository name |
-| `-Org` | string | No | GitHub org (default: cacsi-dev) |
+| `-Org` | string | No | GitHub org (default: mi-org) |
 | `-Fix` | switch | No | Auto-remediate (not implemented yet) |
 
 **Output object properties:**
@@ -120,7 +120,7 @@ Run health checks on a repository: metadata validity, deploy.yaml presence, work
 
 ```powershell
 # Diagnose a single repo
-Test-RepoHealth -Name gabinete_ui
+Test-RepoHealth -Name panel_ui
 
 # Check all repos and find unhealthy ones
 Get-RepoInfo -List | ForEach-Object { Test-RepoHealth -Name $_.Name } |
@@ -159,11 +159,11 @@ Generate a deploy workflow by copying the canonical template for the repo's type
 
 ```powershell
 # Generate workflow for a Flutter web repo
-New-DeployWorkflow -Name gabinete_ui -OutputPath .github/workflows/deploy.yml
+New-DeployWorkflow -Name panel_ui -OutputPath .github/workflows/deploy.yml
 
 # Generate with explicit template directory
 New-DeployWorkflow -Name my_api -OutputPath .github/workflows/deploy.yml `
-    -TemplatePath C:\Code\cacsi-dev\.github\templates\workflows
+    -TemplatePath C:\Code\mi-org\.github\templates\workflows
 ```
 
 **Prerequisites:**
@@ -291,7 +291,7 @@ $info = Get-RepoInfo -Name my_new_repo
 $info.SuggestedDescription   # auto-detected suggestion
 
 # 2. Apply metadata (if suggestion is correct)
-gh api -X PATCH repos/cacsi-dev/my_new_repo `
+gh api -X PATCH repos/mi-org/my_new_repo `
     -f description="$($info.SuggestedDescription)"
 
 # 3. Verify

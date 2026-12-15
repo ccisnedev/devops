@@ -516,7 +516,7 @@ Describe 'Step 6: Publish-FlutterWeb -Apply' {
 
             # pubspec.yaml con versión que incluye build metadata
             $pubspec = @"
-name: tigre_regalon_2
+name: catalogo_demo_2
 version: 3.5.1+12
 environment:
   sdk: ^3.0.0

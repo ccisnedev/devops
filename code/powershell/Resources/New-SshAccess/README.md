@@ -11,15 +11,15 @@ Generates (or reuses) a key pair, installs the public key on the server, registe
 `~/.ssh/config` Host alias, and verifies the login.
 
 ```powershell
-# Service account (you log in with your own account and install for svc-fotos via sudo):
-New-SshAccess -Server fotos-vm -HostName 192.168.10.110 -User svc-fotos `
-              -BootstrapUser '44358590@cacsi.local' -Sudo
+# Service account (you log in with your own account and install for svc-galeria via sudo):
+New-SshAccess -Server galeria-vm -HostName 192.0.2.110 -User svc-galeria `
+              -BootstrapUser 'usuario@dominio.local' -Sudo
 
 # Plain account (you can already log in as that user):
 New-SshAccess -Server my-host -HostName 10.0.0.5 -User deploy
 ```
 
-Result: `ssh fotos-vm` logs in as the target user with the new key, and `fotos-vm` is
+Result: `ssh galeria-vm` logs in as the target user with the new key, and `galeria-vm` is
 ready to use as the `server:` value in a `publish.yaml`.
 
 Key parameters: `-Server` (config alias), `-HostName`, `-User` (target/owner),
@@ -36,15 +36,15 @@ generates the pair on their machine and sends you **only the `.pub`**; you insta
 1. Colleague (Windows PowerShell or any shell with OpenSSH):
 
    ```powershell
-   ssh-keygen -t ed25519 -f $HOME\.ssh\prod -C "soporte@prod-mmeca-$(Get-Date -Format yyyyMMdd)"
+   ssh-keygen -t ed25519 -f $HOME\.ssh\prod -C "soporte@prod-demo-$(Get-Date -Format yyyyMMdd)"
    # send  $HOME\.ssh\prod.pub  (ONLY the .pub)
    ```
 
 2. You (operator with bootstrap access):
 
    ```powershell
-   New-SshAccess -PublicKeyFile .\prod.pub -Server prod -HostName 192.168.10.18 -User soporte `
-                 -BootstrapUser cacsiadmin -BootstrapIdentityFile ~/.ssh/prod
+   New-SshAccess -PublicKeyFile .\prod.pub -Server prod -HostName 192.0.2.18 -User soporte `
+                 -BootstrapUser admin -BootstrapIdentityFile ~/.ssh/prod
    ```
 
    The cmdlet validates the file (rejects a private key or anything that is not one
@@ -57,7 +57,7 @@ generates the pair on their machine and sends you **only the `.pub`**; you insta
 
    ```
    Host prod
-       HostName 192.168.10.18
+       HostName 192.0.2.18
        User soporte
        Port 22
        IdentityFile ~/.ssh/prod
@@ -78,11 +78,11 @@ fingerprint), keeping a backup, writing atomically, and refusing to leave zero k
 
 ```powershell
 # Revoke a leaked/old key on a server (match by public key file):
-Remove-SshAccess -HostName 192.168.10.18 -User deploy `
+Remove-SshAccess -HostName 192.0.2.18 -User deploy `
                  -PublicKey C:\path\to\old.pub -BootstrapUser me -Sudo
 
 # Revoke by fingerprint and also clean the local key + config alias:
-Remove-SshAccess -Server fotos-vm -Fingerprint SHA256:abc... -RemoveLocal
+Remove-SshAccess -Server galeria-vm -Fingerprint SHA256:abc... -RemoveLocal
 ```
 
 ## Rotation

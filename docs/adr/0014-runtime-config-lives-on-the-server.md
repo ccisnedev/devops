@@ -10,7 +10,7 @@
 >
 > Lo que sigue aquí en pie: `.env` como `sharedPath` funciona, está probado y es opt-in. Es
 > razonable donde cambiar configuración sin release importe más que el rollback por versión. No
-> es el caso de ningún componente de `impulsa`.
+> es el caso de ningún componente de `portal`.
 
 **Relacionada con:** ADR 0004 (el destino del despliegue sale del env file), ADR 0003
 (sharedPaths), ADR 0009 (el plan y el apply dicen lo mismo).
@@ -39,7 +39,7 @@ incompleta; es una plantilla imposible de completar.
 
 ### Lo que ya estaba a mano
 
-El módulo ya resolvía este problema para otro secreto. Las llaves RSA de `impulsa` se declaran
+El módulo ya resolvía este problema para otro secreto. Las llaves RSA de `portal` se declaran
 así:
 
 ```yaml
@@ -48,7 +48,7 @@ runtime:
     - key        # key/privatekey.pem + publickey.pem
 ```
 
-No están en git, viven en `/opt/app/impulsa/shared/`, se suben una vez con `-PushShared`, y el
+No están en git, viven en `/opt/app/portal/shared/`, se suben una vez con `-PushShared`, y el
 despliegue **no las carga: solo las enlaza** en cada release. El `.env` era la excepción, sin
 ninguna razón que la justifique. Dos secretos del mismo proyecto por dos caminos distintos.
 
@@ -59,7 +59,7 @@ desplegaría con éxito y fallaría en runtime, porque el archivo del servidor s
 viejo. Eso cambia un fallo **visible** —"no puedo desplegar desde CI"— por uno **silencioso**
 —"desplegué y la aplicación no arranca"—, y el segundo es peor.
 
-Al preparar esta decisión se compararon las claves reales de `impulsa`: **6 variables corrían en
+Al preparar esta decisión se compararon las claves reales de `portal`: **6 variables corrían en
 producción sin estar en `.env.example`**, y **5 estaban documentadas y no existían en
 producción**, corriendo con el valor por defecto del código sin que nadie lo hubiera decidido.
 El contrato ya estaba roto en ambas direcciones y nada lo señalaba.

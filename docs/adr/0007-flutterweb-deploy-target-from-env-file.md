@@ -22,7 +22,7 @@ port: 4000                # puerto nginx del site dedicado
 
 Esto arrastra el mismo defecto que ADR 0004 corrigió en la API: el alias SSH es
 **local a la máquina**, no portable, y vive versionado en el repo. Con el objetivo actual de
-mover el frontend a **pre-prod** primero y **prod** después (impulsa), y con `web-server`
+mover el frontend a **pre-prod** primero y **prod** después (portal), y con `web-server`
 reservándose para observabilidad (Grafana), necesitamos elegir el destino por invocación sin
 editar un archivo versionado.
 
@@ -64,9 +64,9 @@ documentada en la ayuda del cmdlet para no inducir a pensar que el `.env` viaja 
 
 `port` describe el site nginx que crea `Configure-NginxSite.sh` cuando **no existe** config —
 es una propiedad del site, portable entre entornos, no un secreto ni un binding local. Se
-mantiene en `publish.yaml` (versionado). *(Nota: en sites nginx hechos a mano — p.ej. impulsa
+mantiene en `publish.yaml` (versionado). *(Nota: en sites nginx hechos a mano — p.ej. portal
 en prod, servido en :443 por dominio — `port` es inerte porque el site ya existe y el script
-no lo sobreescribe; ver el análisis de estado de impulsa.)* Mover `port` al env se difiere
+no lo sobreescribe; ver el análisis de estado de portal.)* Mover `port` al env se difiere
 hasta que un caso real lo exija.
 
 ### 4. `-Init` siembra la clave de destino
@@ -81,7 +81,7 @@ hasta que un caso real lo exija.
 - Los `publish.yaml` existentes con `server:` siguen leyéndose como **fallback** durante una
   ventana de transición, emitiendo un warning que recomienda migrar a `MACSS_DEPLOY_SERVER`.
   (Alternativa considerada: corte duro como en ADR 0004 §1 — allí era viable porque `server`
-  solo lo usaba impulsa en una rama; aquí `Publish-FlutterWeb` ya está publicado y en uso, así
+  solo lo usaba portal en una rama; aquí `Publish-FlutterWeb` ya está publicado y en uso, así
   que se prefiere fallback + deprecación.)
 
 ## Testable requirements

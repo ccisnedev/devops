@@ -6,10 +6,10 @@
 
 El fleet creció por dos caminos que hoy duelen:
 
-1. **Una VM con muchas APIs pm2** (tigre, impulsa, micro, pyme, y una docena más):
+1. **Una VM con muchas APIs pm2** (catalogo, portal, agenda, tienda, y una docena más):
    runtime compartido → conflictos de dependencias y de versión de Node, sin aislamiento
    ("noisy neighbor"), y colisiones de puerto/nombre que exigen coreografías manuales de
-   cutover (el rename `micro` → `micro-legacy` es un síntoma).
+   cutover (el rename `agenda` → `agenda-legacy` es un síntoma).
 2. **Una VM nueva por cada API nueva**: aislamiento a costa de peso operativo — aprovisionar
    una VM entera, un usuario de servicio, el base dir con sudo (ADR-adyacente), SSH, systemd/
    pm2 — por cada workload. Lento, costoso y difícil de manejar. El sprawl VM-por-API es el

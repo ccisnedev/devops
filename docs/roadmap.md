@@ -103,8 +103,8 @@ queda para siempre. De ahí las dos releases:
 - [ ] Fallo detectivo ante `MACSS_DEPLOY_SERVER`, ante `server:` en `publish.yaml`/`stack.yaml`, y
       ante la coexistencia de clave nueva y vieja.
 - [ ] CHANGELOG con la sección de ruptura y el procedimiento de migración.
-- [ ] Migrar los env files de los repos consumidores. **Parte es un commit y parte no:** `micro`,
-      `pyme` y `tigre` declaran la clave en su `.env.example` versionado; el resto son archivos
+- [ ] Migrar los env files de los repos consumidores. **Parte es un commit y parte no:** `agenda`,
+      `tienda` y `catalogo` declaran la clave en su `.env.example` versionado; el resto son archivos
       gitignored, en cada estación y en cada servidor.
 
 **6.0.0 — identidad de la base fuera del env (ADR 0011)**
@@ -203,12 +203,12 @@ mismo artefacto.
 - [ ] Provisionar la VM de `demo` (Ubuntu 24.04 LTS, k3s single-node, CPU en `host-passthrough`)
 	y un **registry** de imágenes on-prem.
 - [ ] Implementar el emisor **`-Target k3s` mínimo**: build&push + render desde `publish.yaml`
-	+ `kubectl apply`, para una sola API (impulsa) como "hola mundo" del clúster.
+	+ `kubectl apply`, para una sola API (portal) como "hola mundo" del clúster.
 - [ ] Cerrar la convergencia a env-file (**issue #44**): `Publish-DockerStack` e `Invoke-PgSchema`
 	adoptan `-EnvFile` + `MACSS_DEPLOY_SERVER` → un solo mecanismo de destino en todo el toolkit.
-- [ ] Extender a los cuatro productos (micro, impulsa, pyme, tigre) + complementarias
+- [ ] Extender a los cuatro productos (agenda, portal, tienda, catalogo) + complementarias
 	imprescindibles; bases (SQL Server / Oracle) como `StatefulSet` con `PVC`.
-- [ ] **Stubs / sandbox** para las APIs con efectos reales (Sentinel → buró, LIGO → banca)
+- [ ] **Stubs / sandbox** para las APIs con efectos reales (buró de crédito, banca)
 	dentro de `demo`: contenerizarlas no las aísla; deben apuntar aguas abajo a un simulador.
 
 > Dependencia externa (no vive en este repo): el refactor de configuración por ambiente en cada

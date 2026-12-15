@@ -253,7 +253,7 @@ DB_PASSWORD=testpass123
 '@ | Set-Content (Join-Path $script:helpersDir "empty_report.xml")
 
         # DeployReport con alertas de pérdida de datos.
-        # Copia literal (recortada) del reporte que produjo el despliegue de impulsa del
+        # Copia literal (recortada) del reporte que produjo el despliegue de portal del
         # 2026-08-10: tres columnas de CanastaPersona que existen en prod y no en el código.
         # SqlPackage NO pone esa información en el <Item>: la deja en <Alerts> y enlaza por Id.
         @'

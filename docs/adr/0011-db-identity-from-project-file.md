@@ -17,7 +17,7 @@ Medición sobre los repos de base de datos de la organización:
 |---|---|---|
 | `chatbot` | `chatbot` | `chatbot` |
 | `CONTRATOS` | `CONTRATOS` | `CONTRATOS` |
-| `dispersion_ligo` | `dispersion_ligo` | — |
+| `pagos_lote` | `pagos_lote` | — |
 | `encuestas` | `encuestas` | — |
 | `feature_flags` | `feature_flags` | `feature_flags` |
 | `contratos` | `CONTRATOS` | `CONTRATOS` |

@@ -57,7 +57,7 @@ Describe 'Invoke-FlutterBuild' {
 
     It 'con -EnvFile pasa los defines y el flavor (como --flavor y como define), sin las demas MACSS_*' {
         Set-Content -Path '.env.uat' -Encoding UTF8 -Value @(
-            'APP_ENV=uat', 'IMPULSA_BASE_URL=https://api-uat.example.com',
+            'APP_ENV=uat', 'PORTAL_BASE_URL=https://api-uat.example.com',
             'MACSS_FLUTTER_FLAVOR=uat', 'MACSS_DEPLOY_SSH_ALIAS=uat')
         Invoke-FlutterBuild -Apk -EnvFile .env.uat 6>$null
 
@@ -65,7 +65,7 @@ Describe 'Invoke-FlutterBuild' {
         $call.Args | Should -Contain '--flavor'
         $call.Args[[array]::IndexOf($call.Args, '--flavor') + 1] | Should -Be 'uat'
         $call.Defines.APP_ENV | Should -Be 'uat'
-        $call.Defines.IMPULSA_BASE_URL | Should -Be 'https://api-uat.example.com'
+        $call.Defines.PORTAL_BASE_URL | Should -Be 'https://api-uat.example.com'
         $call.Defines.MACSS_FLUTTER_FLAVOR | Should -Be 'uat'
         $call.Defines.PSObject.Properties.Name | Should -Not -Contain 'MACSS_DEPLOY_SSH_ALIAS'
     }
@@ -149,30 +149,30 @@ Describe 'Invoke-FlutterBuild — contrato .env.example' {
         }
         Mock -ModuleName macss-devops New-Object { throw 'sin GUI' } -ParameterFilter { $ComObject }
         Set-Content -Path '.env.example' -Encoding UTF8 -Value @(
-            '# URLs del backend', 'API_URL=https://api.example.com', 'FOTOS_URL=', 'MACSS_DEPLOY_SSH_ALIAS=')
+            '# URLs del backend', 'API_URL=https://api.example.com', 'ARCHIVOS_URL=', 'MACSS_DEPLOY_SSH_ALIAS=')
     }
 
     AfterEach { Pop-Location }
 
     It 'con .env.example y sin -EnvFile falla antes de compilar, nombrando las claves' {
-        { Invoke-FlutterBuild -Web 6>$null } | Should -Throw '*API_URL, FOTOS_URL*-EnvFile*'
+        { Invoke-FlutterBuild -Web 6>$null } | Should -Throw '*API_URL, ARCHIVOS_URL*-EnvFile*'
         $script:calls | Should -HaveCount 0
     }
 
     It 'falla si al env file le falta una clave del contrato, y la nombra' {
         Set-Content -Path '.env.uat' -Encoding UTF8 -Value @('API_URL=https://uat.example.com')
-        { Invoke-FlutterBuild -Web -EnvFile .env.uat 6>$null } | Should -Throw '*Faltan en .env.uat*FOTOS_URL*'
+        { Invoke-FlutterBuild -Web -EnvFile .env.uat 6>$null } | Should -Throw '*Faltan en .env.uat*ARCHIVOS_URL*'
         $script:calls | Should -HaveCount 0
     }
 
     It 'falla si una clave del contrato esta vacia' {
-        Set-Content -Path '.env.uat' -Encoding UTF8 -Value @('API_URL=https://uat.example.com', 'FOTOS_URL=  ')
-        { Invoke-FlutterBuild -Web -EnvFile .env.uat 6>$null } | Should -Throw '*vacias en .env.uat*FOTOS_URL*'
+        Set-Content -Path '.env.uat' -Encoding UTF8 -Value @('API_URL=https://uat.example.com', 'ARCHIVOS_URL=  ')
+        { Invoke-FlutterBuild -Web -EnvFile .env.uat 6>$null } | Should -Throw '*vacias en .env.uat*ARCHIVOS_URL*'
         $script:calls | Should -HaveCount 0
     }
 
     It 'las claves MACSS_* del .env.example no son parte del contrato' {
-        Set-Content -Path '.env.uat' -Encoding UTF8 -Value @('API_URL=https://uat.example.com', 'FOTOS_URL=https://f.example.com')
+        Set-Content -Path '.env.uat' -Encoding UTF8 -Value @('API_URL=https://uat.example.com', 'ARCHIVOS_URL=https://f.example.com')
         Invoke-FlutterBuild -Web -EnvFile .env.uat 6>$null
         $script:calls | Should -HaveCount 1
     }

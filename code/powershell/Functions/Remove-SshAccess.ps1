@@ -50,7 +50,7 @@ Also remove the local private/public key files and the ~/.ssh/config alias.
 Allow removing the last remaining key (lockout override).
 
 .EXAMPLE
-Remove-SshAccess -HostName 192.168.10.18 -User deploy -PublicKey C:\old\publickey -BootstrapUser me -Sudo
+Remove-SshAccess -HostName 192.0.2.18 -User deploy -PublicKey C:\old\publickey -BootstrapUser me -Sudo
 #>
 function Remove-SshAccess {
     [CmdletBinding()]

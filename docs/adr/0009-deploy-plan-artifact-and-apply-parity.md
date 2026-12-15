@@ -10,7 +10,7 @@ esto quedó incumplido: hoy `-Apply` (en `Publish-FlutterWeb`, `Publish-NodeApi`
 solo un resumen de la **config local** y confirma con una acción de una línea, mientras que
 `-Plan` además **sondea el servidor** (versión `current`, si la release existe, estado de nginx /
 sharedPaths / puertos) y muestra las acciones. Es decir, `-Apply` confirma contra un plan más
-pobre que el que `-Plan` enseña — divergencia observada durante el despliegue de `pyme` a prod
+pobre que el que `-Plan` enseña — divergencia observada durante el despliegue de `tienda` a prod
 (2026-07-23).
 
 Además, el plan solo existía en pantalla: no quedaba un **artefacto** revisable (para adjuntar a

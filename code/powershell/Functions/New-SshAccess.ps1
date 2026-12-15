@@ -19,7 +19,7 @@ Alias to create in ~/.ssh/config (this is what later goes in publish.yaml as `se
 IP or DNS name of the server.
 
 .PARAMETER User
-Account the alias logs in as and that will own the key on the server (e.g. svc-fotos).
+Account the alias logs in as and that will own the key on the server (e.g. svc-galeria).
 
 .PARAMETER Port
 SSH port (default 22).
@@ -60,12 +60,12 @@ here and only names the alias in that printed block (defaults to -HostName).
 Overwrite an existing key at -KeyPath and replace an existing Host alias.
 
 .EXAMPLE
-New-SshAccess -Server fotos-vm -HostName 192.168.10.110 -User svc-fotos -BootstrapUser '44358590@cacsi.local' -Sudo
+New-SshAccess -Server galeria-vm -HostName 192.0.2.110 -User svc-galeria -BootstrapUser 'usuario@dominio.local' -Sudo
 
 .EXAMPLE
-# A colleague ran `ssh-keygen -t ed25519 -f ~/.ssh/prod -C soporte@prod-mmeca` and sent prod.pub:
-New-SshAccess -PublicKeyFile .\prod.pub -Server prod -HostName 192.168.10.18 -User soporte `
-              -BootstrapUser cacsiadmin -BootstrapIdentityFile ~/.ssh/prod
+# A colleague ran `ssh-keygen -t ed25519 -f ~/.ssh/prod -C soporte@prod-demo` and sent prod.pub:
+New-SshAccess -PublicKeyFile .\prod.pub -Server prod -HostName 192.0.2.18 -User soporte `
+              -BootstrapUser admin -BootstrapIdentityFile ~/.ssh/prod
 #>
 function New-SshAccess {
     [CmdletBinding(DefaultParameterSetName = 'Generate')]

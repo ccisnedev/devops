@@ -3,7 +3,7 @@
 # Append a public key to a target user's authorized_keys (idempotent), fixing perms.
 #
 # Variables replaced by PowerShell:
-#   __TARGET_USER__ : account that will own the key (e.g. svc-fotos)
+#   __TARGET_USER__ : account that will own the key (e.g. svc-galeria)
 #   __PUBKEY__      : full public key line ("ssh-ed25519 AAAA... comment")
 #   __USE_SUDO__    : "1" to operate on another user's home via sudo, else "0"
 
