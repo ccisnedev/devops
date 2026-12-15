@@ -1,6 +1,6 @@
 @{
     RootModule = 'macss-devops.psm1'
-    ModuleVersion = '9.0.2'
+    ModuleVersion = '9.1.0'
     GUID = 'fc00a549-8aa9-4b58-b4f8-6e1e5d39e22a'
     Author = 'ccisne.dev'
     CompanyName = 'ccisne.dev'
@@ -16,6 +16,7 @@
         , 'Invoke-PgSchema'
         , 'Publish-NodeApi'
         , 'Publish-CloudRun'
+        , 'Publish-FirebaseHosting'
         , 'Publish-EnvSecret'
         , 'Publish-DockerStack'
         , 'Publish-FlutterWeb'
