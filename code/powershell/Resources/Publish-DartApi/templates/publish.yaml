@@ -1,0 +1,36 @@
+# publish.yaml — Configuración de despliegue para una API Dart (shelf)
+# Generado por: Publish-DartApi -Init
+# La versión se lee siempre de pubspec.yaml; el nombre también, salvo el override 'name:'.
+# NO incluya secretos en este archivo — este archivo SÍ se versiona.
+#
+# El SERVIDOR DESTINO no vive aquí (sería un alias específico de cada máquina). Vive en el
+# env file gitignored, en 'MACSS_DEPLOY_SSH_ALIAS' (un alias de ~/.ssh/config). Se elige el
+# entorno con -EnvFile (default .env; prod = -EnvFile .env.production). Ver ADR 0004.
+#
+# El binario se compila en LOCAL (dart compile exe, para Linux x64: requiere Dart >= 3.8) y se
+# sube al servidor, que no necesita el SDK de Dart. Ver ADR 0022.
+
+# ─── Identidad ────────────────────────────────────────
+# Override opcional del nombre del servicio (directorio /opt/app/<name>, proceso de pm2 o unidad
+# de systemd). Sin esta clave se usa 'name' de pubspec.yaml tal cual. Útil si el paquete lleva
+# mayúsculas (MyApi) y el proceso conviene en minúsculas.
+# name: myapi
+
+# ─── Runtime ──────────────────────────────────────────
+runtime:
+  processManager: pm2         # pm2 | systemd
+  entrypoint: bin/server.dart # fuente que se compila; el binario queda en bin/server dentro de la release
+  useSudo: false              # true: instala archivos con sudo (deploy a un dir que no es tuyo); false (default): rootless
+  # sharedPaths:              # opcional (ADR 0014): '.env' vive en el servidor (shared/.env) y la release lo enlaza
+  #   - .env
+
+# ─── API ──────────────────────────────────────────────
+# basePath del API: el healthcheck se hace en {basePath}/health. Una API Dart no tiene
+# package.json, así que se declara aquí. Vacío = /health en la raíz.
+api:
+  basePath: ""                # ej. /api
+
+# ─── Health Check ─────────────────────────────────────
+health:
+  retries: 6                  # intentos
+  interval: 3                 # segundos entre intentos

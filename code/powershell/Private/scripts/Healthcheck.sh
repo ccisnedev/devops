@@ -4,12 +4,16 @@
 #
 # Variables reemplazadas por PowerShell:
 #   __HEALTHURL__ : URL completa del healthcheck (ej: http://127.0.0.1:4321/health)
+#   __RETRIES__   : (opcional) numero de intentos (default 6)
+#   __INTERVAL__  : (opcional) segundos entre intentos (default 2)
 
 set -e
 
 tries=0
-max_tries=6
-sleep_time=2
+max_tries="__RETRIES__"
+case "$max_tries" in ''|*[!0-9]*) max_tries=6;; esac
+sleep_time="__INTERVAL__"
+case "$sleep_time" in ''|*[!0-9]*) sleep_time=2;; esac
 
 echo "Verificando health endpoint: __HEALTHURL__"
 

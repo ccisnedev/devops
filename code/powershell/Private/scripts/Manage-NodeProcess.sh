@@ -10,6 +10,10 @@
 #   __ENV_FILE__         : ruta absoluta al .env (ej: /opt/app/myapi/current/.env)
 #   __PORT__             : puerto de la aplicación
 #   __USER__             : usuario que ejecuta el proceso
+#   __INTERPRETER__      : (opcional) 'none' = el entrypoint es un binario nativo ejecutable (p. ej.
+#                          Publish-DartApi): pm2 arranca con '--interpreter none' (o 'interpreter: none'
+#                          en el ecosystem) y systemd ejecuta el binario sin 'node'. Sin reemplazar,
+#                          el entrypoint es un script de Node (comportamiento de Publish-NodeApi).
 
 set -e
 
@@ -27,6 +31,8 @@ WORKING_DIR="__WORKING_DIR__"
 ENV_FILE="__ENV_FILE__"
 PORT="__PORT__"
 OWNER="__USER__"
+INTERPRETER="__INTERPRETER__"
+case "$INTERPRETER" in __*__) INTERPRETER="node";; esac
 
 # ─── Guard de handoff de puerto ──────────────────────────
 # Antes de arrancar, esperar (acotado) a que el PORT quede libre. Un restart de nuestra propia
@@ -65,11 +71,19 @@ if [ "$PROCESS_MANAGER" = "systemd" ]; then
 
     SERVICE_FILE="/etc/systemd/system/${NAME}.service"
 
+    if [ "$INTERPRETER" = "none" ]; then
+        UNIT_KIND="API"
+        EXEC_START="$ENTRY_PATH"
+    else
+        UNIT_KIND="Node.js API"
+        EXEC_START="$NODE_BIN $ENTRY_PATH"
+    fi
+
     echo "Generando unit file: $SERVICE_FILE"
 
     sudo tee "$SERVICE_FILE" > /dev/null <<EOF
 [Unit]
-Description=$NAME Node.js API
+Description=$NAME $UNIT_KIND
 After=network.target
 
 [Service]
@@ -77,7 +91,7 @@ Type=simple
 User=$OWNER
 WorkingDirectory=$WORKING_DIR
 EnvironmentFile=$ENV_FILE
-ExecStart=$NODE_BIN $ENTRY_PATH
+ExecStart=$EXEC_START
 Restart=always
 RestartSec=5
 StandardOutput=journal
@@ -202,9 +216,16 @@ elif [ "$PROCESS_MANAGER" = "pm2" ]; then
 
         wait_port_free "$PORT" || exit 1
 
+        # Binario nativo: sin interprete, o pm2 intentaria ejecutarlo con node.
+        INTERPRETER_ARGS=()
+        if [ "$INTERPRETER" = "none" ]; then
+            INTERPRETER_ARGS=(--interpreter none)
+        fi
+
         pm2 start "$ENTRY_PATH" \
             --name "$NAME" \
             --cwd "$WORKING_DIR" \
+            "${INTERPRETER_ARGS[@]}" \
             --update-env
 
         pm2 save
