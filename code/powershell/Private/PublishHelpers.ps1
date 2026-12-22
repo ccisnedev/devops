@@ -1155,6 +1155,72 @@ function Test-CleanWorktree {
 
 <#
 .SYNOPSIS
+Identificador de release v{version}+{shortSha}, con la regla del arbol sucio (ADR 0003, ADR 0022).
+
+.DESCRIPTION
+Criterio comun a los cmdlets que arman el artefacto con lo que hay en disco (Publish-DartApi,
+Publish-StaticWeb): el release se identifica por el commit, asi que un arbol con cambios sin
+commitear daria un release cuyo sha no describe lo desplegado.
+
+  - Arbol limpio:        v1.2.3+abc1234
+  - Arbol sucio:         falla, salvo -AllowDirty: v1.2.3+abc1234-dirty
+  - Sin repositorio git: v1.2.3
+
+-Lenient (para -Plan) no falla: marca el release como -dirty y sigue, porque un plan existe para
+mostrar lo que pasaria, no para negarse (ADR 0009).
+
+.PARAMETER ProjectRoot
+Directorio del proyecto; en un monorepo el guard se acota a este subarbol (Test-CleanWorktree).
+
+.PARAMETER Version
+Version del proyecto (se descarta la build metadata).
+
+.PARAMETER Artifact
+Sujeto del mensaje de error ('El binario', 'El sitio'), para que diga que se arma.
+#>
+function Resolve-ReleaseIdentity {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$ProjectRoot,
+        [Parameter(Mandatory = $true)][string]$Version,
+        [Parameter()][switch]$AllowDirty,
+        [Parameter()][switch]$Lenient,
+        [Parameter()][string]$Artifact = 'El artefacto'
+    )
+
+    $baseVersion = ($Version -split '\+')[0]
+
+    $sha = "$(& git -C $ProjectRoot rev-parse --short HEAD 2>$null)".Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $sha) {
+        return [pscustomobject]@{
+            ReleaseId = "v$baseVersion"
+            GitSha    = ''
+            InGitRepo = $false
+            Dirty     = $false
+        }
+    }
+
+    $dirty = -not (Test-CleanWorktree -Path $ProjectRoot)
+    if ($dirty) {
+        if (-not $AllowDirty -and -not $Lenient) {
+            throw "El árbol de trabajo tiene cambios sin commitear. $Artifact se arma con lo que hay en disco y el release se identifica por el commit; commitee los cambios o use -AllowDirty."
+        }
+        if ($AllowDirty -and -not $Lenient) {
+            Write-Warning "Árbol sucio: -AllowDirty arma el working dir. La release se marcará -dirty."
+        }
+        $sha = "$sha-dirty"
+    }
+
+    return [pscustomobject]@{
+        ReleaseId = (Get-ReleaseId -Version $baseVersion -ShortSha $sha)
+        GitSha    = $sha
+        InGitRepo = $true
+        Dirty     = $dirty
+    }
+}
+
+<#
+.SYNOPSIS
 Empaqueta como tar el subarbol versionado (HEAD) del directorio indicado, con sus
 archivos en la RAIZ del tar. Agnostico a la profundidad del subdir en el repo.
 

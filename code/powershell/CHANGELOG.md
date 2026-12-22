@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [10.2.0] - 2026-12-22
+
+### Added
+
+- `Publish-StaticWeb`: publica un sitio estático de cualquier framework (export de Next.js, Vite, Astro, Flutter Web) en un servidor Linux con nginx, con `-Init` / `-Plan` / `-Apply` / `-EnvFile` / `-AutoApprove` / `-Force` / `-AllowDirty` (ADR 0023). Ejecuta el `build.command` de `publish.yaml` en un `pwsh` hijo, con las variables del env file sin las `MACSS_*`, y publica `build.output`. `name` y `version` salen de `package.json` o de `pubspec.yaml`; `publish.yaml` puede fijar `name`. Cada release es `v{versión}+{commit}`; un árbol con cambios sin commitear falla salvo `-AllowDirty`. Escribe `macss-release.json` en el sitio, instala en `/var/www/<name>/releases/<release>` verificando antes el artefacto, mueve `current` de forma atómica y comprueba que el puerto sirve ese release. Si el site de nginx no existe lo crea con `routing: spa` (todo a `index.html`) o `routing: files` (`/casos` → `casos.html`, lo demás 404). Publicar no usa sudo: la carpeta `/var/www/<name>` debe ser del usuario de despliegue y los archivos quedan suyos con 644/755. El plan comprueba esos permisos y si hay sudo para crear un site nuevo, y si falta la preparación única la marca como bloqueante con los comandos que debe ejecutar un administrador.
+- `Resolve-ReleaseIdentity`: el criterio del release con commit y del árbol sucio, compartido por `Publish-DartApi` y `Publish-StaticWeb`.
+
+### Changed
+
+- `Configure-NginxSite.sh` acepta `__ROUTING__` y `__CMDLET__` opcionales; sin ellos genera el mismo site de SPA que antes.
+- El sondeo del plan de `Publish-FlutterWeb` informa además el usuario de despliegue, si puede escribir en la carpeta del sitio y si tiene sudo; `Publish-FlutterWeb` todavía no lo usa.
+- `Invoke-WebVerification` acepta `-VersionPath` (default `version.json`) y `-ExpectedRelease`, que exige el release completo y no solo la versión. Sin ellos, el comportamiento de `Publish-FlutterWeb` no cambia.
+
 ## [10.1.0] - 2026-12-21
 
 ### Added
