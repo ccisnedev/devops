@@ -16,6 +16,13 @@
 #   __RELEASE_ID__  : (ADR 0003, opcional) id de release v{version}+{sha}
 #                     (default v$VERSION si no se reemplaza)
 #   __GIT_SHA__     : (ADR 0003, opcional) sha corto del commit desplegado (provenance)
+#
+# Reutilizado por Publish-DartApi (un binario nativo en vez de un script de Node). Para eso hay
+# tres placeholders opcionales mas; sin reemplazar el comportamiento es el de Publish-NodeApi:
+#   __NODE_VERSION__ = none : no se exige Node.js en el servidor
+#   __EXECUTABLE__   = 1    : el entrypoint se marca ejecutable (chmod +x) antes de activar el release
+#   __ENV_IN_TARBALL__ = 1  : el .env viaja dentro del tarball (no como archivo aparte en /tmp)
+#   __CMDLET__              : cmdlet que se nombra al pedir -PushShared (default Publish-NodeApi)
 
 set -e
 
@@ -44,26 +51,36 @@ RELEASE_ID="__RELEASE_ID__"
 case "$RELEASE_ID" in __*__) RELEASE_ID="v$VERSION";; esac
 GIT_SHA="__GIT_SHA__"
 case "$GIT_SHA" in __*__) GIT_SHA="";; esac
+EXECUTABLE="__EXECUTABLE__"
+case "$EXECUTABLE" in __*__) EXECUTABLE="0";; esac
+ENV_IN_TARBALL="__ENV_IN_TARBALL__"
+case "$ENV_IN_TARBALL" in __*__) ENV_IN_TARBALL="0";; esac
+CMDLET="__CMDLET__"
+case "$CMDLET" in __*__) CMDLET="Publish-NodeApi";; esac
 
 RELEASE_DIR="$REMOTE_ROOT/$NAME/releases/$RELEASE_ID"
 TARBALL="/tmp/${NAME}-${RELEASE_ID}.tar.gz"
 ENV_FILE="/tmp/${NAME}.env.production"
 
 # ─── 1. Verificar Node.js ───────────────────────────────
-echo "Verificando Node.js..."
-if ! command -v node >/dev/null 2>&1; then
-    echo "ERROR: Node.js no está instalado" >&2
-    exit 1
-fi
+if [ "$NODE_VERSION_REQ" = "none" ]; then
+    echo "Node.js: no requerido (binario nativo)"
+else
+    echo "Verificando Node.js..."
+    if ! command -v node >/dev/null 2>&1; then
+        echo "ERROR: Node.js no está instalado" >&2
+        exit 1
+    fi
 
-NODE_CURRENT=$(node -v | sed 's/^v//' | cut -d. -f1)
-NODE_REQUIRED=$(echo "$NODE_VERSION_REQ" | sed 's/[^0-9]//g')
+    NODE_CURRENT=$(node -v | sed 's/^v//' | cut -d. -f1)
+    NODE_REQUIRED=$(echo "$NODE_VERSION_REQ" | sed 's/[^0-9]//g')
 
-if [ "$NODE_CURRENT" -lt "$NODE_REQUIRED" ]; then
-    echo "ERROR: Node.js v${NODE_CURRENT} instalado, se requiere $NODE_VERSION_REQ" >&2
-    exit 1
+    if [ "$NODE_CURRENT" -lt "$NODE_REQUIRED" ]; then
+        echo "ERROR: Node.js v${NODE_CURRENT} instalado, se requiere $NODE_VERSION_REQ" >&2
+        exit 1
+    fi
+    echo "  Node.js v$(node -v | sed 's/^v//') OK"
 fi
-echo "  Node.js v$(node -v | sed 's/^v//') OK"
 
 # ─── 2. Crear directorio del release ────────────────────
 echo "Creando release directory: $RELEASE_DIR"
@@ -100,6 +117,10 @@ if [ -f "$ENV_FILE" ]; then
     $SUDO rm -f "$ENV_FILE"
 elif [ "$ENV_ES_SHARED" = "1" ]; then
     echo "  .env: sharedPath, se enlaza desde shared/"
+elif [ "$ENV_IN_TARBALL" = "1" ] && [ -f "$RELEASE_DIR/.env" ]; then
+    # Viene del tarball (Publish-DartApi): contiene secretos, solo para el dueño.
+    $SUDO chmod 600 "$RELEASE_DIR/.env"
+    echo "  .env: incluido en el tarball del release"
 else
     echo "WARNING: No se encontró $ENV_FILE" >&2
 fi
@@ -140,7 +161,7 @@ if [ -n "$SHARED_PATHS" ]; then
             echo "ERROR: shared path '$p' (publish.yaml runtime.sharedPaths) falta o está vacío en el servidor:" >&2
             echo "         $SRC" >&2
             echo "       Es un archivo/carpeta runtime NO versionado (secreto/clave) sin contenido usable." >&2
-            echo "       Suba su contenido con:  Publish-NodeApi -PushShared" >&2
+            echo "       Suba su contenido con:  $CMDLET -PushShared" >&2
             exit 6
         fi
         DEST="$RELEASE_DIR/$p"
@@ -159,6 +180,12 @@ if [ ! -f "$RELEASE_DIR/$ENTRYPOINT" ]; then
     exit 1
 fi
 echo "  entrypoint OK: $ENTRYPOINT"
+
+# Binario nativo: el tar de Windows/macOS no garantiza el bit de ejecucion.
+if [ "$EXECUTABLE" = "1" ]; then
+    $SUDO chmod +x "$RELEASE_DIR/$ENTRYPOINT"
+    echo "  entrypoint ejecutable (chmod +x)"
+fi
 
 # ─── 5b. Provenance: escribir archivo RELEASE ───────────
 # Registra que commit corre en este release (anti-drift). En modo sudo el chown -R

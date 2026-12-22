@@ -300,7 +300,10 @@ function New-SharedEnvRestartNotice {
     param(
         [Parameter(Mandatory = $true)][string]$ProcessManager,
         [Parameter(Mandatory = $true)][string]$AppName,
-        [Parameter(Mandatory = $true)][string]$Server
+        [Parameter(Mandatory = $true)][string]$Server,
+
+        # Cmdlet que se nombra para desplegar un release nuevo (Publish-DartApi tiene el suyo).
+        [Parameter()][string]$Cmdlet = 'Publish-NodeApi'
     )
 
     # '--update-env' no es opcional: sin esa bandera pm2 reutiliza el entorno que ya tenia
@@ -317,7 +320,7 @@ function New-SharedEnvRestartNotice {
         "",
         "Para aplicarla, una de las dos:",
         "  - en '$Server':  $comando",
-        "  - o un release nuevo:  Publish-NodeApi -Apply"
+        "  - o un release nuevo:  $Cmdlet -Apply"
     )
 }
 

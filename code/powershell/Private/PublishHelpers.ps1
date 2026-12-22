@@ -537,15 +537,14 @@ Lee un archivo .sh desde el directorio scripts/, reemplaza variables
 tipo __PLACEHOLDER__ con valores reales, y retorna el contenido procesado.
 
 .PARAMETER ScriptName
-Nombre del archivo de script (ej: "Build-DartBinary.sh").
+Nombre del archivo de script (ej: "Healthcheck.sh").
 
 .PARAMETER Placeholders
 Hashtable con los valores a reemplazar. Keys deben incluir __ antes y después.
 
 .EXAMPLE
-$script = Get-BashScript -ScriptName "Build-DartBinary.sh" -Placeholders @{
-    '__WSLPROJECT__' = '/mnt/d/myproject'
-    '__WSLWINOUT__' = '/mnt/c/temp/output'
+$script = Get-BashScript -ScriptName "Healthcheck.sh" -Placeholders @{
+    '__HEALTHURL__' = 'http://127.0.0.1:8080/health'
 }
 #>
 function Get-BashScript {
@@ -1063,14 +1062,18 @@ function Add-EnvDeployKey {
         # Siembra además PORT y NODE_ENV. Solo tiene sentido para una API Node: en una web
         # estática nadie las lee, y PORT confunde porque el puerto de nginx vive en publish.yaml.
         [Parameter(Mandatory = $false)]
-        [switch]$NodeDefaults
+        [switch]$NodeDefaults,
+
+        # Siembra solo PORT (sin NODE_ENV): para una API que no es Node (Publish-DartApi).
+        [Parameter(Mandatory = $false)]
+        [switch]$PortDefault
     )
 
     $keyComment = '# Destino del despliegue: alias de ~/.ssh/config (config local, per-máquina).'
 
     if (-not (Test-Path $Path)) {
         $header = if ($EnvLabel) { "# Env file — $EnvLabel." } else { '# Env file.' }
-        $runtimeKeys = if ($NodeDefaults) { "`nPORT=8080`nNODE_ENV=production" } else { '' }
+        $runtimeKeys = if ($NodeDefaults) { "`nPORT=8080`nNODE_ENV=production" } elseif ($PortDefault) { "`nPORT=8080" } else { '' }
         $tpl = @"
 $header Se copia al servidor como .env del release
 # (sin las claves MACSS_DEPLOY_*). NO versionar (está en .gitignore).
@@ -1251,6 +1254,9 @@ Sin cwd, pm2 resuelve script y cwd contra process.cwd() del CLI, que Node entreg
 (getcwd): el app quedaria registrado con releases/<release> y un 'pm2 restart' o un 'pm2
 resurrect' tras cambiar 'current' seguirian corriendo el release viejo (#110).
 
+.PARAMETER Interpreter
+'none' para un binario nativo (cada app recibe "interpreter": "none"). Vacio: sin la clave.
+
 .EXAMPLE
 New-Pm2EcosystemJson -AppName 'agenda' -Entrypoint 'server.js' -RuntimeEnv @{ NODE_ENV = 'production' } `
     -WorkingDir '/opt/app/agenda/current'
@@ -1264,7 +1270,12 @@ function New-Pm2EcosystemJson {
         [object]$Processes,
         [ValidateSet('always', 'on-failure', 'no')][string]$Restart = 'always',
         [int]$RestartDelaySec = 5,
-        [string]$WorkingDir
+        [string]$WorkingDir,
+
+        # Interprete de cada app. Vacio (default) = pm2 decide por la extension del script (node
+        # para .js). 'none' = el script es un binario nativo y pm2 lo ejecuta directo
+        # (Publish-DartApi). Va para todas las apps: no es parte del schema por proceso.
+        [string]$Interpreter
     )
 
     # Interseccion systemd n pm2 (ADR 0005): unicas claves portables por proceso.
@@ -1331,6 +1342,7 @@ function New-Pm2EcosystemJson {
             }
         }
         if ($cwd) { $app['cwd'] = $cwd }
+        if ($Interpreter) { $app['interpreter'] = $Interpreter }
         if ($mergedEnv.Count -gt 0) { $app['env'] = $mergedEnv }
         [void]$apps.Add($app)
     }

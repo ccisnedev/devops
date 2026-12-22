@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [10.1.0] - 2026-12-21
+
+### Added
+
+- `Publish-DartApi`: despliega una API Dart (shelf) a un servidor Linux por SSH con el contrato `-Init` / `-Plan` / `-Apply` / `-EnvFile` / `-AutoApprove` / `-AllowDirty` / `-PushShared` de `Publish-NodeApi`: releases versionados con symlink `current`, pm2 (por omisión) o systemd, y healthcheck en `{api.basePath}/health` con `health.retries` y `health.interval`. En vez de empaquetar fuentes compila en local un binario nativo con `dart pub get` y `dart compile exe --target-os=linux --target-arch=x64 -DAPP_VERSION=<versión>`, también desde Windows y macOS (requiere Dart 3.8 o superior, que se comprueba antes de compilar), en el sitio para que funcionen las dependencias por ruta. El servidor no necesita el SDK de Dart. `name` y `version` salen de `pubspec.yaml`; `publish.yaml` admite `name:` para fijar el nombre del servicio en minúsculas. El tar.gz lleva `bin/server` y el env file como `.env` (sin `MACSS_DEPLOY_*`), salvo que `.env` sea un `runtime.sharedPaths` (ADR 0014). pm2 arranca el binario sin intérprete y con el directorio de trabajo en `current`, porque la app lee su `.env` de ahí; systemd lo ejecuta directo. Un árbol con cambios sin commitear falla salvo `-AllowDirty`, que marca la release con `-dirty` (ADR 0022).
+
+### Changed
+
+- `Manage-NodeProcess.sh`, `Install-NodeApi.sh` y `Healthcheck.sh` aceptan placeholders opcionales (`__INTERPRETER__`, `__EXECUTABLE__`, `__ENV_IN_TARBALL__`, `__CMDLET__`, `__RETRIES__`, `__INTERVAL__`) para servir también a `Publish-DartApi`; sin ellos el comportamiento de `Publish-NodeApi` no cambia.
+
 ## [10.0.0] - 2026-12-15
 
 ### Changed (breaking)
