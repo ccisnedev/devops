@@ -214,3 +214,33 @@ Describe "New-WebVerificationScript — el sondeo" {
         $s | Should -Match 'PUERTO_URL|puerto del destino'
     }
 }
+
+Describe "ConvertTo-WebVerification — release completo (Publish-StaticWeb)" {
+
+    It "con -ExpectedRelease exige el release, no solo la versión" {
+        # Dos releases de la misma versión con commits distintos: la versión sola no los separa.
+        $p = [pscustomobject]@{ HttpCode = '200'; FinalCode = '200'; ServedVersion = '2.4.30'; ServedRelease = 'v2.4.30+aaaaaaa' }
+        $r = ConvertTo-WebVerification -Probe $p -ExpectedVersion '2.4.30' -ExpectedRelease 'v2.4.30+bbbbbbb'
+        $r.Level | Should -Be 'error'
+        $r.Text | Should -Match 'v2\.4\.30\+bbbbbbb.*v2\.4\.30\+aaaaaaa'
+    }
+
+    It "con el release correcto es 'ok' y lo nombra" {
+        $p = [pscustomobject]@{ HttpCode = '200'; FinalCode = '200'; ServedVersion = '2.4.30'; ServedRelease = 'v2.4.30+bbbbbbb' }
+        $r = ConvertTo-WebVerification -Probe $p -ExpectedVersion '2.4.30' -ExpectedRelease 'v2.4.30+bbbbbbb'
+        $r.Level | Should -Be 'ok'
+        $r.Text | Should -Be 'sirviendo v2.4.30+bbbbbbb'
+    }
+
+    It "el aviso nombra el archivo que se buscó" {
+        $p = [pscustomobject]@{ HttpCode = '200'; FinalCode = '200'; ServedVersion = ''; ServedRelease = '' }
+        (ConvertTo-WebVerification -Probe $p -ExpectedVersion '1.0.0' -VersionPath 'macss-release.json').Text | Should -Match 'macss-release\.json'
+    }
+
+    It "el sondeo lee el archivo indicado y la clave release" {
+        $s = New-WebVerificationScript -Port 4100 -VersionPath 'macss-release.json'
+        $s | Should -Match '/macss-release\.json'
+        $s | Should -Match 'RELEASE:'
+        (ConvertFrom-WebProbeOutput -Lines @('FINAL:200', 'VERSION:1.0.0', 'RELEASE:v1.0.0+abc')).ServedRelease | Should -Be 'v1.0.0+abc'
+    }
+}

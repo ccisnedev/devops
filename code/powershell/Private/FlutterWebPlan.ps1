@@ -66,6 +66,18 @@ else
         echo "NGINX:will-create"
     fi
 fi
+
+# Quién despliega y qué puede hacer sin root. Publish-StaticWeb no usa sudo para instalar: la
+# carpeta del sitio debe ser del usuario de despliegue (ADR 0023 §7).
+echo "DEPLOYUSER:`$(id -un):`$(id -gn)"
+if [ -d "$RemoteWebRoot/$AppName" ]; then
+    if [ -w "$RemoteWebRoot/$AppName" ]; then echo "WEBDIR:writable"; else echo "WEBDIR:not-writable"; fi
+elif [ -w "$RemoteWebRoot" ]; then
+    echo "WEBDIR:creatable"
+else
+    echo "WEBDIR:missing"
+fi
+if sudo -n true 2>/dev/null; then echo "SUDO:yes"; else echo "SUDO:no"; fi
 "@
 
     $tmpLocal = New-UnixTempFile -Content $reportScript -Prefix "psdevops_report_flutterweb_"
@@ -89,12 +101,19 @@ fi
         Release = 'desconocido'
         Nginx      = 'desconocido'
         NginxPorts = @()
+        WebDir     = 'desconocido'
+        Sudo       = 'desconocido'
+        DeployUser = ''
+        DeployGroup = ''
     }
     foreach ($line in $output) {
         if ($line -match '^CURRENT:(.+)$') { $probe.Current = $Matches[1] }
         if ($line -match '^RELEASE:(.+)$') { $probe.Release = $Matches[1] }
         if ($line -match '^NGINX:(.+)$')      { $probe.Nginx = $Matches[1] }
         if ($line -match '^NGINXPORTS:(.+)$') { $probe.NginxPorts = @($Matches[1] -split ',' | ForEach-Object { [int]$_ }) }
+        if ($line -match '^WEBDIR:(.+)$')     { $probe.WebDir = $Matches[1] }
+        if ($line -match '^SUDO:(.+)$')       { $probe.Sudo = $Matches[1] }
+        if ($line -match '^DEPLOYUSER:([^:]+):(.+)$') { $probe.DeployUser = $Matches[1]; $probe.DeployGroup = $Matches[2] }
     }
     return $probe
 }

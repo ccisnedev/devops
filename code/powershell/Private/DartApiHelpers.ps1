@@ -397,35 +397,8 @@ function Resolve-DartReleaseIdentity {
         [Parameter()][switch]$Lenient
     )
 
-    $baseVersion = ($Version -split '\+')[0]
-
-    $sha = "$(& git -C $ProjectRoot rev-parse --short HEAD 2>$null)".Trim()
-    if ($LASTEXITCODE -ne 0 -or -not $sha) {
-        return [pscustomobject]@{
-            ReleaseId = "v$baseVersion"
-            GitSha    = ''
-            InGitRepo = $false
-            Dirty     = $false
-        }
-    }
-
-    $dirty = -not (Test-CleanWorktree -Path $ProjectRoot)
-    if ($dirty) {
-        if (-not $AllowDirty -and -not $Lenient) {
-            throw "El árbol de trabajo tiene cambios sin commitear. El binario se compila de lo que hay en disco y el release se identifica por el commit; commitee los cambios o use -AllowDirty."
-        }
-        if ($AllowDirty -and -not $Lenient) {
-            Write-Warning "Árbol sucio: -AllowDirty compila el working dir. La release se marcará -dirty."
-        }
-        $sha = "$sha-dirty"
-    }
-
-    return [pscustomobject]@{
-        ReleaseId = (Get-ReleaseId -Version $baseVersion -ShortSha $sha)
-        GitSha    = $sha
-        InGitRepo = $true
-        Dirty     = $dirty
-    }
+    return Resolve-ReleaseIdentity -ProjectRoot $ProjectRoot -Version $Version `
+        -AllowDirty:$AllowDirty -Lenient:$Lenient -Artifact 'El binario'
 }
 
 function New-DartApiPackage {

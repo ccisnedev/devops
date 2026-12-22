@@ -6,11 +6,20 @@
 # Variables reemplazadas por PowerShell:
 #   __NAME__ : nombre del proyecto (usado como nombre de archivo y root)
 #   __PORT__ : puerto donde nginx escuchará para esta app
+#   __ROUTING__ : (opcional) 'spa' (default: toda ruta desconocida sirve index.html, como
+#                 Flutter Web) o 'files' (cada ruta es un archivo: /casos -> casos.html; lo que
+#                 no existe es 404, como un export estático de Next.js)
+#   __CMDLET__  : (opcional) cmdlet que genera el site, para el comentario (default
+#                 Publish-FlutterWeb)
 
 set -e
 
 NAME="__NAME__"
 PORT="__PORT__"
+ROUTING="__ROUTING__"
+case "$ROUTING" in files) ;; *) ROUTING=spa ;; esac
+CMDLET="__CMDLET__"
+case "$CMDLET" in __*|'') CMDLET="Publish-FlutterWeb" ;; esac
 
 SITES_AVAILABLE="/etc/nginx/sites-available/$NAME"
 SITES_ENABLED="/etc/nginx/sites-enabled/$NAME"
@@ -33,18 +42,27 @@ fi
 # ─── 3. Crear configuración ─────────────────────────────
 echo "Creando configuración nginx: $SITES_AVAILABLE"
 
+if [ "$ROUTING" = "files" ]; then
+    LOCATION_BODY='try_files $uri $uri.html $uri/ =404;'
+    ERROR_PAGE='error_page 404 /404.html;'
+else
+    LOCATION_BODY='try_files $uri $uri/ /index.html;'
+    ERROR_PAGE=''
+fi
+
 sudo tee "$SITES_AVAILABLE" > /dev/null <<EOF
-# $NAME - Flutter Web (puerto $PORT)
-# Generado por: Publish-FlutterWeb -Deploy (PSDevOps)
+# $NAME - sitio estático (puerto $PORT, rutas: $ROUTING)
+# Generado por: $CMDLET -Apply (macss-devops)
 server {
     listen $PORT;
     server_name _;
 
     root $WEB_ROOT;
     index index.html index.htm;
+    $ERROR_PAGE
 
     location / {
-        try_files \$uri \$uri/ /index.html;
+        $LOCATION_BODY
     }
 }
 EOF

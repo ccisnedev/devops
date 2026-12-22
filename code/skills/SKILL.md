@@ -211,6 +211,33 @@ Publish-FlutterWeb -Publish
 
 ---
 
+### Publish-StaticWeb
+
+Build any static site (Next.js export, Vite, Astro, Flutter Web) with the command declared in `publish.yaml` and publish it to a Linux server with nginx via SSH (ADR 0023).
+
+**Parameters:** `-Init`, `-Plan`, `-Apply`, `-EnvFile` (default `.env`; its `MACSS_DEPLOY_SSH_ALIAS` names the target and its other keys reach the build), `-AutoApprove`, `-Force`, `-AllowDirty`.
+
+**publish.yaml:**
+
+```yaml
+name: panel            # optional; defaults to the package name without scope
+port: 4100
+build:
+  command: npm run build
+  output: out
+routing: files         # spa (default) | files
+```
+
+Each release is `v{version}+{commit}` under `/var/www/<name>/releases`; `current` moves atomically; the final check reads `macss-release.json` on the port and requires that exact release.
+
+```powershell
+Publish-StaticWeb -Init
+Publish-StaticWeb -Plan -EnvFile .env.uat
+Publish-StaticWeb -Apply -EnvFile .env.production
+```
+
+---
+
 ### Publish-NodeApi
 
 Deploy Node.js/TypeScript APIs to a remote Linux server via SSH.

@@ -1,0 +1,25 @@
+# publish.yaml — Configuración de despliegue de un sitio estático
+# Generado por: Publish-StaticWeb -Init
+# name y version se leen de package.json (o de pubspec.yaml si no hay package.json).
+# NO incluya secretos en este archivo — este archivo SÍ se versiona.
+#
+# El SERVIDOR DESTINO no vive aquí, sino en el env file gitignored ('MACSS_DEPLOY_SSH_ALIAS').
+# El entorno se elige con -EnvFile (default .env; producción es explícita:
+# -EnvFile .env.production). Las demás claves de ese archivo llegan al build como variables
+# de entorno (ADR 0010, ADR 0023).
+
+# name: mi-sitio              # opcional: directorio en /var/www y nombre del site de nginx.
+                              # Por omisión, el name del paquete sin scope ('@org/web' -> 'web').
+
+port: <PORT>                  # puerto donde nginx sirve el sitio. Sin valor por defecto a
+                              # propósito: un número plausible acaba desplegando contra un
+                              # puerto que nadie sirve.
+
+build:
+  command: npm run build      # se ejecuta en esta carpeta, con las variables del env file
+  output: dist                # carpeta que deja el build (Next.js export: out; Flutter: build/web)
+
+routing: spa                  # spa:   toda ruta desconocida sirve index.html (React, Flutter Web)
+                              # files: cada ruta es un archivo (/casos -> casos.html) y lo que no
+                              #        existe es 404 (export estático de Next.js, Astro)
+                              # Solo se usa al CREAR el site de nginx; uno existente no se toca.

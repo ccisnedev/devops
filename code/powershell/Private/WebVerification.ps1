@@ -32,7 +32,11 @@ function New-WebVerificationScript {
     [CmdletBinding()]
     [OutputType([string])]
     param(
-        [Parameter(Mandatory = $true)][int]$Port
+        [Parameter(Mandatory = $true)][int]$Port,
+        # Archivo que declara lo servido. Flutter genera 'version.json'; Publish-StaticWeb escribe
+        # 'macss-release.json', con el release completo (versión y commit).
+        [ValidatePattern('^[A-Za-z0-9._/-]+$')]
+        [string]$VersionPath = 'version.json'
     )
 
     # --resolve no es un detalle: sin él, un 'curl -L' sale hacia el DNS público y puede
@@ -85,10 +89,15 @@ FINAL=`$(curl -sk `$RESOLVE -o /dev/null -w '%{http_code}' "`$FINAL_URL/" 2>/dev
 [ -z "`$FINAL" ] && FINAL=000
 echo "FINAL:`$FINAL"
 
-VERSION=`$(curl -sk `$RESOLVE "`$FINAL_URL/version.json" 2>/dev/null \
+MANIFEST=`$(curl -sk `$RESOLVE "`$FINAL_URL/$VersionPath" 2>/dev/null)
+VERSION=`$(echo "`$MANIFEST" \
            | grep -o '"version"[[:space:]]*:[[:space:]]*"[^"]*"' \
            | sed -E 's/.*"([^"]*)"`$/\1/')
 echo "VERSION:`$VERSION"
+RELEASE=`$(echo "`$MANIFEST" \
+           | grep -o '"release"[[:space:]]*:[[:space:]]*"[^"]*"' \
+           | sed -E 's/.*"([^"]*)"`$/\1/')
+echo "RELEASE:`$RELEASE"
 "@
 }
 
@@ -106,7 +115,7 @@ function ConvertFrom-WebProbeOutput {
     # la misma salida y no pueden dar veredictos distintos.
     $lineas = @($Lines) | ForEach-Object { "$_" -split "`r?`n" }
 
-    $probe = [pscustomobject]@{ HttpCode = ''; FinalCode = ''; ServedVersion = ''; Location = '' }
+    $probe = [pscustomobject]@{ HttpCode = ''; FinalCode = ''; ServedVersion = ''; ServedRelease = ''; Location = '' }
     foreach ($linea in $lineas) {
         # Solo se leen las claves conocidas: un banner del shell remoto o un aviso de ssh no
         # puede corromper la lectura.
@@ -114,6 +123,7 @@ function ConvertFrom-WebProbeOutput {
             '^HTTP:(.*)$'     { $probe.HttpCode      = $Matches[1] }
             '^FINAL:(.*)$'    { $probe.FinalCode     = $Matches[1] }
             '^VERSION:(.*)$'  { $probe.ServedVersion = $Matches[1] }
+            '^RELEASE:(.*)$'  { $probe.ServedRelease = $Matches[1] }
             '^LOCATION:(.*)$' { $probe.Location      = $Matches[1] }
         }
     }
@@ -129,7 +139,11 @@ function ConvertTo-WebVerification {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)]$Probe,
-        [Parameter(Mandatory = $true)][string]$ExpectedVersion
+        [Parameter(Mandatory = $true)][string]$ExpectedVersion,
+        # Release completo esperado (v1.2.3+abc1234). Si se pasa, también se exige: dos releases de
+        # la misma versión con commits distintos no se distinguen por la versión sola.
+        [string]$ExpectedRelease = '',
+        [string]$VersionPath = 'version.json'
     )
 
     $final = "$($Probe.FinalCode)".Trim()
@@ -158,7 +172,7 @@ function ConvertTo-WebVerification {
     if (-not $servidaN) {
         return [pscustomobject]@{
             Level = 'warn'
-            Text  = "responde correctamente, pero no se pudo comprobar qué versión sirve (sin version.json)"
+            Text  = "responde correctamente, pero no se pudo comprobar qué versión sirve (sin $VersionPath)"
         }
     }
 
@@ -166,6 +180,21 @@ function ConvertTo-WebVerification {
         return [pscustomobject]@{
             Level = 'error'
             Text  = "se desplegó $esperada pero el sitio sirve $servidaN"
+        }
+    }
+
+    if ($ExpectedRelease) {
+        $releaseServido = "$($Probe.ServedRelease)".Trim()
+        if ($releaseServido -ne $ExpectedRelease.Trim()) {
+            $visto = if ($releaseServido) { $releaseServido } else { "un $VersionPath sin 'release'" }
+            return [pscustomobject]@{
+                Level = 'error'
+                Text  = "se desplegó $ExpectedRelease pero el sitio sirve $visto"
+            }
+        }
+        return [pscustomobject]@{
+            Level = 'ok'
+            Text  = "sirviendo $releaseServido"
         }
     }
 
@@ -187,16 +216,19 @@ function Invoke-WebVerification {
         [Parameter(Mandatory = $true)][string]$User,
         [Parameter(Mandatory = $true)][string]$IP,
         [Parameter(Mandatory = $true)][string]$SshPort,
-        [Parameter(Mandatory = $true)][string]$KeyPath
+        [Parameter(Mandatory = $true)][string]$KeyPath,
+        [string]$ExpectedRelease = '',
+        [string]$VersionPath = 'version.json'
     )
 
     # Capture y no Invoke-RemoteScript: aquel imprime la salida y devuelve el código de salida,
     # así que al parser le llegaba un 0 en vez de las líneas y la verificación fallaba siempre.
-    $salida = Invoke-RemoteScriptCapture -ScriptContent (New-WebVerificationScript -Port $Port) `
+    $salida = Invoke-RemoteScriptCapture -ScriptContent (New-WebVerificationScript -Port $Port -VersionPath $VersionPath) `
                                          -User $User -IP $IP -Port $SshPort -KeyPath $KeyPath `
                                          -ScriptPrefix "psdevops_verify_web_"
 
     $probe = ConvertFrom-WebProbeOutput -Lines $salida
 
-    return ConvertTo-WebVerification -Probe $probe -ExpectedVersion $ExpectedVersion
+    return ConvertTo-WebVerification -Probe $probe -ExpectedVersion $ExpectedVersion `
+        -ExpectedRelease $ExpectedRelease -VersionPath $VersionPath
 }
