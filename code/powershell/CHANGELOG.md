@@ -1,8 +1,14 @@
-﻿# Changelog
+# Changelog
 All notable changes to this project will be documented in this file.
 
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
+
+## [10.4.0] - 2026-12-23
+
+### Added
+
+- `Invoke-OraSchema`: despliegue declarativo de un esquema de Oracle, desde 11.2, con `-Init` / `-Plan` / `-Apply` / `-Schema` / `-EnvFile` / `-AutoApprove` (ADR 0025). El repositorio tiene un objeto por archivo (tablas, índices, llaves foráneas, comentarios, secuencias, vistas, sinónimos privados, paquetes, procedimientos, funciones, triggers y tipos); el cmdlet lo compara con el diccionario del servidor y muestra el plan con el SQL de cada paso. Reemplaza el código y las vistas que difieren, crea lo que falta y genera `ALTER TABLE` para columnas y constraints. Borra lo que está en el servidor y no en el repositorio (como `DropObjectsNotInSource` de sqlpackage; con `drop_objects_not_in_source: false` solo lo informa) y recrea el índice, el constraint o la llave foránea cuya definición cambió. Se detiene, sin aplicar nada, si el plan borra una tabla con filas o una columna con valores (como `BlockOnPossibleDataLoss`; se desactiva con `block_on_data_loss: false`). Los borrados van sin `PURGE` ni `CASCADE`: la tabla borrada queda en la papelera de Oracle. Una llave primaria referenciada que cambia se lista como diferencia manual e impide aplicar. Tras aplicar recompila y falla si un objeto que era válido quedó inválido, si uno que el plan creó o reemplazó no quedó válido, o si un plan nuevo no sale vacío. La comparación es propia: no usa `DBMS_METADATA_DIFF`, cuyo uso exige la licencia del Change Management Pack. Requiere PowerShell 7.4; el driver (`Oracle.ManagedDataAccess.Core`) se descarga la primera vez y se verifica por hash, o se toma de `MACSS_ORACLE_DRIVER`. No necesita cliente de Oracle.
 
 ## [10.3.1] - 2026-12-22
 

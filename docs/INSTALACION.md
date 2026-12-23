@@ -9,7 +9,7 @@ Install-Module macss-devops -Repository PSGallery -Scope CurrentUser
 Install-Module powershell-yaml -Scope CurrentUser
 ```
 
-`powershell-yaml` es obligatorio para `Invoke-SqlPackage`, `Invoke-PgSchema`, `Publish-FlutterWeb`,
+`powershell-yaml` es obligatorio para `Invoke-SqlPackage`, `Invoke-PgSchema`, `Invoke-OraSchema`, `Publish-FlutterWeb`,
 `Publish-NodeApi` y `Publish-DockerStack` — todos leen su configuración de un `.yaml`. El módulo no
 lo instala solo: si falta, falla con un mensaje que pide instalarlo.
 

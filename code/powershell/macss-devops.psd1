@@ -1,12 +1,12 @@
 @{
     RootModule = 'macss-devops.psm1'
-    ModuleVersion = '10.3.1'
+    ModuleVersion = '10.4.0'
     GUID = 'fc00a549-8aa9-4b58-b4f8-6e1e5d39e22a'
     Author = 'ccisne.dev'
     CompanyName = 'ccisne.dev'
     Copyright = '(C) 2026 ccisne.dev. All rights reserved.'
 
-    Description = 'Automation and deployment toolkit for DevOps workflows across Flutter, Node.js, Dart, SQL Server, PostgreSQL, Cloud Run, and repository governance.'
+    Description = 'Automation and deployment toolkit for DevOps workflows across Flutter, Node.js, Dart, SQL Server, PostgreSQL, Oracle, Cloud Run, and repository governance.'
     PowerShellVersion = '5.1'
 
     FunctionsToExport = @(
@@ -14,6 +14,7 @@
         , 'New-FlutterFlavorAssets'
         , 'Invoke-SqlPackage'
         , 'Invoke-PgSchema'
+        , 'Invoke-OraSchema'
         , 'Publish-NodeApi'
         , 'Publish-DartApi'
         , 'Publish-CloudRun'
@@ -44,7 +45,7 @@
 
     PrivateData = @{
         PSData = @{
-            Tags = @('devops', 'powershell', 'cicd', 'deployment', 'flutter', 'node', 'sqlserver', 'github-actions')
+            Tags = @('devops', 'powershell', 'cicd', 'deployment', 'flutter', 'node', 'sqlserver', 'postgresql', 'oracle', 'github-actions')
             ProjectUri = 'https://github.com/ccisnedev/PSDevOps'
             ReleaseNotes = 'See CHANGELOG.md. 3.0.0 renames the published module to macss-devops and adds GitHub Actions publication from code/powershell.'
         }

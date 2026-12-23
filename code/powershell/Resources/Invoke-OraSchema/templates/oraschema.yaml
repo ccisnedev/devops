@@ -1,0 +1,24 @@
+# oraschema.yaml: qué esquemas de Oracle despliega este proyecto y desde qué carpeta.
+# Generado por: Invoke-OraSchema -Init
+#
+# Este archivo SÍ se versiona y no cambia por ambiente. A qué instancia se apunta y con
+# quién lo dice el env file (-EnvFile); aquí no van credenciales ni el destino.
+
+# Esquemas en orden de dependencia. El nombre es identidad del proyecto: no puede venir
+# del env file. 'path' es la carpeta con los archivos del esquema, un objeto por archivo
+# (.sql, .pks, .pkb, .tps, .tpb); las subcarpetas son libres.
+schemas:
+  - name: <ESQUEMA>
+    path: <esquema>
+
+# Segundos que un DDL espera por un objeto en uso antes de fallar. Opcional.
+lock_timeout: 30
+
+# Lo que está en el servidor y no en el repositorio se borra (como DropObjectsNotInSource en
+# sqlpackage): es lo que hace declarativo al repositorio. Con false solo se informa.
+drop_objects_not_in_source: true
+
+# Detiene -Apply si el plan borra una tabla con filas o una columna con valores (como
+# BlockOnPossibleDataLoss en sqlpackage). Con false se aplica y los datos se pierden: Oracle
+# confirma cada DDL y no hay deshacer.
+block_on_data_loss: true
