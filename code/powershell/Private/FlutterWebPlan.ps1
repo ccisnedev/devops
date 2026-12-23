@@ -50,14 +50,23 @@ fi
 
 # Nginx config. No basta con que exista: si el site no sirve desde <webroot>/<app>/current,
 # mover el symlink no cambia nada de cara al usuario y el deploy seria un exito falso.
-if [ -f "/etc/nginx/sites-available/$AppName" ]; then
-    if grep -Eq "^[^#]*root[[:space:]]+$RemoteWebRoot/$AppName/current[[:space:]]*;" "/etc/nginx/sites-available/$AppName"; then
+SITE="/etc/nginx/sites-available/$AppName"
+if [ -f "`$SITE" ]; then
+    # El site y los archivos que incluye (un nivel): el root o el listen pueden estar en un snippet
+    # compartido. Una ruta relativa de include es relativa a /etc/nginx; los globs se expanden.
+    FILES="`$SITE"
+    for inc in `$(grep -Eho "^[^#]*include[[:space:]]+[^;]+;" "`$SITE" | sed -E "s/^[^#]*include[[:space:]]+//; s/[[:space:]]*;.*`$//"); do
+        case "`$inc" in /*) ;; *) inc="/etc/nginx/`$inc" ;; esac
+        for f in `$inc; do [ -f "`$f" ] && FILES="`$FILES `$f"; done
+    done
+    if cat `$FILES 2>/dev/null | grep -Eq "^[^#]*root[[:space:]]+$RemoteWebRoot/$AppName/current/?[[:space:]]*;"; then
         echo "NGINX:exists"
     else
         echo "NGINX:root-mismatch"
     fi
-    # Puertos que declara el site, para contrastarlos con el de publish.yaml.
-    PORTS=`$(grep -Eho "^[^#]*listen[[:space:]]+[0-9]+" "/etc/nginx/sites-available/$AppName" | grep -Eo "[0-9]+`$" | sort -un | paste -sd, -)
+    # Puertos que declara el site, para contrastarlos con el de publish.yaml. listen acepta
+    # "3102", "127.0.0.1:3102" o "[::]:3102": se toma el número final.
+    PORTS=`$(cat `$FILES 2>/dev/null | grep -Eo "^[^#]*listen[[:space:]]+[^[:space:];]+" | grep -Eo "[0-9]+`$" | sort -un | paste -sd, -)
     [ -n "`$PORTS" ] && echo "NGINXPORTS:`$PORTS"
 else
     if ss -tlnH sport = :$Port | grep -q .; then
