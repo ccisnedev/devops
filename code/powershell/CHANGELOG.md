@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [10.3.0] - 2026-12-22
+
+### Added
+
+- `New-DeployUser`: crea en un servidor la cuenta de despliegue a través del alias del administrador, con `-Plan` / `-Apply` / `-AutoApprove` / `-User` / `-SshConfigPath` / `-KeyPath` (ADR 0024). La cuenta se llama `deploy` salvo `-User`, no tiene clave ni sudo y no puede estar en `sudo`, `wheel`, `admin` ni `docker`; una cuenta existente con esos derechos es un bloqueante con el comando para quitarlos. Genera la llave `~/.ssh/<vm>-<usuario>`, la autoriza en el servidor en la misma conexión que crea la cuenta, agrega el alias `<vm>-<usuario>` y verifica como la cuenta nueva que entra y que sudo se niega. Es idempotente.
+- README: convención de alias `<vm>-<usuario>` y del usuario de despliegue.
+
 ## [10.2.0] - 2026-12-22
 
 ### Added

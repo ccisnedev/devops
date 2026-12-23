@@ -211,6 +211,21 @@ Publish-FlutterWeb -Publish
 
 ---
 
+### New-DeployUser
+
+Create a server's deploy account through the administrator's ssh alias (ADR 0024): `deploy` by default, no password, no sudo, not in `sudo`/`wheel`/`admin`/`docker`; a dedicated key `~/.ssh/<vm>-<user>` and the alias `<vm>-<user>`.
+
+**Parameters:** `-Server` (administrator alias), `-User` (default `deploy`), `-Plan`, `-Apply`, `-AutoApprove`, `-SshConfigPath`, `-KeyPath`.
+
+Idempotent; an existing account with admin rights is a blocker (it is never changed). Per-app folders and nginx sites are not created here: the `-Plan` of each `Publish-*` gives the command.
+
+```powershell
+New-DeployUser -Server web -Plan
+New-DeployUser -Server web -Apply   # then: ssh web-deploy
+```
+
+---
+
 ### Publish-StaticWeb
 
 Build any static site (Next.js export, Vite, Astro, Flutter Web) with the command declared in `publish.yaml` and publish it to a Linux server with nginx via SSH (ADR 0023).

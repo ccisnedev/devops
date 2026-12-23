@@ -55,6 +55,7 @@ PSDevOps/
 | `Publish-NodeApi` | Desplegar API Node.js/TypeScript (`-Init`, `-Publish`, `-DeployReport`) | `Get-Help Publish-NodeApi` |
 | `Publish-DartApi` | Compilar una API Dart a un binario Linux y desplegarla por SSH con pm2 o systemd (`-Init`, `-Plan`, `-Apply`) | `Get-Help Publish-DartApi` |
 | `Publish-DockerStack` | Desplegar un stack Docker Compose a un servidor remoto vía SSH (`-Init`, `-Plan`, `-Apply`) | [Docs](code/powershell/Resources/Publish-DockerStack/README.md) |
+| `New-DeployUser` | Crear en un servidor la cuenta de despliegue sin sudo, su llave y el alias `<vm>-deploy`, a través del alias del administrador (`-Plan`, `-Apply`) | `Get-Help New-DeployUser` |
 | `New-Issue` | Crear issues en GitHub desde markdown | [Docs](code/powershell/Resources/New-Issue/README.md) |
 | `Get-SQLiteDB` | Operaciones SQLite | `Get-Help Get-SQLiteDB` |
 | `Merge-DevToMain` | Merge automatizado dev→main | `Get-Help Merge-DevToMain` |
@@ -116,6 +117,18 @@ New-MiFuncion -Path $examplePath -WhatIf
 ```
 
 📖 **[Ver guía detallada](ESTRUCTURA-MODULAR.md#-cómo-agregar-una-nueva-función)**
+
+## 🔐 Servidores y usuarios de despliegue
+
+- **Alias SSH:** `<vm>-<usuario>`. El administrador conserva su alias de siempre (p. ej. `web`), con sudo; los despliegues usan `web-deploy`.
+- **Usuario de despliegue:** se llama `deploy`. Sin clave (solo llave SSH), sin sudo y fuera de los grupos `sudo`, `wheel`, `admin` y `docker`. Otro nombre solo si `deploy` está ocupado o una política lo exige (`-User`).
+- **Llave:** una por servidor, en `~/.ssh/<vm>-deploy`.
+- **Preparación única** (crear la cuenta, las carpetas de cada app, el site de nginx): la hace un administrador con su alias. Los despliegues nunca usan sudo; si falta algo, el `-Plan` lo bloquea y da el comando.
+
+```powershell
+New-DeployUser -Server web -Plan    # solo lee
+New-DeployUser -Server web -Apply   # crea deploy, ~/.ssh/web-deploy y el alias web-deploy
+```
 
 ## 🛠️ Requisitos
 

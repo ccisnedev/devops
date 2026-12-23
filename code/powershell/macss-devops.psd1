@@ -1,6 +1,6 @@
 @{
     RootModule = 'macss-devops.psm1'
-    ModuleVersion = '10.2.0'
+    ModuleVersion = '10.3.0'
     GUID = 'fc00a549-8aa9-4b58-b4f8-6e1e5d39e22a'
     Author = 'ccisne.dev'
     CompanyName = 'ccisne.dev'
@@ -22,6 +22,7 @@
         , 'Publish-DockerStack'
         , 'Publish-FlutterWeb'
         , 'Publish-StaticWeb'
+        , 'New-DeployUser'
         , 'Get-RepoInfo'
         , 'Test-RepoHealth'
         , 'New-DeployWorkflow'
