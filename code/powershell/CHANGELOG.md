@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [10.3.1] - 2026-12-22
+
+### Fixed
+
+- El plan de `Publish-StaticWeb` y `Publish-FlutterWeb` buscaba el `root` y el `listen` del site de nginx solo en el archivo del site. Un `root` dentro de un snippet incluido (`include snippets/<app>.conf;`) se informaba como "el site no sirve desde .../current", un bloqueante falso. Ahora el sondeo lee también los archivos que el site incluye (un nivel, con rutas relativas a `/etc/nginx` y globs).
+- `listen 127.0.0.1:3102` se leía como el puerto 127. Ahora se toma el número final, también en `[::]:3102`.
+
 ## [10.3.0] - 2026-12-22
 
 ### Added

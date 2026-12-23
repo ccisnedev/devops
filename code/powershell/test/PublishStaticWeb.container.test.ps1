@@ -122,15 +122,20 @@ mkdir -p /home/deploy/.ssh && chmod 700 /home/deploy/.ssh
         Check ($err -match 'crearlo requiere sudo') 'el bloqueante del site explica que requiere sudo'
         Check ((Invoke-InContainer 'test -e /var/www/web && echo SI || echo NO') -eq 'NO') 'no se instaló nada'
 
-        # La preparación única, como la haría un administrador con su sudo.
+        # La preparación única, como la haría un administrador con su sudo. El root vive en un snippet
+        # incluido y el listen lleva la IP: el plan debe seguir el include y leer el puerto final.
         Invoke-InContainer @'
 install -d -o deploy -g deploy -m 755 /var/www/web
+mkdir -p /etc/nginx/snippets
+cat > /etc/nginx/snippets/web-static.conf <<"NGX"
+root /var/www/web/current;
+error_page 404 /404.html;
+location / { try_files $uri $uri.html $uri/ =404; }
+NGX
 cat > /etc/nginx/sites-available/web <<"NGX"
 server {
-    listen 8090;
-    root /var/www/web/current;
-    error_page 404 /404.html;
-    location / { try_files $uri $uri.html $uri/ =404; }
+    listen 127.0.0.1:8090;
+    include snippets/web-static.conf;
 }
 NGX
 ln -s /etc/nginx/sites-available/web /etc/nginx/sites-enabled/web && nginx -t && nginx -s reload
@@ -138,7 +143,9 @@ ln -s /etc/nginx/sites-available/web /etc/nginx/sites-enabled/web && nginx -t &&
 
         # ── A. -Plan no cambia nada ─────────────────────────────────────────
         Write-Host "==> A. -Plan" -ForegroundColor Cyan
-        Publish-StaticWeb -Plan | Out-Null
+        $planOut = (Publish-StaticWeb -Plan 6>&1 | Out-String)
+        Check ($planOut -match 'config existe' -and $planOut -notmatch 'no sirve desde') 'el plan ve el root dentro del snippet incluido'
+        Check ($planOut -match '8090 \(coincide con el site\)') 'el plan lee el puerto de listen 127.0.0.1:8090'
         Check ((Invoke-InContainer 'ls -A /var/www/web | wc -l') -eq '0') '-Plan no creó nada en el servidor'
         Check ((Get-ChildItem (Join-Path $project '.macss') -Recurse -Filter *.md -ErrorAction SilentlyContinue).Count -ge 1) '-Plan guardó el reporte'
 
