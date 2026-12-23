@@ -48,6 +48,7 @@ PSDevOps/
 | `New-FlutterFlavorAssets` | Ícono (clásico y adaptativo), nombre y lista de ambientes de cada flavor, desde `flavors.json` | `Get-Help New-FlutterFlavorAssets` |
 | `Invoke-SqlPackage` | Gestión declarativa de BD SQL Server | `Get-Help Invoke-SqlPackage` |
 | `Invoke-PgSchema` | Gestión declarativa de BD PostgreSQL (local y Cloud SQL) | `Get-Help Invoke-PgSchema` |
+| `Invoke-OraSchema` | Gestión declarativa de un esquema de Oracle, desde 11.2, con comparación propia (`-Init`, `-Plan`, `-Apply`). Requiere PowerShell 7.4 | [Docs](code/powershell/Resources/Invoke-OraSchema/README.md) |
 | `Publish-CloudRun` | Despliegue de un servicio de Cloud Run | `Get-Help Publish-CloudRun` |
 | `Publish-FirebaseHosting` | Compilar una web Flutter y publicarla en Firebase Hosting (`-Plan`, `-Apply`) | [Docs](code/powershell/Resources/Publish-FirebaseHosting/README.md) |
 | `Publish-FlutterWeb` | Compilar y desplegar Flutter Web (`-Init`, `-Publish`, `-DeployReport`) | `Get-Help Publish-FlutterWeb` |

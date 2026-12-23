@@ -85,6 +85,7 @@ Describe "Los cmdlets usan el banner compartido" {
         @{ Cmdlet = 'Publish-DockerStack' }
         @{ Cmdlet = 'Invoke-SqlPackage' }
         @{ Cmdlet = 'Invoke-PgSchema' }
+        @{ Cmdlet = 'Invoke-OraSchema' }
     ) {
         $src = Get-Content (Join-Path $PSScriptRoot "..\Functions\$Cmdlet.ps1") -Raw -Encoding UTF8
         [bool]($src -match 'Show-MacssBanner') | Should -BeTrue
