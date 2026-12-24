@@ -2,7 +2,8 @@
 # Install-StaticWeb.sh
 # Instala un sitio estático ya compilado: extrae el tar.gz en un directorio temporal, lo
 # verifica, lo deja como releases/<release> y mueve el symlink 'current' de forma atómica.
-# El build se hace en local; este script solo instala.
+# El build se hace en local; este script solo instala. Va precedido de Release-Lib.sh: toma el
+# bloqueo de la app y registra el cambio de 'current' en el historial (ADR 0026).
 #
 # No usa sudo (ADR 0023 §7): corre como el usuario de despliegue, que debe ser dueño de
 # <webroot>/<name>. Crear esa carpeta es una preparación única que hace un administrador; si
@@ -15,6 +16,7 @@
 #   __WEB_ROOT__ : directorio base web (ej: /var/www)
 #   __ARCHIVE__  : ruta del tar.gz subido (ej: /tmp/<name>_web_<release>.tar.gz)
 #   __MANIFEST__ : archivo que el módulo escribe en el sitio para declarar lo servido
+#   __ACTOR__    : usuario@equipo de quien ejecuta el cmdlet (queda en el historial)
 
 set -e
 
@@ -23,6 +25,7 @@ RELEASE="__RELEASE__"
 WEB_ROOT="__WEB_ROOT__"
 ARCHIVE="__ARCHIVE__"
 MANIFEST="__MANIFEST__"
+ACTOR="__ACTOR__"
 
 APP_DIR="$WEB_ROOT/$NAME"
 RELEASE_DIR="$APP_DIR/releases/$RELEASE"
@@ -60,6 +63,9 @@ if [ ! -w "$APP_DIR" ] || { [ -d "$APP_DIR/releases" ] && [ ! -w "$APP_DIR/relea
     exit 1
 fi
 
+# Un despliegue y un rollback no mueven 'current' a la vez (ADR 0026).
+macss_lock "$APP_DIR"
+
 # ─── 2. Extraer en un directorio temporal ───────────────
 # Se extrae aparte y se verifica antes de tocar releases/<release>: un tar truncado no debe
 # dejar a medias una release que quizá es la que está sirviendo 'current'.
@@ -96,11 +102,13 @@ mv "$STAGING_DIR" "$RELEASE_DIR"
 # ─── 6. Mover 'current' de forma atómica ────────────────
 # 'ln -sfn' borra y crea: entre los dos pasos no hay 'current'. Crear el enlace con otro
 # nombre y renombrarlo encima (mv -T) es un solo rename(2).
-if [ -L "$CURRENT_LINK" ]; then
-    echo "Release anterior: $(readlink "$CURRENT_LINK" | xargs basename)"
+PREV="$(macss_current_release "$APP_DIR")"
+if [ -n "$PREV" ]; then
+    echo "Release anterior: $PREV"
 fi
 ln -sfn "$RELEASE_DIR" "$CURRENT_LINK.tmp-$$"
 mv -T "$CURRENT_LINK.tmp-$$" "$CURRENT_LINK"
 
 echo "Symlink 'current' -> releases/$RELEASE"
+macss_history_append "$APP_DIR" deploy "$PREV" "$RELEASE" "$ACTOR"
 echo "DEPLOYED:$RELEASE"

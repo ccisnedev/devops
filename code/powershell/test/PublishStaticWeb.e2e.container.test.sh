@@ -73,7 +73,9 @@ SH
     local rel="$1"
     sed -e "s/__NAME__/${NAME}/g" -e "s/__RELEASE__/${rel}/g" -e "s#__WEB_ROOT__#/var/www#g" \
         -e "s#__ARCHIVE__#/tmp/${NAME}_web_${rel}.tar.gz#g" -e "s/__MANIFEST__/macss-release.json/g" \
-        /scripts/Install-StaticWeb.sh > /tmp/install.sh
+        -e "s/__ACTOR__/e2e@test/g" /scripts/Install-StaticWeb.sh > /tmp/install.body
+    # Como Get-ReleaseScript: Release-Lib.sh va antepuesto (ADR 0026).
+    cat /scripts/Release-Lib.sh /tmp/install.body > /tmp/install.sh
     chmod 644 /tmp/install.sh
     su deploy -s /bin/bash -c "bash /tmp/install.sh"
   }
