@@ -2,9 +2,11 @@
 # Listar los releases de una app en el servidor y volver a uno de ellos (ADR 0026).
 #
 # Lo común a todos los cmdlets que despliegan como <app>/releases/<release> + <app>/current:
-# interpretar el sondeo, resolver 'previous', mostrar el listado con la ayuda del rollback y armar
-# el plan del rollback. Lo propio de cada tipo de app (qué archivos hacen completo un release, qué
-# hay que reiniciar y cómo se verifica) lo pone cada cmdlet.
+# interpretar el sondeo, resolver 'previous', mostrar el listado con la ayuda del rollback, armar
+# el plan del rollback y llevarlo a cabo (Invoke-ReleaseCommand: sondeo -> plan -> confirmación ->
+# mover 'current' -> verificar -> volver si no verifica). Lo propio de cada tipo de app lo pone
+# cada cmdlet: qué hace completo un release (ReleaseCheck-<tipo>.sh), qué muestra el plan además
+# de lo común, qué hay que reiniciar y cómo se verifica.
 
 function Get-MacssActor {
     <#
@@ -29,26 +31,35 @@ function Get-ReleaseScript {
     <#
     .SYNOPSIS
     Un script de releases con Release-Lib.sh antepuesto (ADR 0026).
+    .DESCRIPTION
+    Con -Kind, entre la biblioteca y el script va el chequeo de ese tipo de app
+    (ReleaseCheck-<Kind>.sh), que define qué hace completo un release. List-Releases.sh y
+    Switch-Release.sh lo necesitan; los scripts de instalación, no. Los placeholders se
+    reemplazan en todas las partes.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param(
         [Parameter(Mandatory)][string]$ScriptName,
-        [Parameter(Mandatory)][hashtable]$Placeholders
+        [Parameter(Mandatory)][hashtable]$Placeholders,
+        [ValidateSet('StaticWeb', 'NodeApi')][string]$Kind
     )
 
-    $lib = Get-BashScript -ScriptName 'Release-Lib.sh' -Placeholders @{}
-    $body = Get-BashScript -ScriptName $ScriptName -Placeholders $Placeholders
-    return ($lib.TrimEnd() + "`n`n" + $body)
+    $parts = @(Get-BashScript -ScriptName 'Release-Lib.sh' -Placeholders $Placeholders)
+    if ($Kind) { $parts += Get-BashScript -ScriptName "ReleaseCheck-$Kind.sh" -Placeholders $Placeholders }
+    $parts += Get-BashScript -ScriptName $ScriptName -Placeholders $Placeholders
+    $head = @($parts | Select-Object -SkipLast 1 | ForEach-Object { $_.TrimEnd() })
+    return (@($head) + $parts[-1]) -join "`n`n"
 }
 
 function ConvertFrom-ReleaseListOutput {
     <#
     .SYNOPSIS
-    Interpreta la salida de un sondeo List-*Releases.sh.
+    Interpreta la salida de un sondeo List-Releases.sh.
     .DESCRIPTION
     Devuelve Reachable = $false si la salida no trae APPDIR: el servidor no respondió o el
     sondeo no llegó a correr. Los releases salen ordenados del más reciente al más antiguo.
+    Las líneas DETAIL: del tipo de app quedan en el Details (hashtable) de cada release.
     #>
     [CmdletBinding()]
     param([AllowNull()][AllowEmptyCollection()][string[]]$Lines)
@@ -65,6 +76,7 @@ function ConvertFrom-ReleaseListOutput {
         Raw          = @($Lines)
     }
     $releases = [System.Collections.Generic.List[object]]::new()
+    $details = @{}
 
     foreach ($line in @($Lines)) {
         if ($null -eq $line) { continue }
@@ -95,8 +107,16 @@ function ConvertFrom-ReleaseListOutput {
                 Version        = $f[4]
                 Problem        = if ($f[5] -eq 'ok') { '' } else { $f[5] }
                 Dirty          = $f[0] -match '-dirty$'
+                Details        = @{}
             })
         }
+        elseif ($l -match '^DETAIL:([^\t]+)\t([^\t]+)\t?(.*)$') {
+            if (-not $details.ContainsKey($Matches[1])) { $details[$Matches[1]] = @{} }
+            $details[$Matches[1]][$Matches[2]] = $Matches[3]
+        }
+    }
+    foreach ($r in $releases) {
+        if ($details.ContainsKey($r.Release)) { $r.Details = $details[$r.Release] }
     }
 
     $result.Releases = @($releases | Sort-Object -Property DeployedAtUtc, Release -Descending)
@@ -193,7 +213,7 @@ function Get-ReleaseListLines {
 
     Add ''
     if ($List.CurrentState -eq 'notlink') {
-        Add "current: no es un symlink; el sitio no se publicó con el módulo y no se puede volver atrás con él." 'warn'
+        Add "current: no es un symlink; la app no se publicó con el módulo y no se puede volver atrás con él." 'warn'
     } elseif ($List.CurrentState -eq 'none') {
         Add 'current: no existe; ningún release está activo.' 'warn'
     } else {
@@ -252,7 +272,7 @@ function ConvertTo-RollbackPlan {
         [Parameter(Mandatory)][string]$Server,
         [Parameter(Mandatory)][string]$IP,
         [string[]]$Actions = @(),
-        [hashtable]$Notes = @{}
+        [System.Collections.IDictionary]$Notes = @{}
     )
 
     $destino = [ordered]@{ 'Servidor' = "$Server ($IP)" }
@@ -268,7 +288,7 @@ function ConvertTo-RollbackPlan {
         if (-not $List.HasReleases -or $List.Releases.Count -eq 0) {
             $cambio['Releases'] = New-DeployPlanRow 'no hay releases en el servidor' 'error'
         } elseif ($List.CurrentState -ne 'link') {
-            $why = if ($List.CurrentState -eq 'notlink') { "'current' no es un symlink: el sitio no lo publicó el módulo" } else { "no hay 'current': ningún release está activo" }
+            $why = if ($List.CurrentState -eq 'notlink') { "'current' no es un symlink: la app no la publicó el módulo" } else { "no hay 'current': ningún release está activo" }
             $cambio['Actual'] = New-DeployPlanRow $why 'error'
         } else {
             $cambio['Actual'] = $from
@@ -309,4 +329,193 @@ function ConvertTo-RollbackPlan {
     $plan | Add-Member -NotePropertyName RollbackTarget -NotePropertyValue $target
     $plan | Add-Member -NotePropertyName NoOp -NotePropertyValue $noOp
     return $plan
+}
+
+function Invoke-ReleaseCommand {
+    <#
+    .SYNOPSIS
+    -ShowReleases y -RollbackTo de un cmdlet que despliega como <app>/releases + <app>/current (ADR 0026).
+    .DESCRIPTION
+    El flujo común a todos los tipos de app: sondear (List-Releases.sh), mostrar el listado o el
+    plan, pedir confirmación, mover 'current' (Switch-Release.sh), verificar y, si no verifica,
+    volver al release en que estaba. No compila ni mira el árbol git: el destino ya está en el
+    servidor. -RollbackTo sin -Apply solo muestra el plan.
+
+    Lo propio de cada tipo de app entra por parámetro. Los bloques reciben por parámetro todo lo
+    que usan; $Context lo arma el cmdlet y se les pasa tal cual.
+    .PARAMETER Kind
+    El chequeo que hace completo un release: ReleaseCheck-<Kind>.sh.
+    .PARAMETER PlanDetails
+    { param($List, $Target, $Context) } -> @{ Notes = <filas>; Actions = <pasos> }: lo que el plan
+    muestra además de lo común. $Target llega vacío si no habrá cambio (destino no resuelto,
+    incompleto o ya activo).
+    .PARAMETER AfterSwitch
+    { param($Release, $Info, $Context) } -> @{ Level; Text }: lo que se hace después de mover
+    'current' (reiniciar, verificar). Level ok o warn = verificó. Una excepción cuenta como fallo.
+    .PARAMETER AfterRevert
+    Igual que AfterSwitch, después de la vuelta automática. Sin él, la vuelta termina al mover
+    'current' (un sitio estático no tiene nada que reiniciar).
+    .PARAMETER ManualRestart
+    { param($Release, $Info, $Context) } -> texto: cómo dejar corriendo $Release a mano, para el
+    error de cuando también falla la vuelta.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateSet('ShowReleases', 'RollbackPlan', 'RollbackApply')][string]$Mode,
+        [Parameter(Mandatory)][string]$Cmdlet,
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$Server,
+        [Parameter(Mandatory)]$Ssh,
+        [Parameter(Mandatory)][string]$AppDir,
+        [Parameter(Mandatory)][ValidateSet('StaticWeb', 'NodeApi')][string]$Kind,
+        [Parameter(Mandatory)][string]$EnvFile,
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [string]$RollbackTo = '',
+        [switch]$AutoApprove,
+        [hashtable]$CheckPlaceholders = @{},
+        [hashtable]$SwitchPlaceholders = @{},
+        [scriptblock]$PlanDetails,
+        [Parameter(Mandatory)][scriptblock]$AfterSwitch,
+        [scriptblock]$AfterRevert,
+        [scriptblock]$ManualRestart,
+        $Context
+    )
+
+    $sshArgs = @{ User = $Ssh.User; IP = $Ssh.HostName; Port = $Ssh.Port; KeyPath = $Ssh.IdentityFile }
+    $prefix = $Kind.ToLowerInvariant()
+
+    $listScript = Get-ReleaseScript -ScriptName 'List-Releases.sh' -Kind $Kind `
+        -Placeholders (@{ '__APP_DIR__' = $AppDir } + $CheckPlaceholders)
+    $lines = Invoke-RemoteScriptCapture -ScriptContent $listScript @sshArgs -ScriptPrefix "psdevops_list_${prefix}_"
+    $list = ConvertFrom-ReleaseListOutput -Lines $lines
+
+    if ($Mode -eq 'ShowReleases') {
+        if (-not $list.Reachable) {
+            throw "El servidor '$Server' no respondió al sondeo de releases:`n  $((@($lines) | Select-Object -Last 5) -join "`n  ")"
+        }
+        Show-ReleaseList -Lines (Get-ReleaseListLines -List $list -Cmdlet $Cmdlet -Name $Name -Server $Server -EnvFile $EnvFile)
+        return
+    }
+
+    # Lo propio del tipo de app (diferencias de configuración, puerto...) solo tiene sentido para
+    # un destino al que de verdad se va a ir.
+    $planTarget = ''
+    if ($list.Reachable -and $list.CurrentState -eq 'link') {
+        $resolved = Resolve-RollbackTarget -List $list -RollbackTo $RollbackTo
+        $resolvedInfo = $list.Releases | Where-Object { $_.Release -ceq $resolved.Target } | Select-Object -First 1
+        if ($resolved.Target -and $resolved.Target -cne $list.Current -and -not $resolvedInfo.Problem) {
+            $planTarget = $resolved.Target
+        }
+    }
+    $details = if ($PlanDetails) { & $PlanDetails $list $planTarget $Context } else { $null }
+    $notes = if ($details -and $details.Notes) { $details.Notes } else { @{} }
+    $actions = if ($details -and $details.Actions) { @($details.Actions) } else { @() }
+
+    $rollbackPlan = ConvertTo-RollbackPlan -List $list -RollbackTo $RollbackTo -Cmdlet $Cmdlet `
+        -Server $Server -IP $Ssh.HostName -Actions $actions -Notes $notes
+
+    if ($Mode -eq 'RollbackPlan') {
+        Write-Host "  Modo: SOLO REPORTE (no se realizarán cambios)" -ForegroundColor Yellow
+        Show-DeployPlan -Plan $rollbackPlan
+        if (-not $rollbackPlan.NoOp -and @(Get-DeployPlanBlocker -Plan $rollbackPlan).Count -eq 0) {
+            Write-Host "  Para hacerlo: $Cmdlet -EnvFile $EnvFile -RollbackTo $RollbackTo -Apply" -ForegroundColor Cyan
+        }
+        $reportPath = Save-DeployPlan -Plan $rollbackPlan -ProjectRoot $ProjectRoot
+        Write-Host "  Reporte del plan: $reportPath" -ForegroundColor DarkGray
+        Write-Host ""
+        return
+    }
+
+    Show-DeployPlan -Plan $rollbackPlan
+    $blockers = @(Get-DeployPlanBlocker -Plan $rollbackPlan)
+    if ($blockers.Count -gt 0) {
+        throw ("No se puede volver atrás: $($blockers.Count) problema(s):`n  - " + ($blockers -join "`n  - "))
+    }
+    $from = $rollbackPlan.From
+    $target = $rollbackPlan.RollbackTarget
+    if ($rollbackPlan.NoOp) {
+        Write-Host "  $target ya es el release activo: no hay nada que hacer." -ForegroundColor Green
+        Write-Host ""
+        return [pscustomobject]@{ From = $from; To = $target; Changed = $false; Verified = $true }
+    }
+
+    if (-not (Confirm-MacssChange -Action "Volver $Name de $from a $target en '$Server'" -AutoApprove:$AutoApprove)) {
+        Write-Host "  Rollback cancelado." -ForegroundColor Yellow
+        return
+    }
+
+    $switchBase = @{ '__APP_DIR__' = $AppDir; '__ACTOR__' = (Get-MacssActor) } + $CheckPlaceholders + $SwitchPlaceholders
+    $invokeSwitch = {
+        param([string]$To, [string]$Expected, [string]$Action)
+        $p = $switchBase.Clone()
+        $p['__TARGET__'] = $To
+        $p['__EXPECTED_CURRENT__'] = $Expected
+        $p['__ACTION__'] = $Action
+        $s = Get-ReleaseScript -ScriptName 'Switch-Release.sh' -Kind $Kind -Placeholders $p
+        Invoke-RemoteScript -ScriptContent $s @sshArgs -ScriptPrefix "psdevops_switch_${prefix}_"
+    }
+    # El paso del tipo de app, con su resultado normalizado: una excepción o un bloque que no
+    # devuelve nada es un fallo, no un verde.
+    $invokeStep = {
+        param([scriptblock]$Step, [string]$Release)
+        $info = $list.Releases | Where-Object { $_.Release -ceq $Release } | Select-Object -First 1
+        try {
+            $out = @(& $Step $Release $info $Context)
+            $r = if ($out.Count -gt 0) { $out[-1] } else { $null }
+        } catch {
+            $r = [pscustomobject]@{ Level = 'error'; Text = $_.Exception.Message }
+        }
+        if (-not $r -or -not $r.Level) { $r = [pscustomobject]@{ Level = 'error'; Text = 'la verificación no devolvió un resultado' } }
+        return $r
+    }
+
+    Write-Host "  Moviendo 'current' a $target..." -ForegroundColor Cyan
+    $exitCode = & $invokeSwitch $target $from 'rollback'
+    if ($exitCode -ne 0) {
+        $why = switch ($exitCode) {
+            3  { "'current' cambió desde el plan; repita -Plan" }
+            4  { 'el release destino no existe o está incompleto' }
+            75 { 'otra operación (despliegue o rollback) está en curso' }
+            default { "el script terminó con código $exitCode" }
+        }
+        throw "No se movió 'current' ($why). El release activo sigue siendo $from."
+    }
+
+    $check = & $invokeStep $AfterSwitch $target
+    if ($check.Level -in 'ok', 'warn') {
+        $color = if ($check.Level -eq 'ok') { 'Green' } else { 'Yellow' }
+        Write-Host "  $(if ($check.Level -eq 'ok') { 'OK' } else { 'AVISO' }): $($check.Text)" -ForegroundColor $color
+        Write-Host ""
+        Write-Host "  Vuelto a: $Name $target (antes: $from)" -ForegroundColor Green
+        Write-Host "  Para deshacerlo: $Cmdlet -EnvFile $EnvFile -RollbackTo previous -Plan" -ForegroundColor DarkGray
+        Write-Host ""
+        return [pscustomobject]@{ From = $from; To = $target; Changed = $true; Verified = $true }
+    }
+
+    Write-Host "  FALLO: $($check.Text)" -ForegroundColor Red
+    Write-Host "  Volviendo a $from..." -ForegroundColor Yellow
+    $fromInfo = $list.Releases | Where-Object { $_.Release -ceq $from } | Select-Object -First 1
+    $restartHint = if ($ManualRestart) { "$(& $ManualRestart $from $fromInfo $Context)" } else { '' }
+    $revertCode = & $invokeSwitch $from $target 'revert'
+    if ($revertCode -ne 0) {
+        $sudo = if ("$($SwitchPlaceholders['__USE_SUDO__'])" -eq '1') { 'sudo ' } else { '' }
+        $msg = "El rollback a $target no verificó ($($check.Text)) y la vuelta a $from también falló (código $revertCode). " +
+               "'current' puede estar en $target. Para dejarlo en $from a mano: " +
+               "ssh $Server '${sudo}ln -sfn $AppDir/releases/$from $AppDir/current.tmp && ${sudo}mv -T $AppDir/current.tmp $AppDir/current'"
+        if ($restartHint) { $msg += " y después: $restartHint" }
+        throw $msg
+    }
+    if (-not $AfterRevert) {
+        throw "El rollback a $target no verificó ($($check.Text)). Se volvió a $from, que es lo que se sirve ahora."
+    }
+
+    $again = & $invokeStep $AfterRevert $from
+    if ($again.Level -notin 'ok', 'warn') {
+        $msg = "El rollback a $target no verificó ($($check.Text)). 'current' volvió a $from, pero $from tampoco " +
+               "verificó después de la vuelta ($($again.Text)): la app puede no estar respondiendo."
+        if ($restartHint) { $msg += " Para levantarla a mano: $restartHint" }
+        throw $msg
+    }
+    Write-Host "  OK: $($again.Text)" -ForegroundColor Green
+    throw "El rollback a $target no verificó ($($check.Text)). Se volvió a $from, que es lo que corre ahora (reiniciado y verificado)."
 }

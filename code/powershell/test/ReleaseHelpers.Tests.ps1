@@ -1,7 +1,8 @@
 # ReleaseHelpers.Tests.ps1
 # -ShowReleases y -RollbackTo (ADR 0026): lectura del sondeo, resolución de 'previous', el
-# listado con su ayuda y el plan del rollback. Sin servidor: el cambio real de 'current', el
-# bloqueo y la vuelta automática se prueban en PublishStaticWebRollback.container.test.ps1.
+# listado con su ayuda, el plan del rollback y el flujo común (Invoke-ReleaseCommand) con el
+# servidor simulado. El cambio real de 'current', el bloqueo y la vuelta automática se prueban en
+# PublishStaticWebRollback.container.test.ps1 y PublishNodeApiRollback.container.test.ps1.
 
 BeforeAll {
     . "$PSScriptRoot/../Private/PublishHelpers.ps1"
@@ -58,6 +59,20 @@ Describe 'ConvertFrom-ReleaseListOutput' {
         ($l.Releases | Where-Object Release -eq 'v1.0.1+bbb2222-dirty').Dirty | Should -BeTrue
         ($l.Releases | Where-Object Release -eq 'v1.0.0+aaa1111').Problem | Should -Be 'falta index.html'
         ($l.Releases | Where-Object Release -eq 'v1.0.1+bbb2222-dirty').DeployedSource | Should -Be 'mtime'
+    }
+
+    It 'guarda las líneas DETAIL en el release al que pertenecen' {
+        $l = ConvertFrom-ReleaseListOutput -Lines ((New-Probe) + @(
+            "DETAIL:v1.0.2+ccc3333`tport`t3000"
+            "DETAIL:v1.0.2+ccc3333`tenvkeys`t"
+            "DETAIL:v1.0.1+bbb2222`tenv`tshared"
+        ))
+        $r2 = $l.Releases | Where-Object Release -eq 'v1.0.2+ccc3333'
+        $r2.Details['port'] | Should -Be '3000'
+        $r2.Details.ContainsKey('envkeys') | Should -BeTrue
+        $r2.Details['envkeys'] | Should -Be ''
+        ($l.Releases | Where-Object Release -eq 'v1.0.1+bbb2222').Details['env'] | Should -Be 'shared'
+        ($l.Releases | Where-Object Release -eq 'v1.0.0+aaa1111').Details.Count | Should -Be 0
     }
 
     It 'distingue current que no es symlink y la falta de current' {
@@ -124,6 +139,14 @@ Describe 'Get-ReleaseListLines' {
             "REL:v1.0.2+ccc3333`t2026-12-22T10:00:00Z`tmtime`t10`t1.0.2`tok"))) `
             -Cmdlet 'Publish-StaticWeb' -Name 'web' -Server 'srv-deploy' -EnvFile '.env')
         $t | Should -Match '\* fecha de la carpeta'
+    }
+
+    It 'la fecha que declara el propio release no lleva la marca de la carpeta' {
+        $t = Text (Get-ReleaseListLines -List (ConvertFrom-ReleaseListOutput -Lines (New-Probe -Rel @(
+            "REL:v1.0.2+ccc3333`t2026-12-22T10:00:00Z`trelease`t10`t1.0.2`tok"))) `
+            -Cmdlet 'Publish-NodeApi' -Name 'api' -Server 'srv-deploy' -EnvFile '.env')
+        $t | Should -Not -Match '\* fecha de la carpeta'
+        $t | Should -Not -Match '\d{2}:\d{2}\*'
     }
 
     It 'sin releases lo dice' {
@@ -199,12 +222,153 @@ Describe 'Get-MacssActor' {
 }
 
 Describe 'Get-ReleaseScript' {
-    It 'antepone Release-Lib.sh y reemplaza los placeholders' {
-        $s = Get-ReleaseScript -ScriptName 'Switch-StaticWebRelease.sh' -Placeholders @{
-            '__NAME__' = 'web'; '__WEB_ROOT__' = '/var/www'; '__MANIFEST__' = 'macss-release.json'
+    It 'antepone Release-Lib.sh y el chequeo del tipo de app, y reemplaza los placeholders en todas las partes' {
+        $s = Get-ReleaseScript -ScriptName 'Switch-Release.sh' -Kind 'StaticWeb' -Placeholders @{
+            '__APP_DIR__' = '/var/www/web'; '__MANIFEST__' = 'macss-release.json'
             '__TARGET__' = 'v1'; '__EXPECTED_CURRENT__' = 'v2'; '__ACTION__' = 'rollback'; '__ACTOR__' = 'a@b'
         }
-        $s.IndexOf('macss_lock()') | Should -BeLessThan $s.IndexOf('macss_lock "$APP_DIR"')
+        $s.IndexOf('macss_lock()') | Should -BeLessThan $s.IndexOf('macss_release_check()')
+        $s.IndexOf('macss_release_check()') | Should -BeLessThan $s.IndexOf('macss_lock "$APP_DIR"')
+        $s | Should -Match 'MACSS_MANIFEST="macss-release.json"'
+        $s | Should -Match 'APP_DIR="/var/www/web"'
+        # __USE_SUDO__ es opcional: el script lo neutraliza si no se reemplaza.
+        ($s -replace 'case "\$USE_SUDO" in __\*__\)', '') | Should -Not -Match '__(?!USE_SUDO__)[A-Z_]+__'
+    }
+
+    It 'el chequeo de Node exige RELEASE y el entrypoint' {
+        $s = Get-ReleaseScript -ScriptName 'List-Releases.sh' -Kind 'NodeApi' -Placeholders @{
+            '__APP_DIR__' = '/opt/app/api'; '__ENTRYPOINT__' = 'dist/main.js'
+        }
+        $s | Should -Match 'MACSS_ENTRYPOINT="dist/main.js"'
+        $s | Should -Match 'grep -qxF "release=\$r" "\$d/RELEASE"'
+        $s | Should -Match 'macss_release_details\(\)'
         $s | Should -Not -Match '__[A-Z_]+__'
+    }
+
+    It 'sin -Kind no antepone ningún chequeo (scripts de instalación)' {
+        $s = Get-ReleaseScript -ScriptName 'Install-NodeApi.sh' -Placeholders @{ '__NAME__' = 'api' }
+        $s | Should -Match 'macss_lock\(\)'
+        $s | Should -Not -Match 'macss_release_check'
+    }
+}
+
+Describe 'Invoke-ReleaseCommand' {
+    # El flujo común con el servidor simulado: el sondeo devuelve un listado fijo y cada
+    # Switch-Release.sh devuelve el código que el caso necesita. Lo que importa es el orden de las
+    # operaciones y lo que se le dice a quien ejecuta cuando algo falla.
+    BeforeAll {
+        function Get-MacssActor { 'test@equipo' }
+        function Confirm-MacssChange { $true }
+        function Save-DeployPlan { 'plan.md' }
+        function Show-DeployPlan { }
+        function Invoke-RemoteScriptCapture { param($ScriptContent) $script:probe }
+        function Invoke-RemoteScript {
+            param($ScriptContent)
+            $action = if ($ScriptContent -match 'ACTION="(\w+)"') { $Matches[1] } else { '?' }
+            $to = if ($ScriptContent -match 'TARGET="([^"]+)"') { $Matches[1] } else { '?' }
+            $script:calls.Add("switch:${action}:$to")
+            $code = $script:switchCodes[0]
+            $script:switchCodes = @($script:switchCodes | Select-Object -Skip 1)
+            return $code
+        }
+
+        function Invoke-Rollback {
+            param([scriptblock]$AfterSwitch, [scriptblock]$AfterRevert, [scriptblock]$ManualRestart, [string]$To = 'previous')
+            $p = @{
+                Mode = 'RollbackApply'; Cmdlet = 'Publish-NodeApi'; Name = 'api'; Server = 'srv-deploy'
+                Ssh = [pscustomobject]@{ User = 'deploy'; HostName = '192.0.2.10'; Port = 22; IdentityFile = 'k' }
+                AppDir = '/opt/app/api'; Kind = 'NodeApi'; EnvFile = '.env'; ProjectRoot = $TestDrive
+                RollbackTo = $To; AutoApprove = $true; Context = @{ Tag = 'ctx' }
+                CheckPlaceholders = @{ '__ENTRYPOINT__' = 'server.js' }
+                AfterSwitch = $AfterSwitch
+            }
+            if ($AfterRevert) { $p.AfterRevert = $AfterRevert }
+            if ($ManualRestart) { $p.ManualRestart = $ManualRestart }
+            Invoke-ReleaseCommand @p 6>$null
+        }
+    }
+
+    BeforeEach {
+        $script:probe = New-Probe
+        $script:calls = [System.Collections.Generic.List[string]]::new()
+        $script:switchCodes = @(0, 0)
+    }
+
+    It 'si verifica, mueve current una vez y devuelve From/To' {
+        $r = Invoke-Rollback -AfterSwitch { param($Release, $Info, $Ctx) $script:calls.Add("verify:${Release}:$($Ctx.Tag)"); [pscustomobject]@{ Level = 'ok'; Text = 'bien' } }
+        $r.Changed | Should -BeTrue
+        $r.From | Should -Be 'v1.0.2+ccc3333'
+        $r.To | Should -Be 'v1.0.1+bbb2222'
+        $script:calls | Should -Be @('switch:rollback:v1.0.1+bbb2222', 'verify:v1.0.1+bbb2222:ctx')
+    }
+
+    It 'si no verifica, vuelve, corre AfterRevert sobre el release de origen y lo dice' {
+        $err = $null
+        try {
+            Invoke-Rollback -AfterSwitch { param($Release) $script:calls.Add("verify:$Release"); [pscustomobject]@{ Level = 'error'; Text = 'proceso en otro release' } } `
+                -AfterRevert { param($Release) $script:calls.Add("restore:$Release"); [pscustomobject]@{ Level = 'ok'; Text = 'bien' } }
+        } catch { $err = $_.Exception.Message }
+        $script:calls | Should -Be @('switch:rollback:v1.0.1+bbb2222', 'verify:v1.0.1+bbb2222', 'switch:revert:v1.0.2+ccc3333', 'restore:v1.0.2+ccc3333')
+        $err | Should -Match 'proceso en otro release'
+        $err | Should -Match 'Se volvió a v1\.0\.2\+ccc3333.*reiniciado y verificado'
+    }
+
+    It 'una excepción en AfterSwitch cuenta como fallo y también vuelve' {
+        $err = $null
+        try { Invoke-Rollback -AfterSwitch { throw 'scp cortado' } } catch { $err = $_.Exception.Message }
+        $script:calls | Should -Contain 'switch:revert:v1.0.2+ccc3333'
+        $err | Should -Match 'scp cortado'
+    }
+
+    It 'si tampoco verifica la vuelta, dice en qué estado quedó y cómo levantarla a mano' {
+        $err = $null
+        try {
+            Invoke-Rollback -AfterSwitch { [pscustomobject]@{ Level = 'error'; Text = 'healthcheck' } } `
+                -AfterRevert { [pscustomobject]@{ Level = 'error'; Text = 'tampoco arranca' } } `
+                -ManualRestart { param($Release) "reiniciar $Release" }
+        } catch { $err = $_.Exception.Message }
+        $err | Should -Match "'current' volvió a v1\.0\.2\+ccc3333"
+        $err | Should -Match 'tampoco arranca'
+        $err | Should -Match 'reiniciar v1\.0\.2\+ccc3333'
+    }
+
+    It 'si falla el cambio de vuelta, da el comando manual del symlink y del reinicio' {
+        $script:switchCodes = @(0, 1)
+        $err = $null
+        try {
+            Invoke-Rollback -AfterSwitch { [pscustomobject]@{ Level = 'error'; Text = 'healthcheck' } } `
+                -AfterRevert { $script:calls.Add('restore') ; [pscustomobject]@{ Level = 'ok'; Text = '' } } `
+                -ManualRestart { param($Release) "reiniciar $Release" }
+        } catch { $err = $_.Exception.Message }
+        $script:calls | Should -Not -Contain 'restore'
+        $err | Should -Match "'current' puede estar en v1\.0\.1\+bbb2222"
+        $err | Should -Match ([regex]::Escape('ln -sfn /opt/app/api/releases/v1.0.2+ccc3333 /opt/app/api/current.tmp'))
+        $err | Should -Match 'y después: reiniciar v1\.0\.2\+ccc3333'
+    }
+
+    It 'con el bloqueo tomado no verifica ni vuelve' {
+        $script:switchCodes = @(75)
+        $err = $null
+        try { Invoke-Rollback -AfterSwitch { $script:calls.Add('verify'); [pscustomobject]@{ Level = 'ok'; Text = '' } } } catch { $err = $_.Exception.Message }
+        $script:calls | Should -Be @('switch:rollback:v1.0.1+bbb2222')
+        $err | Should -Match 'otra operación'
+    }
+
+    It 'el release activo como destino no toca el servidor' {
+        $r = Invoke-Rollback -To 'v1.0.2+ccc3333' -AfterSwitch { $script:calls.Add('verify') }
+        $r.Changed | Should -BeFalse
+        $script:calls.Count | Should -Be 0
+    }
+
+    It 'PlanDetails recibe el destino solo si de verdad se va a ir a él' {
+        $script:seen = @()
+        $p = @{
+            Mode = 'RollbackPlan'; Cmdlet = 'Publish-NodeApi'; Name = 'api'; Server = 'srv-deploy'
+            Ssh = [pscustomobject]@{ User = 'deploy'; HostName = '192.0.2.10'; Port = 22; IdentityFile = 'k' }
+            AppDir = '/opt/app/api'; Kind = 'NodeApi'; EnvFile = '.env'; ProjectRoot = $TestDrive
+            AfterSwitch = { }; PlanDetails = { param($List, $Target) $script:seen += "[$Target]"; @{ Notes = @{}; Actions = @() } }
+        }
+        foreach ($to in 'previous', 'v1.0.2+ccc3333', 'v9.9.9+fff0000') { Invoke-ReleaseCommand @p -RollbackTo $to 6>$null }
+        $script:seen | Should -Be @('[v1.0.1+bbb2222]', '[]', '[]')
     }
 }

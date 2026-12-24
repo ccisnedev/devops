@@ -53,7 +53,7 @@ PSDevOps/
 | `Publish-FirebaseHosting` | Compilar una web Flutter y publicarla en Firebase Hosting (`-Plan`, `-Apply`) | [Docs](code/powershell/Resources/Publish-FirebaseHosting/README.md) |
 | `Publish-FlutterWeb` | Compilar y desplegar Flutter Web (`-Init`, `-Publish`, `-DeployReport`) | `Get-Help Publish-FlutterWeb` |
 | `Publish-StaticWeb` | Compilar un sitio estático de cualquier framework con el build de `publish.yaml` y publicarlo con nginx, verificando el release servido (`-Init`, `-Plan`, `-Apply`); listar los releases del servidor y volver a uno (`-ShowReleases`, `-RollbackTo`) | `Get-Help Publish-StaticWeb` |
-| `Publish-NodeApi` | Desplegar API Node.js/TypeScript (`-Init`, `-Publish`, `-DeployReport`) | `Get-Help Publish-NodeApi` |
+| `Publish-NodeApi` | Desplegar una API Node.js/TypeScript con pm2 o systemd y healthcheck (`-Init`, `-Plan`, `-Apply`, `-PushShared`); listar los releases del servidor y volver a uno, reiniciando y verificando el proceso (`-ShowReleases`, `-RollbackTo`) | `Get-Help Publish-NodeApi` |
 | `Publish-DartApi` | Compilar una API Dart a un binario Linux y desplegarla por SSH con pm2 o systemd (`-Init`, `-Plan`, `-Apply`) | `Get-Help Publish-DartApi` |
 | `Publish-DockerStack` | Desplegar un stack Docker Compose a un servidor remoto vía SSH (`-Init`, `-Plan`, `-Apply`) | [Docs](code/powershell/Resources/Publish-DockerStack/README.md) |
 | `New-DeployUser` | Crear en un servidor la cuenta de despliegue sin sudo, su llave y el alias `<vm>-deploy`, a través del alias del administrador (`-Plan`, `-Apply`) | `Get-Help New-DeployUser` |

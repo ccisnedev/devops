@@ -3,8 +3,8 @@
 **Estado:** Propuesto (2026-12-24)
 
 **Relacionada con:** ADR 0002 (taxonomía Plan/Apply), ADR 0003 (identidad del release),
-ADR 0009 (paridad entre plan y apply), ADR 0023 (Publish-StaticWeb), issue #97 (rollback como
-comando), issue #158 (releases `-dirty`).
+ADR 0009 (paridad entre plan y apply), ADR 0023 (Publish-StaticWeb), ADR 0027 (lo propio de
+Publish-NodeApi), issue #97 (rollback como comando), issue #158 (releases `-dirty`).
 
 ## Contexto
 
@@ -17,7 +17,8 @@ Tampoco hay forma fiable de saber cuál era el release anterior. El orden alfab�
 la fecha de la carpeta engaña: un redespliegue del mismo commit reescribe la carpeta.
 
 Esta decisión define el flujo común a todos esos cmdlets y lo implementa primero en
-`Publish-StaticWeb`, el caso sin proceso que reiniciar.
+`Publish-StaticWeb`, el caso sin proceso que reiniciar. `Publish-NodeApi` lo usa desde 10.6.0
+(ADR 0027).
 
 ## Decisión
 
@@ -62,17 +63,25 @@ Esta decisión define el flujo común a todos esos cmdlets y lo implementa prime
      release; no hay nada que reiniciar; se verifica el `macss-release.json` que sirve nginx en
      el puerto de `publish.yaml`. Las pestañas abiertas siguen con la versión que cargaron hasta
      recargar, igual que después de un despliegue.
-   - APIs (Node, Dart), en sus propias PRs: diferencias del `.env` (solo nombres de claves) y
-     del puerto en el plan, reinicio por el mismo camino del despliegue (`pm2 delete` + `start` +
-     `save`, por la ruta que pm2 guarda resuelta), healthcheck y comprobación de que el proceso
-     vivo corre desde el release destino, y el aviso de que la base de datos no vuelve atrás.
+   - `Publish-NodeApi` (ADR 0027): completo = `RELEASE` que declara ese release y el
+     entrypoint; el plan muestra las diferencias del `.env` (solo nombres de claves) y del
+     puerto, y lo que no vuelve (base de datos, `shared/`, versión de Node); se reinicia por el
+     mismo camino del despliegue y se verifica el healthcheck y que el proceso vivo corre desde
+     el release destino. Si no verifica, la vuelta también reinicia y verifica.
+   - `Publish-DartApi`, en su propia PR, con el mismo esquema que Node.
+10. **Una sola implementación.** El flujo de los puntos 4 a 8 es uno (`Invoke-ReleaseCommand`)
+    y los scripts del servidor son genéricos (`List-Releases.sh`, `Switch-Release.sh`). Lo del
+    punto 9 entra como un chequeo por tipo de app que se antepone al script
+    (`ReleaseCheck-<tipo>.sh`) y como bloques que pasa cada cmdlet: filas extra del plan,
+    verificación después del cambio y después de la vuelta, y el comando manual de reinicio.
 
 ## Consecuencias
 
 - Volver atrás es un comando que no exige conocer el detalle del servidor, con plan previo,
   verificación y vuelta automática.
 - Cada cambio de `current` queda registrado con quién lo hizo.
-- Instalar o volver atrás necesita `flock` (util-linux) en el servidor.
+- Instalar o volver atrás necesita `flock` (util-linux) en el servidor. Desde 10.6.0 también
+  `Publish-NodeApi` y `Publish-DartApi`, que comparten `Install-NodeApi.sh`.
 - Los releases que ya existían antes de esta versión aparecen en `-ShowReleases` con la fecha
   de su carpeta y sin `previous` hasta el próximo despliegue o rollback.
 - Fuera de esta decisión: la retención de releases (cuántos conservar, sin borrar nunca

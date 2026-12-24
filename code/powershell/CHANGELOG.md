@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [10.6.0] - 2026-12-24
+
+### Added
+
+- `Publish-NodeApi -ShowReleases` y `-RollbackTo <previous|release>`, con los mismos comandos y reglas que en `Publish-StaticWeb` (ADR 0026, ADR 0027). Un release está completo si tiene un `RELEASE` que lo declara y el `runtime.entrypoint`. El plan dice qué vuelve (el código, su `.env` y su `ecosystem.config.json`) y qué no (la base de datos, `shared/` y la versión de Node del servidor), las claves del `.env` que solo tiene cada release (solo nombres, nunca valores) y el `PORT` de cada uno; un cambio de puerto es un aviso, porque nginx sigue apuntando al actual. Bloquea si el destino no declara `PORT`. Con `-Apply` mueve `current`, reinicia por el mismo camino que el despliegue (`pm2 delete` + `start` + `save`, o `systemctl restart`) y exige el healthcheck en el puerto del destino y que cada proceso de la app corra desde `releases/<destino>`: un proceso que sigue en otro release es un fallo aunque el healthcheck esté en verde. Si no verifica, vuelve al release en que estaba, lo reinicia y lo verifica; si eso también falla, dice en qué estado quedó y da los comandos manuales.
+
+### Changed
+
+- `Publish-NodeApi -Apply` y `Publish-DartApi -Apply` (que comparten `Install-NodeApi.sh`) toman el bloqueo `flock` de la app, mueven `current` en un solo paso, se niegan si `current` existe y no es un symlink y agregan la línea `deploy` a `<app>/.macss/history`. Con `useSudo: true`, `.macss` se crea con sudo y queda del usuario de despliegue. Requiere `flock` (util-linux) en el servidor.
+- El listado y el cambio de `current` son los mismos scripts para todos los tipos de app (`List-Releases.sh`, `Switch-Release.sh`) y el flujo de plan, confirmación, cambio, verificación y vuelta es una sola función (`Invoke-ReleaseCommand`). Lo propio de cada tipo es un chequeo que se antepone al script (`ReleaseCheck-StaticWeb.sh`, `ReleaseCheck-NodeApi.sh`). `Publish-StaticWeb` no cambia, salvo dos textos que ya no hablan de "el sitio".
+
+### Fixed
+
+- `Publish-NodeApi -Apply` leía `health.retries` y `health.interval` de `publish.yaml` pero no los pasaba al healthcheck, que usaba siempre 6 intentos cada 2 segundos.
+- `Publish-NodeApi -Apply` nombraba la ruta remota `current/.env` en lugar del env file local en el mensaje "subido como .env" y en los mensajes del puerto con `.env` compartido: una variable local con el mismo nombre (sin distinguir mayúsculas) pisaba `-EnvFile`.
+
 ## [10.5.0] - 2026-12-24
 
 ### Added

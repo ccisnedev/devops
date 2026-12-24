@@ -386,7 +386,9 @@ function Publish-DartApi {
                     # ─── 8. Instalar release ─────────────────
                     Write-Host "  Instalando release $release..." -ForegroundColor Cyan
 
-                    $installScript = Get-BashScript -ScriptName "Install-NodeApi.sh" -Placeholders @{
+                    # Con Release-Lib.sh antepuesto, como Publish-NodeApi: bloqueo de la app e
+                    # historial en <app>/.macss/history (ADR 0026).
+                    $installScript = Get-ReleaseScript -ScriptName "Install-NodeApi.sh" -Placeholders @{
                         '__NAME__'            = $appName
                         '__VERSION__'         = $appVersion
                         '__REMOTE_ROOT__'     = $remoteRoot
@@ -400,12 +402,16 @@ function Publish-DartApi {
                         '__EXECUTABLE__'      = '1'
                         '__ENV_IN_TARBALL__'  = ($(if ($envEsShared) { '0' } else { '1' }))
                         '__CMDLET__'          = 'Publish-DartApi'
+                        '__ACTOR__'           = (Get-MacssActor)
                     }
 
                     $exitCode = Invoke-RemoteScript -ScriptContent $installScript `
                                                     -User $user -IP $ip -Port $sshPort `
                                                     -KeyPath $privateKeyPath `
                                                     -ScriptPrefix "psdevops_install_dartapi_"
+                    if ($exitCode -eq 75) {
+                        throw "No se instaló: otra operación (despliegue o rollback) está en curso en $remoteRoot/$appName. Espere a que termine y repita."
+                    }
                     if ($exitCode -ne 0) {
                         throw "Instalación falló con código $exitCode. Revise la salida anterior."
                     }

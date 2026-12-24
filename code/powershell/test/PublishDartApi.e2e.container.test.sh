@@ -36,7 +36,7 @@ docker run --rm -v "$SCRIPTS_DIR:/scripts:ro" debian:bookworm-slim bash -euo pip
         -e "s#__ENTRYPOINT__#bin/server#g" -e "s/__RELEASE_ID__/$REL/g" -e "s/__GIT_SHA__/abc1234/g" \
         -e "s/__SHARED_PATHS__/$1/g" -e "s/__EXECUTABLE__/1/g" -e "s/__ENV_IN_TARBALL__/$2/g" \
         -e "s/__CMDLET__/Publish-DartApi/g" \
-        /scripts/Install-NodeApi.sh > /tmp/install.sh
+        /scripts/Install-NodeApi.sh | cat /scripts/Release-Lib.sh - > /tmp/install.sh
   }
   render_install "" 1
   bash /tmp/install.sh > /tmp/install.out 2>&1 || { cat /tmp/install.out >&2; exit 1; }

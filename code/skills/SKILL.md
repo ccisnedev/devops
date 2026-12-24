@@ -260,40 +260,40 @@ Every deploy and rollback appends a line to `<app>/.macss/history` (UTC time, ac
 
 ### Publish-NodeApi
 
-Deploy Node.js/TypeScript APIs to a remote Linux server via SSH.
+Deploy a Node.js/TypeScript API to a Linux server via SSH, as versioned releases with a `current` symlink, run by pm2 or systemd and checked by a healthcheck on `{api.basePath}/health`.
 
-**Parameters:**
+**Parameters:** `-Init`, `-Plan`, `-Apply`, `-ShowReleases`, `-RollbackTo <previous|release>`, `-EnvFile` (default `.env`; its `MACSS_DEPLOY_SSH_ALIAS` names the target), `-AutoApprove`, `-AllowDirty`, `-PushShared`.
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `-Init` | switch | Generate deploy.yaml and .env.production |
-| `-Publish` | switch | Build, package, upload, and deploy |
-| `-DeployReport` | switch | Dry-run: show what -Publish would do |
-
-**deploy.yaml for node-api:**
+**publish.yaml:**
 
 ```yaml
-version: "1.0"
-type: node-api
-server: api-server
 runtime:
-  processManager: systemd   # or pm2
-  nodeVersion: ">=18"
+  processManager: pm2       # or systemd
+  build: false              # true: npm run build (TypeScript); false: source from git HEAD
+  entrypoint: server.js
+  useSudo: false
+  sharedPaths: []           # e.g. [.env, uploads]: live in <app>/shared and survive releases
+api:
+  basePath: /api/v1         # or "modularApi": { "basePath": ... } in package.json
 health:
-  retries: 3
-  interval: 5
+  retries: 6
+  interval: 3
 ```
 
-**Examples:**
+Each release is `v{version}+{commit}` under `/opt/app/<name>/releases`, with its `RELEASE` file and its own `.env` copy (unless `.env` is a shared path). `PORT` must be declared in the env file.
 
 ```powershell
-cd C:\Code\my_node_api
 Publish-NodeApi -Init
-Publish-NodeApi -DeployReport
-Publish-NodeApi -Publish
+Publish-NodeApi -Plan -EnvFile .env.uat
+Publish-NodeApi -Apply -EnvFile .env.production
+Publish-NodeApi -EnvFile .env.production -ShowReleases                 # releases on the server, current and previous
+Publish-NodeApi -EnvFile .env.production -RollbackTo previous         # plan only
+Publish-NodeApi -EnvFile .env.production -RollbackTo previous -Apply  # move current, restart, verify, revert on failure
 ```
 
-**Requires:** Node.js/npm locally, Node.js runtime on server, systemd or PM2, SSH config, powershell-yaml module.
+A rollback brings back the release code, its `.env` and its `ecosystem.config.json`; it does not bring back the database, `shared/` or the server's Node version, and the plan says so. The plan lists `.env` keys present in only one of the two releases (names only, never values) and the `PORT` of each (a change is a warning: nginx still points at the current port). `-Apply` restarts the process the same way a deploy does, then requires the healthcheck on the target's port and that every live process of the app runs from `releases/<target>`; otherwise it moves `current` back, restarts and checks again. Deploys and rollbacks append to `<app>/.macss/history` and hold `flock` on `<app>/.macss/lock` (ADR 0026, ADR 0027).
+
+**Requires:** Node.js/npm locally (WSL for `build: false` on Windows), Node.js, pm2 or systemd and `flock` on the server, SSH config, powershell-yaml module.
 
 ---
 
