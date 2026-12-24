@@ -19,6 +19,9 @@ publish.yaml y publica la carpeta `build.output` (ADR 0023).
   existente no se modifica.
 - Al final comprueba que el puerto sirve el release recién publicado, leyendo el
   `macss-release.json` que el módulo escribe en el sitio.
+- -ShowReleases lista los releases del servidor y marca `current` y `previous`; -RollbackTo
+  vuelve a uno de ellos sin compilar ni subir nada (ADR 0026). Cada despliegue y cada rollback
+  quedan en <app>/.macss/history.
 
 Se ejecuta desde la carpeta del sitio, donde están:
   - publish.yaml               (puerto, build y rutas; se genera con -Init)
@@ -38,6 +41,15 @@ Compila, empaqueta, sube, instala y verifica.
 Env file que selecciona el entorno (default .env). Producción es explícita:
 -EnvFile .env.production.
 
+.PARAMETER ShowReleases
+Lista los releases del servidor (fecha, tamaño, si están completos), marca `current` y
+`previous`, y muestra cómo volver a uno. Solo lee.
+
+.PARAMETER RollbackTo
+Release al que volver: `previous` o el nombre exacto que da -ShowReleases. Sin -Apply solo muestra
+el plan. Con -Apply valida el destino, mueve `current`, verifica lo servido y, si la verificación
+falla, vuelve al release en que estaba.
+
 .PARAMETER AllowDirty
 Publica aunque el árbol tenga cambios sin commitear. La release se marca -dirty.
 
@@ -52,6 +64,15 @@ Publish-StaticWeb -Plan -EnvFile .env.uat
 
 .EXAMPLE
 Publish-StaticWeb -Apply -EnvFile .env.production
+
+.EXAMPLE
+Publish-StaticWeb -EnvFile .env.production -ShowReleases
+
+.EXAMPLE
+Publish-StaticWeb -EnvFile .env.production -RollbackTo previous -Plan
+
+.EXAMPLE
+Publish-StaticWeb -EnvFile .env.production -RollbackTo v1.2.3+abc1234 -Apply
 #>
 function Publish-StaticWeb {
 
@@ -63,13 +84,29 @@ function Publish-StaticWeb {
 
         [Parameter(Mandatory, ParameterSetName = 'Plan',
             HelpMessage = "Dry-run: show what -Apply would do, without making changes")]
+        [Parameter(ParameterSetName = 'RollbackPlan',
+            HelpMessage = "Show the rollback plan without making changes (the default for -RollbackTo)")]
         [switch]$Plan,
 
         [Parameter(Mandatory, ParameterSetName = 'Apply',
             HelpMessage = "Build, upload, install and verify the site")]
+        [Parameter(Mandatory, ParameterSetName = 'RollbackApply',
+            HelpMessage = "Move 'current' to the release, verify it and revert if it fails")]
         [switch]$Apply,
 
+        [Parameter(Mandatory, ParameterSetName = 'ShowReleases',
+            HelpMessage = "List the releases on the server, marking current and previous (read-only)")]
+        [switch]$ShowReleases,
+
+        [Parameter(Mandatory, ParameterSetName = 'RollbackPlan',
+            HelpMessage = "Release to go back to: 'previous' or the exact name shown by -ShowReleases")]
+        [Parameter(Mandatory, ParameterSetName = 'RollbackApply',
+            HelpMessage = "Release to go back to: 'previous' or the exact name shown by -ShowReleases")]
+        [string]$RollbackTo,
+
         [Parameter(ParameterSetName = 'Apply',
+            HelpMessage = "Skip the confirmation prompt for unattended/CI use (ADR 0002)")]
+        [Parameter(ParameterSetName = 'RollbackApply',
             HelpMessage = "Skip the confirmation prompt for unattended/CI use (ADR 0002)")]
         [switch]$AutoApprove,
 
@@ -84,6 +121,12 @@ function Publish-StaticWeb {
         [Parameter(ParameterSetName = 'Apply',
             HelpMessage = "Env file selecting the environment (default .env). Its MACSS_DEPLOY_SSH_ALIAS names the target; the other keys reach the build")]
         [Parameter(ParameterSetName = 'Plan',
+            HelpMessage = "Env file selecting the environment (default .env)")]
+        [Parameter(ParameterSetName = 'ShowReleases',
+            HelpMessage = "Env file selecting the environment (default .env)")]
+        [Parameter(ParameterSetName = 'RollbackPlan',
+            HelpMessage = "Env file selecting the environment (default .env)")]
+        [Parameter(ParameterSetName = 'RollbackApply',
             HelpMessage = "Env file selecting the environment (default .env)")]
         [string]$EnvFile = '.env'
     )
@@ -155,6 +198,13 @@ function Publish-StaticWeb {
 
         $server = Resolve-DeployTargetFromEnv -ProjectRoot $cwd -EnvFile $EnvFile `
                       -LegacyServer $publishConfig.server -Cmdlet 'Publish-StaticWeb'
+
+        # ─── -ShowReleases y -RollbackTo (ADR 0026): no compilan ni miran el árbol git ─
+        if ($PSCmdlet.ParameterSetName -in 'ShowReleases', 'RollbackPlan', 'RollbackApply') {
+            return Invoke-StaticWebReleaseCommand -Mode $PSCmdlet.ParameterSetName -Config $config `
+                -Server $server -EnvFile $EnvFile -RollbackTo $RollbackTo -AutoApprove:$AutoApprove `
+                -ProjectRoot $cwd
+        }
 
         $envPath = if ([System.IO.Path]::IsPathRooted($EnvFile)) { $EnvFile } else { Join-Path $cwd $EnvFile }
         $buildEnv = if (Test-Path -LiteralPath $envPath -PathType Leaf) { Get-StaticWebBuildEnv -Path $envPath } else { $null }
@@ -229,12 +279,13 @@ function Publish-StaticWeb {
                 -Descripcion 'el paquete del sitio'
 
             Write-Host "  Instalando $release..." -ForegroundColor Cyan
-            $installScript = Get-BashScript -ScriptName 'Install-StaticWeb.sh' -Placeholders @{
+            $installScript = Get-ReleaseScript -ScriptName 'Install-StaticWeb.sh' -Placeholders @{
                 '__NAME__'     = $config.Name
                 '__RELEASE__'  = $release
                 '__WEB_ROOT__' = $remoteWebRoot
                 '__ARCHIVE__'  = $remoteArchive
                 '__MANIFEST__' = $script:StaticWebManifestName
+                '__ACTOR__'    = (Get-MacssActor)
             }
             $exitCode = Invoke-RemoteScript -ScriptContent $installScript -User $ssh.User -IP $ssh.HostName `
                 -Port $ssh.Port -KeyPath $ssh.IdentityFile -ScriptPrefix 'psdevops_install_staticweb_'

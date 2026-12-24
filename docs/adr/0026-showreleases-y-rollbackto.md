@@ -1,0 +1,80 @@
+# ADR 0026: -ShowReleases y -RollbackTo, volver a un release que ya está en el servidor
+
+**Estado:** Propuesto (2026-12-24)
+
+**Relacionada con:** ADR 0002 (taxonomía Plan/Apply), ADR 0003 (identidad del release),
+ADR 0009 (paridad entre plan y apply), ADR 0023 (Publish-StaticWeb), issue #97 (rollback como
+comando), issue #158 (releases `-dirty`).
+
+## Contexto
+
+Los cmdlets que despliegan en un servidor Linux dejan cada release completo en
+`<app>/releases/<release>` y mueven el symlink `<app>/current`. Las versiones anteriores quedan
+en el servidor, pero volver a una no es un comando: hay que entrar por ssh y reconstruir a mano
+lo que el cmdlet sabe hacer (#97 documenta un caso real, con sus trampas).
+
+Tampoco hay forma fiable de saber cuál era el release anterior. El orden alfabético no sirve, y
+la fecha de la carpeta engaña: un redespliegue del mismo commit reescribe la carpeta.
+
+Esta decisión define el flujo común a todos esos cmdlets y lo implementa primero en
+`Publish-StaticWeb`, el caso sin proceso que reiniciar.
+
+## Decisión
+
+1. **Comandos.** En cada cmdlet de publicación:
+   ```powershell
+   <Cmdlet> -EnvFile .env.production -ShowReleases
+   <Cmdlet> -EnvFile .env.production -RollbackTo previous -Plan
+   <Cmdlet> -EnvFile .env.production -RollbackTo v1.2.3+abc1234 -Apply
+   ```
+   `-RollbackTo` sin `-Plan` ni `-Apply` solo muestra el plan: volver atrás nunca ocurre por
+   omisión. `-ShowReleases` y `-RollbackTo` no compilan ni miran el árbol git.
+2. **Historial en el servidor.** Cada cambio de `current` agrega una línea a
+   `<app>/.macss/history`, separada por tabuladores: fecha UTC, acción (`deploy`, `rollback`,
+   `revert`), release de origen (`-` si no había), release de destino y quién lo hizo. "Quién"
+   es `usuario@equipo` de quien ejecuta el cmdlet: la cuenta del servidor es siempre la de
+   despliegue y no lo dice. Si la línea no se puede escribir, el cambio queda hecho y se avisa.
+3. **`previous`** es el release del que se salió en el último cambio, y solo si ese cambio es el
+   que dejó `current` como está. Después de un rollback de A a B, `previous` es A: repetir
+   `-RollbackTo previous` deshace el rollback. Los releases anteriores al historial no definen
+   `previous`; no se deduce de fechas. Mientras no esté definido, hay que dar el nombre.
+4. **`-ShowReleases`** solo lee. Muestra cada release con su fecha de despliegue (del
+   historial; si no hay, la de la carpeta, marcada con `*`), su tamaño y si está completo; marca
+   `current` y `previous` en la tabla y los nombra debajo; termina con los comandos de rollback
+   con el mismo `-EnvFile`. Las fechas van en la hora local de quien lo ejecuta.
+5. **El destino.** Solo `previous` o el nombre exacto que da `-ShowReleases`: sin abreviaturas.
+   El release activo como destino no hace nada y termina bien. Un destino `-dirty` se permite
+   con una advertencia en el plan, hasta que se decida #158.
+6. **`-Apply`.** Muestra el plan, se detiene ante un bloqueante (servidor que no responde,
+   `current` que no es symlink, destino inexistente o incompleto, `previous` no definido) y pide
+   confirmación (`-AutoApprove` la salta). En el servidor valida todo **antes** de mover
+   `current`, y exige que `current` siga siendo el que vio el plan. Mueve `current` en un solo
+   `rename(2)`, como el despliegue.
+7. **Bloqueo.** El despliegue y el rollback toman `flock` sobre `<app>/.macss/lock` durante el
+   cambio. Una segunda operación falla en el acto con un mensaje claro, sin esperar.
+8. **Verificación y vuelta automática.** Después de mover `current`, se verifica lo mismo que
+   en un despliegue. Si no verifica, `current` vuelve al release en que estaba (acción `revert`
+   en el historial) y el comando falla diciéndolo. Si también falla la vuelta, el error dice en
+   qué estado quedó y da el comando manual.
+9. **Lo propio de cada tipo de app** lo pone cada cmdlet: qué archivos hacen completo un
+   release, qué hay que reiniciar y cómo se verifica.
+   - `Publish-StaticWeb`: completo = `index.html` y `macss-release.json` que declara ese
+     release; no hay nada que reiniciar; se verifica el `macss-release.json` que sirve nginx en
+     el puerto de `publish.yaml`. Las pestañas abiertas siguen con la versión que cargaron hasta
+     recargar, igual que después de un despliegue.
+   - APIs (Node, Dart), en sus propias PRs: diferencias del `.env` (solo nombres de claves) y
+     del puerto en el plan, reinicio por el mismo camino del despliegue (`pm2 delete` + `start` +
+     `save`, por la ruta que pm2 guarda resuelta), healthcheck y comprobación de que el proceso
+     vivo corre desde el release destino, y el aviso de que la base de datos no vuelve atrás.
+
+## Consecuencias
+
+- Volver atrás es un comando que no exige conocer el detalle del servidor, con plan previo,
+  verificación y vuelta automática.
+- Cada cambio de `current` queda registrado con quién lo hizo.
+- Instalar o volver atrás necesita `flock` (util-linux) en el servidor.
+- Los releases que ya existían antes de esta versión aparecen en `-ShowReleases` con la fecha
+  de su carpeta y sin `previous` hasta el próximo despliegue o rollback.
+- Fuera de esta decisión: la retención de releases (cuántos conservar, sin borrar nunca
+  `current` ni `previous`) y el reemplazo sin hueco de un release que se vuelve a publicar
+  sobre sí mismo.

@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [10.5.0] - 2026-12-24
+
+### Added
+
+- `Publish-StaticWeb -ShowReleases`: lista los releases del servidor con su fecha de despliegue, tamaño y si están completos; marca `current` y `previous` y termina con los comandos de rollback con el mismo `-EnvFile` (ADR 0026). Solo lee.
+- `Publish-StaticWeb -RollbackTo <previous|release>`: vuelve a un release que ya está en el servidor, sin compilar ni subir nada. Sin `-Apply` solo muestra el plan. Con `-Apply` valida el destino antes de tocar `current`, exige que `current` siga siendo el del plan, lo mueve en un solo paso, verifica lo que sirve nginx y, si no verifica, vuelve solo al release en que estaba.
+- Historial en el servidor (`<app>/.macss/history`): cada despliegue y cada rollback registran fecha, acción, release de origen y destino, y `usuario@equipo` de quien lo ejecutó. `previous` es el release del que se salió en el último cambio: repetir `-RollbackTo previous` deshace el rollback.
+
+### Changed
+
+- El despliegue y el rollback de `Publish-StaticWeb` toman un bloqueo (`flock` sobre `<app>/.macss/lock`): una segunda operación sobre la misma app falla en el acto. Requiere `flock` (util-linux) en el servidor.
+
 ## [10.4.0] - 2026-12-23
 
 ### Added

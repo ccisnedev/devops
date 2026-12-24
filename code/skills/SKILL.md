@@ -230,7 +230,7 @@ New-DeployUser -Server web -Apply   # then: ssh web-deploy
 
 Build any static site (Next.js export, Vite, Astro, Flutter Web) with the command declared in `publish.yaml` and publish it to a Linux server with nginx via SSH (ADR 0023).
 
-**Parameters:** `-Init`, `-Plan`, `-Apply`, `-EnvFile` (default `.env`; its `MACSS_DEPLOY_SSH_ALIAS` names the target and its other keys reach the build), `-AutoApprove`, `-Force`, `-AllowDirty`.
+**Parameters:** `-Init`, `-Plan`, `-Apply`, `-ShowReleases`, `-RollbackTo <previous|release>`, `-EnvFile` (default `.env`; its `MACSS_DEPLOY_SSH_ALIAS` names the target and its other keys reach the build), `-AutoApprove`, `-Force`, `-AllowDirty`.
 
 **publish.yaml:**
 
@@ -249,7 +249,12 @@ Each release is `v{version}+{commit}` under `/var/www/<name>/releases`; `current
 Publish-StaticWeb -Init
 Publish-StaticWeb -Plan -EnvFile .env.uat
 Publish-StaticWeb -Apply -EnvFile .env.production
+Publish-StaticWeb -EnvFile .env.production -ShowReleases                 # releases on the server, current and previous
+Publish-StaticWeb -EnvFile .env.production -RollbackTo previous         # plan only
+Publish-StaticWeb -EnvFile .env.production -RollbackTo previous -Apply  # move current, verify, revert on failure
 ```
+
+Every deploy and rollback appends a line to `<app>/.macss/history` (UTC time, action, from, to, user@machine); `previous` is the release left in the last change, so repeating `-RollbackTo previous` undoes a rollback. Deploy and rollback hold `flock` on `<app>/.macss/lock` (ADR 0026).
 
 ---
 
