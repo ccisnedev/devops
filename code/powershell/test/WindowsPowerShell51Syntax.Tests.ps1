@@ -1,8 +1,11 @@
 # WindowsPowerShell51Syntax.Tests.ps1
 # Issue #164: el manifiesto declara PowerShellVersion = '5.1', así que todo lo que el
 # módulo carga debe poder leerse en Windows PowerShell 5.1. Se usa el analizador de
-# powershell.exe: el de PowerShell 7 acepta la sintaxis que 5.1 rechaza. ParseFile
-# además decodifica el archivo como lo hace 5.1 (un archivo sin BOM se lee como ANSI).
+# powershell.exe: el de PowerShell 7 acepta la sintaxis que 5.1 rechaza.
+# 5.1 lee un archivo sin BOM con la página de códigos ANSI del equipo. La prueba lo
+# decodifica como Windows-1252, la habitual, para que el resultado no dependa de la
+# máquina: con UTF-8 como página ANSI, un archivo con acentos y sin BOM pasaría aquí
+# y fallaría en otro equipo.
 # Solo analiza, no ejecuta. Donde no hay powershell.exe (Linux, macOS) se omite.
 
 Describe 'El módulo se puede leer en Windows PowerShell 5.1' {
@@ -17,7 +20,14 @@ Describe 'El módulo se puede leer en Windows PowerShell 5.1' {
 `$ProgressPreference = 'SilentlyContinue'
 foreach (`$path in @($list)) {
     `$tokens = `$null; `$errors = `$null
-    [void][System.Management.Automation.Language.Parser]::ParseFile(`$path, [ref]`$tokens, [ref]`$errors)
+    `$bytes = [IO.File]::ReadAllBytes(`$path)
+    if (`$bytes.Length -ge 3 -and `$bytes[0] -eq 0xEF -and `$bytes[1] -eq 0xBB -and `$bytes[2] -eq 0xBF) {
+        [void][System.Management.Automation.Language.Parser]::ParseFile(`$path, [ref]`$tokens, [ref]`$errors)
+    }
+    else {
+        `$text = [Text.Encoding]::GetEncoding(1252).GetString(`$bytes)
+        [void][System.Management.Automation.Language.Parser]::ParseInput(`$text, [ref]`$tokens, [ref]`$errors)
+    }
     foreach (`$e in `$errors) { "ERROR `$(Split-Path `$path -Leaf):`$(`$e.Extent.StartLineNumber) `$(`$e.ErrorId)" }
     'LEIDO'
 }

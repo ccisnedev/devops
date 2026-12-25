@@ -8,7 +8,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- Windows PowerShell 5.1 no podía leer `CloudRunHelpers.ps1`, que usaba el operador `??` de PowerShell 7. Una prueba analiza con `powershell.exe` los archivos que el módulo carga (#164).
+- Windows PowerShell 5.1 no podía leer `CloudRunHelpers.ps1`, que usaba el operador `??` de PowerShell 7, ni `DeployPlan.ps1` y `Publish-NodeApi.ps1`, que tienen acentos y no llevaban BOM: con la página de códigos 1252 se leían mal y daban errores de sintaxis. Una prueba analiza con `powershell.exe` los archivos que el módulo carga (#164).
 
 ## [10.5.0] - 2026-12-24
 
