@@ -1,4 +1,4 @@
-# DeployPlan.ps1
+﻿# DeployPlan.ps1
 # Shared plan artifact + rendering for every Plan/Apply cmdlet (ADR 0009, extends ADR 0002).
 #
 # One structured plan object, one renderer used by BOTH -Plan and -Apply (so -Apply shows
