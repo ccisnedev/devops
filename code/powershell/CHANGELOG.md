@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [10.5.1] - 2026-12-24
+
+### Fixed
+
+- `Invoke-PgSchema -Apply:$false` desplegaba. Ahora el valor de `-Apply` decide el modo y se comporta como `-Plan`, también con `-Bootstrap` (ensaya el script de inicialización y lo deshace) (#163).
+
 ## [10.5.0] - 2026-12-24
 
 ### Added

@@ -49,7 +49,7 @@
     .PARAMETER Apply
         Genera el plan en el momento y lo aplica, esquema por esquema en el orden
         declarado. Toma un candado para que no haya dos despliegues a la vez y, al
-        terminar, comprueba que un nuevo plan salga vacío.
+        terminar, comprueba que un nuevo plan salga vacío. -Apply:$false equivale a -Plan.
 
     .PARAMETER Schema
         Limita la operación a un esquema.
@@ -103,7 +103,7 @@
         return
     }
 
-    if ($Bootstrap -and -not $Plan -and -not $Apply) {
+    if ($Bootstrap -and -not $Plan -and -not $PSBoundParameters.ContainsKey('Apply')) {
         throw '-Bootstrap va con -Plan o con -Apply: "Invoke-PgSchema -Bootstrap -Plan" ensaya el script de inicialización y lo deshace; "Invoke-PgSchema -Bootstrap -Apply" lo aplica.'
     }
     if ($Bootstrap -and $Schema) {
@@ -126,7 +126,8 @@
         }
     }
 
-    $mode   = $PSCmdlet.ParameterSetName
+    # Decide el valor de -Apply, no su presencia: -Apply:$false es un -Plan.
+    $mode   = if ($Apply) { 'Apply' } else { 'Plan' }
     $target = Resolve-PgSchemaTarget -EnvVars $envVars -EnvFile $EnvFile -Init:$Bootstrap
 
     Write-Host "  Destino:  $($target.Label)  (desde '$EnvFile')" -ForegroundColor Cyan
