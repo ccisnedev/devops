@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [10.5.2] - 2026-12-24
+
+### Fixed
+
+- Windows PowerShell 5.1 no podía leer `CloudRunHelpers.ps1`, que usaba el operador `??` de PowerShell 7. Una prueba analiza con `powershell.exe` los archivos que el módulo carga (#164).
+
 ## [10.5.0] - 2026-12-24
 
 ### Added
