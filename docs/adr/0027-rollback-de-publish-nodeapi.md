@@ -52,7 +52,7 @@ eso van en un registro aparte y no en una sección más de ADR 0026, que queda c
    entrypoint, o no declara `PORT` en su `.env` (o en `shared/.env`, si de ahí sale su
    configuración). El rollback nunca supone un puerto: verificar uno adivinado daría un falso
    verde o un falso rojo. El despliegue todavía lo supone (8080) cuando el `.env` no trae
-   `PORT`; quitar todos los valores implícitos del módulo se sigue en el issue #DEFAULTS_ISSUE.
+   `PORT`; quitar todos los valores implícitos del módulo se sigue en el issue #167.
 
    El servidor lo confirma antes de mover `current` (ADR 0026 §6): bajo el bloqueo,
    `Switch-Release.sh` exige que el `.env` del destino declare `PORT` y que sea el mismo con el
