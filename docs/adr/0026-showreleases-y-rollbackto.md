@@ -1,10 +1,10 @@
 # ADR 0026: -ShowReleases y -RollbackTo, volver a un release que ya está en el servidor
 
-**Estado:** Propuesto (2026-12-24)
+**Estado:** Aceptado (2026-12-26)
 
 **Relacionada con:** ADR 0002 (taxonomía Plan/Apply), ADR 0003 (identidad del release),
-ADR 0009 (paridad entre plan y apply), ADR 0023 (Publish-StaticWeb), issue #97 (rollback como
-comando), issue #158 (releases `-dirty`).
+ADR 0009 (paridad entre plan y apply), ADR 0023 (Publish-StaticWeb), ADR 0027 (lo propio de
+Publish-NodeApi), issue #97 (rollback como comando), issue #158 (releases `-dirty`).
 
 ## Contexto
 
@@ -17,7 +17,8 @@ Tampoco hay forma fiable de saber cuál era el release anterior. El orden alfab�
 la fecha de la carpeta engaña: un redespliegue del mismo commit reescribe la carpeta.
 
 Esta decisión define el flujo común a todos esos cmdlets y lo implementa primero en
-`Publish-StaticWeb`, el caso sin proceso que reiniciar.
+`Publish-StaticWeb`, el caso sin proceso que reiniciar. `Publish-NodeApi` lo usa desde 10.6.0
+(ADR 0027).
 
 ## Decisión
 
@@ -41,38 +42,53 @@ Esta decisión define el flujo común a todos esos cmdlets y lo implementa prime
 4. **`-ShowReleases`** solo lee. Muestra cada release con su fecha de despliegue (del
    historial; si no hay, la de la carpeta, marcada con `*`), su tamaño y si está completo; marca
    `current` y `previous` en la tabla y los nombra debajo; termina con los comandos de rollback
-   con el mismo `-EnvFile`. Las fechas van en la hora local de quien lo ejecuta.
+   con el mismo `-EnvFile`. Las fechas van en la hora local de quien lo ejecuta. Todo comando
+   que el módulo sugiere (aquí, en el plan y en el mensaje final) escribe `-EnvFile` y
+   `-RollbackTo` como argumentos válidos de PowerShell: entre comillas simples si tienen
+   espacios o caracteres especiales, para que se puedan copiar y pegar.
 5. **El destino.** Solo `previous` o el nombre exacto que da `-ShowReleases`: sin abreviaturas.
    El release activo como destino no hace nada y termina bien. Un destino `-dirty` se permite
    con una advertencia en el plan, hasta que se decida #158.
 6. **`-Apply`.** Muestra el plan, se detiene ante un bloqueante (servidor que no responde,
    `current` que no es symlink, destino inexistente o incompleto, `previous` no definido) y pide
    confirmación (`-AutoApprove` la salta). En el servidor valida todo **antes** de mover
-   `current`, y exige que `current` siga siendo el que vio el plan. Mueve `current` en un solo
-   `rename(2)`, como el despliegue.
+   `current`, bajo el bloqueo: que `current` siga siendo el que vio el plan, que el destino
+   siga completo y, lo que el tipo de app exija del destino, que siga como lo vio el plan (en
+   una API, el `PORT` con el que se va a verificar; ADR 0027 §4). Si algo no se cumple, no mueve
+   `current` ni escribe el historial, y el error dice a qué apunta `current` según el servidor,
+   no lo que vio el plan. Mueve `current` en un solo `rename(2)`, como el despliegue.
 7. **Bloqueo.** El despliegue y el rollback toman `flock` sobre `<app>/.macss/lock` durante el
    cambio. Una segunda operación falla en el acto con un mensaje claro, sin esperar.
 8. **Verificación y vuelta automática.** Después de mover `current`, se verifica lo mismo que
    en un despliegue. Si no verifica, `current` vuelve al release en que estaba (acción `revert`
    en el historial) y el comando falla diciéndolo. Si también falla la vuelta, el error dice en
-   qué estado quedó y da el comando manual.
+   qué estado quedó y da los comandos manuales: el del symlink y, si la app tiene un proceso, el
+   del reinicio.
 9. **Lo propio de cada tipo de app** lo pone cada cmdlet: qué archivos hacen completo un
    release, qué hay que reiniciar y cómo se verifica.
    - `Publish-StaticWeb`: completo = `index.html` y `macss-release.json` que declara ese
      release; no hay nada que reiniciar; se verifica el `macss-release.json` que sirve nginx en
      el puerto de `publish.yaml`. Las pestañas abiertas siguen con la versión que cargaron hasta
      recargar, igual que después de un despliegue.
-   - APIs (Node, Dart), en sus propias PRs: diferencias del `.env` (solo nombres de claves) y
-     del puerto en el plan, reinicio por el mismo camino del despliegue (`pm2 delete` + `start` +
-     `save`, por la ruta que pm2 guarda resuelta), healthcheck y comprobación de que el proceso
-     vivo corre desde el release destino, y el aviso de que la base de datos no vuelve atrás.
+   - `Publish-NodeApi` (ADR 0027): completo = `RELEASE` que declara ese release y el
+     entrypoint; el plan muestra las diferencias del `.env` (solo nombres de claves) y del
+     puerto, y lo que no vuelve (base de datos, `shared/`, versión de Node); se reinicia por el
+     mismo camino del despliegue y se verifica el healthcheck y que el proceso vivo corre desde
+     el release destino. Si no verifica, la vuelta también reinicia y verifica.
+   - `Publish-DartApi`, en su propia PR, con el mismo esquema que Node.
+10. **Una sola implementación.** El flujo de los puntos 4 a 8 es uno (`Invoke-ReleaseCommand`)
+    y los scripts del servidor son genéricos (`List-Releases.sh`, `Switch-Release.sh`). Lo del
+    punto 9 entra como un chequeo por tipo de app que se antepone al script
+    (`ReleaseCheck-<tipo>.sh`) y como bloques que pasa cada cmdlet: filas extra del plan,
+    verificación después del cambio y después de la vuelta, y el comando manual de reinicio.
 
 ## Consecuencias
 
 - Volver atrás es un comando que no exige conocer el detalle del servidor, con plan previo,
   verificación y vuelta automática.
 - Cada cambio de `current` queda registrado con quién lo hizo.
-- Instalar o volver atrás necesita `flock` (util-linux) en el servidor.
+- Instalar o volver atrás necesita `flock` (util-linux) en el servidor. Desde 10.6.0 también
+  `Publish-NodeApi` y `Publish-DartApi`, que comparten `Install-NodeApi.sh`.
 - Los releases que ya existían antes de esta versión aparecen en `-ShowReleases` con la fecha
   de su carpeta y sin `previous` hasta el próximo despliegue o rollback.
 - Fuera de esta decisión: la retención de releases (cuántos conservar, sin borrar nunca

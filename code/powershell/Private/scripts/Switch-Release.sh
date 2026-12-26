@@ -1,50 +1,57 @@
 #!/bin/bash
-# Switch-StaticWebRelease.sh
-# Mueve 'current' de un sitio estático a un release que ya está en el servidor (ADR 0026): el
-# rollback y su vuelta automática. No sube ni extrae nada. Va precedido de Release-Lib.sh.
+# Switch-Release.sh
+# Mueve 'current' de una app a un release que ya está en el servidor (ADR 0026): el rollback y
+# su vuelta automática. No sube, extrae ni reinicia nada. Va precedido de Release-Lib.sh y del
+# chequeo del tipo de app (ReleaseCheck-<tipo>.sh), que define macss_release_check.
 #
 # Todo se valida ANTES de tocar 'current': si algo falla, 'current' queda como estaba.
 #
 # Códigos de salida:
 #   0  'current' movido y registrado
-#   1  el sitio no tiene un 'current' que sea symlink
+#   1  la app no tiene un 'current' que sea symlink
 #   3  'current' ya no es el que vio el plan (otra operación lo cambió): repetir -Plan
-#   4  el release destino no existe o está incompleto
+#   4  el release destino no existe, está incompleto o ya no es como lo vio el plan (lo que
+#      exige el chequeo del tipo de app: el PORT de una API, por ejemplo)
 #   75 otra operación está en curso (bloqueo)
 #
+# Con 1 y 3 imprime CURRENT:<release> (o CURRENT:notlink): a qué apunta 'current' ahora, para
+# que el mensaje final no repita lo que vio el plan.
+#
 # Variables reemplazadas por PowerShell:
-#   __NAME__             : nombre de despliegue
-#   __WEB_ROOT__         : directorio base web (ej: /var/www)
-#   __MANIFEST__         : archivo que el módulo escribe en el sitio para declarar el release
+#   __APP_DIR__          : carpeta de la app (ej: /var/www/<name> o /opt/app/<name>)
 #   __TARGET__           : release destino
 #   __EXPECTED_CURRENT__ : release que el plan vio en 'current'
 #   __ACTION__           : rollback | revert (queda en el historial)
 #   __ACTOR__            : usuario@equipo de quien ejecuta el cmdlet
+#   __USE_SUDO__         : (opcional) "1" si la carpeta de la app no es del usuario de despliegue
+#                          (runtime.useSudo de las APIs); sin reemplazar, "0"
 
 set -e
 
-NAME="__NAME__"
-WEB_ROOT="__WEB_ROOT__"
-MANIFEST="__MANIFEST__"
+APP_DIR="__APP_DIR__"
 TARGET="__TARGET__"
 EXPECTED_CURRENT="__EXPECTED_CURRENT__"
 ACTION="__ACTION__"
 ACTOR="__ACTOR__"
+USE_SUDO="__USE_SUDO__"
+case "$USE_SUDO" in __*__) USE_SUDO="0";; esac
+if [ "$USE_SUDO" = "1" ]; then SUDO="sudo"; LOCK_MODE="sudo"; else SUDO=""; LOCK_MODE=""; fi
 
-APP_DIR="$WEB_ROOT/$NAME"
 CURRENT_LINK="$APP_DIR/current"
 TARGET_DIR="$APP_DIR/releases/$TARGET"
 
-macss_lock "$APP_DIR"
+macss_lock "$APP_DIR" $LOCK_MODE
 
 if [ ! -L "$CURRENT_LINK" ]; then
     echo "ERROR: $CURRENT_LINK no es un symlink; no hay un release activo del que volver." >&2
+    echo "CURRENT:notlink"
     exit 1
 fi
 
 CUR="$(macss_current_release "$APP_DIR")"
 if [ "$CUR" != "$EXPECTED_CURRENT" ]; then
     echo "ERROR: 'current' cambió desde el plan: ahora es $CUR (el plan vio $EXPECTED_CURRENT). Repita -Plan." >&2
+    echo "CURRENT:$CUR"
     exit 3
 fi
 
@@ -52,20 +59,15 @@ if [ ! -d "$TARGET_DIR" ]; then
     echo "ERROR: el release $TARGET no existe en $APP_DIR/releases." >&2
     exit 4
 fi
-for f in index.html "$MANIFEST"; do
-    if [ ! -f "$TARGET_DIR/$f" ]; then
-        echo "ERROR: el release $TARGET está incompleto: falta $f." >&2
-        exit 4
-    fi
-done
-if ! grep -q "\"release\"[[:space:]]*:[[:space:]]*\"$TARGET\"" "$TARGET_DIR/$MANIFEST"; then
-    echo "ERROR: $MANIFEST de $TARGET no declara ese release." >&2
+macss_release_check "$TARGET_DIR" "$TARGET"
+if [ -n "$RC_PROBLEM" ]; then
+    echo "ERROR: el release $TARGET no se puede activar: $RC_PROBLEM." >&2
     exit 4
 fi
 
 # Un solo rename(2), como en el despliegue: no hay instante sin 'current'.
-ln -sfn "$TARGET_DIR" "$CURRENT_LINK.tmp-$$"
-mv -T "$CURRENT_LINK.tmp-$$" "$CURRENT_LINK"
+$SUDO ln -sfn "$TARGET_DIR" "$CURRENT_LINK.tmp-$$"
+$SUDO mv -T "$CURRENT_LINK.tmp-$$" "$CURRENT_LINK"
 echo "Symlink 'current' -> releases/$TARGET (antes: $CUR)"
 
 macss_history_append "$APP_DIR" "$ACTION" "$CUR" "$TARGET" "$ACTOR"

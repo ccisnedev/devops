@@ -14,8 +14,14 @@
 
 # Toma el bloqueo de la app para toda la vida del script: un despliegue y un rollback, o dos
 # despliegues, no mueven 'current' a la vez. El segundo falla en el acto, sin esperar.
+# Con 'sudo' como segundo argumento (APIs con runtime.useSudo, cuya carpeta no es del usuario
+# de despliegue), <app>/.macss se crea con sudo y se le entrega a ese usuario: el bloqueo y el
+# historial los escribe él, sin sudo.
 macss_lock() {
     local dir="$1/.macss"
+    if [ "${2:-}" = "sudo" ] && [ ! -w "$dir" ]; then
+        sudo mkdir -p "$dir" && sudo chown "$(id -un):$(id -gn)" "$dir"
+    fi
     mkdir -p "$dir"
     if ! command -v flock >/dev/null 2>&1; then
         echo "ERROR: falta 'flock' (paquete util-linux) en el servidor; sin él no se puede evitar que dos operaciones muevan 'current' a la vez." >&2

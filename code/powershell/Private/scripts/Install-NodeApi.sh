@@ -23,6 +23,10 @@
 #   __EXECUTABLE__   = 1    : el entrypoint se marca ejecutable (chmod +x) antes de activar el release
 #   __ENV_IN_TARBALL__ = 1  : el .env viaja dentro del tarball (no como archivo aparte en /tmp)
 #   __CMDLET__              : cmdlet que se nombra al pedir -PushShared (default Publish-NodeApi)
+#
+# Va precedido de Release-Lib.sh (Get-ReleaseScript): toma el bloqueo de la app y registra el
+# cambio de 'current' en <app>/.macss/history, como Install-StaticWeb.sh (ADR 0026):
+#   __ACTOR__       : usuario@equipo de quien ejecuta el cmdlet (default 'desconocido')
 
 set -e
 
@@ -57,8 +61,12 @@ ENV_IN_TARBALL="__ENV_IN_TARBALL__"
 case "$ENV_IN_TARBALL" in __*__) ENV_IN_TARBALL="0";; esac
 CMDLET="__CMDLET__"
 case "$CMDLET" in __*__) CMDLET="Publish-NodeApi";; esac
+ACTOR="__ACTOR__"
+case "$ACTOR" in __*__) ACTOR="desconocido";; esac
 
-RELEASE_DIR="$REMOTE_ROOT/$NAME/releases/$RELEASE_ID"
+APP_DIR="$REMOTE_ROOT/$NAME"
+RELEASE_DIR="$APP_DIR/releases/$RELEASE_ID"
+CURRENT_LINK="$APP_DIR/current"
 TARBALL="/tmp/${NAME}-${RELEASE_ID}.tar.gz"
 ENV_FILE="/tmp/${NAME}.env.production"
 
@@ -81,6 +89,17 @@ else
     fi
     echo "  Node.js v$(node -v | sed 's/^v//') OK"
 fi
+
+# Un 'current' que es un directorio (una app instalada a mano) no se pisa: se para antes de
+# instalar nada, para no dejar un release que nadie corre.
+if [ -e "$CURRENT_LINK" ] && [ ! -L "$CURRENT_LINK" ]; then
+    echo "ERROR: $CURRENT_LINK existe y no es un symlink; no se reemplaza." >&2
+    exit 1
+fi
+
+# Un despliegue y un rollback no mueven 'current' a la vez (ADR 0026). Con sudo, la carpeta
+# de la app no es del usuario de despliegue: <app>/.macss se crea con sudo y se le entrega.
+if [ "$USE_SUDO" = "1" ]; then macss_lock "$APP_DIR" sudo; else macss_lock "$APP_DIR"; fi
 
 # ─── 2. Crear directorio del release ────────────────────
 echo "Creando release directory: $RELEASE_DIR"
@@ -200,15 +219,16 @@ if [ "$USE_SUDO" = "1" ]; then
     sudo chown -R "$OWNER":"$OWNER" "$RELEASE_DIR"
 fi
 
-# ─── 7. Backup y actualizar symlink ─────────────────────
-CURRENT_LINK="$REMOTE_ROOT/$NAME/current"
-
-if [ -L "$CURRENT_LINK" ]; then
-    PREV=$(readlink -f "$CURRENT_LINK")
+# ─── 7. Mover 'current' de forma atómica ────────────────
+# 'ln -sfn' borra y crea: entre los dos pasos no hay 'current'. Crear el enlace con otro
+# nombre y renombrarlo encima (mv -T) es un solo rename(2).
+PREV="$(macss_current_release "$APP_DIR")"
+if [ -n "$PREV" ]; then
     echo "Release anterior: $PREV"
 fi
-
-$SUDO ln -sfn "$RELEASE_DIR" "$CURRENT_LINK"
+$SUDO ln -sfn "$RELEASE_DIR" "$CURRENT_LINK.tmp-$$"
+$SUDO mv -T "$CURRENT_LINK.tmp-$$" "$CURRENT_LINK"
 
 echo "Symlink 'current' -> releases/$RELEASE_ID"
+macss_history_append "$APP_DIR" deploy "$PREV" "$RELEASE_ID" "$ACTOR"
 echo "DEPLOYED:$RELEASE_ID"

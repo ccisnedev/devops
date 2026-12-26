@@ -45,7 +45,7 @@ run_case() {
       sed -e "s/__NAME__/catalogo/g" -e "s/__VERSION__/1.0.0/g" -e "s#__REMOTE_ROOT__#/opt/app#g" \
           -e "s/__NODE_VERSION__/>=18/g" -e "s/__USER__/deployer/g" -e "s/__USE_SUDO__/0/g" \
           -e "s#__ENTRYPOINT__#server.js#g" -e "s/__SHARED_PATHS__/key/g" \
-          /scripts/Install-NodeApi.sh > /tmp/install.sh
+          /scripts/Install-NodeApi.sh | cat /scripts/Release-Lib.sh - > /tmp/install.sh
       chown deployer:deployer /tmp/install.sh /tmp/catalogo-v1.0.0.tar.gz /tmp/catalogo.env.production
 
       set +e
