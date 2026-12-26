@@ -34,24 +34,47 @@ macss_release_check() {
     return 0
 }
 
+# macss_release_env_source <dir>: de dónde sale el .env del release, en RC_ENV_SOURCE:
+#   file      un archivo, o un enlace a un archivo del propio release
+#   shared    un enlace que resuelve dentro de shared/ de la app
+#   external  un enlace a otro sitio; RC_ENV_LINK es la ruta a la que resuelve
+#   none      no hay .env
+macss_release_env_source() {
+    local d="$1" env="$1/.env" rd sd
+    RC_ENV_SOURCE=none
+    RC_ENV_LINK=""
+    if [ ! -L "$env" ]; then
+        if [ -f "$env" ]; then RC_ENV_SOURCE=file; fi
+        return 0
+    fi
+    # La carpeta de la app es la que contiene releases/.
+    rd="$(readlink -f "$d")"
+    sd="$(readlink -f "${d%/releases/*}/shared")"
+    RC_ENV_LINK="$(readlink -f "$env" 2>/dev/null || readlink "$env")"
+    case "$RC_ENV_LINK" in
+        "$sd"/*) RC_ENV_SOURCE=shared ;;
+        "$rd"/*) RC_ENV_SOURCE=file ;;
+        *) RC_ENV_SOURCE=external ;;
+    esac
+    return 0
+}
+
 # macss_release_details <dir> <release>: lo que el plan del rollback compara entre el release
 # activo y el destino.
-#   env        file (el release trae su .env) | shared (enlace a shared/.env) | none
+#   env        file | shared | external | none: ver macss_release_env_source
+#   envlink    (solo external) la ruta a la que resuelve el enlace
 #   envkeys    los NOMBRES de las claves del .env, separados por comas. Nunca los valores: el
 #              sed los corta aquí, en el servidor, como el sondeo del contrato (issue #79)
 #   port       el valor de PORT, la única excepción declarada: el healthcheck lo necesita y
 #              no es un secreto
 #   ecosystem  el ecosystem de pm2 que trae el release (el generado o uno escrito a mano)
 macss_release_details() {
-    local d="$1" r="$2" env="$1/.env" mode keys port f
-    if [ -L "$env" ]; then
-        mode=shared
-    elif [ -f "$env" ]; then
-        mode=file
-    else
-        mode=none
+    local d="$1" r="$2" env="$1/.env" keys port f
+    macss_release_env_source "$d"
+    printf 'DETAIL:%s\tenv\t%s\n' "$r" "$RC_ENV_SOURCE"
+    if [ "$RC_ENV_SOURCE" = "external" ]; then
+        printf 'DETAIL:%s\tenvlink\t%s\n' "$r" "$RC_ENV_LINK"
     fi
-    printf 'DETAIL:%s\tenv\t%s\n' "$r" "$mode"
     if [ -r "$env" ]; then
         keys="$(tr -d '\r' < "$env" | sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=.*/\2/p' | sort -u | tr '\n' ',')"
         port="$(tr -d '\r' < "$env" | sed -nE "s/^[[:space:]]*(export[[:space:]]+)?PORT[[:space:]]*=[[:space:]]*[\"']?([0-9]+)[\"']?[[:space:]]*\$/\2/p" | tail -n 1)"

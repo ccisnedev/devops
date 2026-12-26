@@ -101,6 +101,30 @@ Describe 'Get-NodeApiRollbackDetails' {
         $d.Notes['Config'].Text | Should -Match 'el release activo lee shared/\.env'
     }
 
+    It 'un .env del destino que enlaza fuera del release y de shared/ avisa con la ruta, no bloquea y compara claves (F4)' {
+        $d = Rows (New-NodeList -Target @{ env = 'external'; envlink = '/etc/api/env'; envkeys = 'DB_HOST,LEGACY_FLAG,PORT'; port = '3000' })
+        $d.Notes['Config'].Level | Should -Be 'warn'
+        $d.Notes['Config'].Text | Should -Match ([regex]::Escape('/etc/api/env'))
+        $d.Notes['Config'].Text | Should -Match 'fuera del release y de shared/'
+        $d.Notes['Vuelve'].Text | Should -Not -Match '\.env'
+        $d.Notes['Solo en destino'].Text | Should -Match '^LEGACY_FLAG '
+        @(Get-DeployPlanBlocker -Plan ([pscustomobject]@{ Sections = [ordered]@{ C = $d.Notes } })).Count | Should -Be 0
+    }
+
+    It 'si los dos enlazan al mismo archivo de fuera, la configuración no cambia y no se comparan claves (F4)' {
+        $ext = @{ env = 'external'; envlink = '/etc/api/env'; envkeys = 'DB_HOST,PORT'; port = '3000' }
+        $d = Rows (New-NodeList -Current $ext -Target $ext)
+        $d.Notes['Config'].Text | Should -Match ([regex]::Escape('/etc/api/env'))
+        $d.Notes['Config'].Text | Should -Match 'no cambia'
+        $d.Notes.Contains('Claves') | Should -BeFalse
+    }
+
+    It 'si el enlace de fuera no declara PORT, el bloqueante nombra la ruta (F4)' {
+        $d = Rows (New-NodeList -Target @{ env = 'external'; envlink = '/etc/api/env'; envkeys = 'DB_HOST'; port = '' })
+        $d.Notes['Puerto'].Level | Should -Be 'error'
+        $d.Notes['Puerto'].Text | Should -Match ([regex]::Escape('/etc/api/env'))
+    }
+
     It 'los pasos: reinicio por el camino del despliegue, healthcheck y procesos' {
         $d = Rows (New-NodeList)
         $d.Actions[0] | Should -Match 'pm2 delete \+ start desde current \+ save'

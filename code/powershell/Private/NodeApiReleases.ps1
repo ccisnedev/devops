@@ -136,6 +136,7 @@ function Get-NodeApiRollbackDetails {
     $td = if ($tgt -and $tgt.Details) { $tgt.Details } else { @{} }
     $cEnv = "$($cd['env'])"
     $tEnv = "$($td['env'])"
+    $tLink = "$($td['envlink'])"
 
     # Lo que vuelve con el release: todo lo que vive dentro de su carpeta.
     $vuelve = @('el código del release')
@@ -148,8 +149,14 @@ function Get-NodeApiRollbackDetails {
     $compareKeys = $false
     if ($tEnv -eq 'shared' -and $cEnv -eq 'shared') {
         $notes['Config'] = New-DeployPlanRow 'sale de shared/.env del servidor y no cambia con el rollback' 'info'
+    } elseif ($tEnv -eq 'external' -and $cEnv -eq 'external' -and $tLink -ceq "$($cd['envlink'])") {
+        $notes['Config'] = New-DeployPlanRow "el .env de los dos releases enlaza a $tLink, fuera del release y de shared/, y no cambia con el rollback" 'info'
     } elseif ($tEnv -eq 'none') {
         $notes['Config'] = New-DeployPlanRow 'el release destino no tiene .env' 'warn'
+    } elseif ($tEnv -eq 'external') {
+        # Lo eligió quien opera el servidor y el módulo no lo administra: se nombra, no se bloquea.
+        $notes['Config'] = New-DeployPlanRow "el .env del destino enlaza a $tLink, fuera del release y de shared/: no vuelve con el rollback" 'warn'
+        $compareKeys = $true
     } elseif ($tEnv -eq 'shared') {
         $notes['Config'] = New-DeployPlanRow 'el destino lee shared/.env del servidor; el release activo trae su propio .env' 'warn'
         $compareKeys = $true
@@ -183,9 +190,10 @@ function Get-NodeApiRollbackDetails {
     $tPort = "$($td['port'])"
     if (-not $tPort) {
         $why = switch ($tEnv) {
-            'none'   { 'el release destino no tiene .env' }
-            'shared' { 'shared/.env no declara PORT o no se puede leer' }
-            default  { 'el .env del release destino no declara PORT' }
+            'none'     { 'el release destino no tiene .env' }
+            'shared'   { 'shared/.env no declara PORT o no se puede leer' }
+            'external' { "el .env del destino enlaza a $tLink, que no declara PORT o no se puede leer" }
+            default    { 'el .env del release destino no declara PORT' }
         }
         $notes['Puerto'] = New-DeployPlanRow "no se puede determinar: $why" 'error'
     } elseif (-not $cPort -or $cPort -eq $tPort) {
