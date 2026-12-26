@@ -302,15 +302,18 @@ function Get-NodeApiManualRestart {
         [AllowEmptyString()][string]$Ecosystem = ''
     )
 
-    $current = "$AppDir/current"
+    $current = Format-BashArgument "$AppDir/current"
+    $name = Format-BashArgument "$($Config.Name)"
     if ($Config.ProcessManager -ne 'pm2') {
-        return "ssh $Server 'sudo systemctl restart $($Config.Name)'"
+        return Format-SshCommand -Server $Server -Command "sudo systemctl restart $name"
     }
     if ($Ecosystem) {
-        return "ssh $Server 'cd $current && pm2 delete $Ecosystem; pm2 start $Ecosystem --update-env && pm2 save'"
+        $eco = Format-BashArgument $Ecosystem
+        return Format-SshCommand -Server $Server -Command "cd $current && pm2 delete $eco; pm2 start $eco --update-env && pm2 save"
     }
-    return "ssh $Server 'cd $current && pm2 delete $($Config.Name); set -a && . ./.env && set +a && " +
-           "pm2 start $current/$($Config.Entrypoint) --name $($Config.Name) --cwd $current --update-env && pm2 save'"
+    $entry = Format-BashArgument "$AppDir/current/$($Config.Entrypoint)"
+    return Format-SshCommand -Server $Server -Command ("cd $current && pm2 delete $name; set -a && . ./.env && set +a && " +
+        "pm2 start $entry --name $name --cwd $current --update-env && pm2 save")
 }
 
 function Invoke-NodeApiActivation {

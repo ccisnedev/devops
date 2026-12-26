@@ -24,6 +24,8 @@ contra un contenedor con sshd, node y pm2, desplegando como un usuario sin sudo.
   M. Un .env enlazado: a un archivo del propio release es su .env (se comparan claves), a
      shared/.env es el compartido y a otro sitio se nombra con su ruta, como aviso, también si
      los dos releases enlazan al mismo archivo.
+  P. Con un espacio o una comilla en el nombre del release de origen, los comandos manuales del
+     error se pegan tal cual en PowerShell y dejan ese release sirviendo.
   Q. Si otra operación mueve current antes de la vuelta automática, el error dice a qué apunta.
   N. Con systemd, el sondeo de procesos lee el directorio y el script del MainPID por separado.
 
@@ -385,6 +387,65 @@ node -e 'const fs = require("fs"), [p, s] = process.argv.slice(1); const e = JSO
         Invoke-InContainer -AsDeploy "for r in $r1 $r2; do mv -f $rel/`$r/settings.env $rel/`$r/.env; done && mv /opt/app/$APP/shared /tmp/shared.m" | Out-Null
         Invoke-InContainer "mv /etc/$APP /tmp/etc-app.m" | Out-Null
         Check (($null -eq (Invoke-Rollback $r2)) -and ((Get-LiveRelease) -eq $r2)) 'con los .env de vuelta, el rollback a r2 verifica'
+
+        # ── P. Un espacio o una comilla en el nombre del release ────────────
+        Write-Host "==> P. Los comandos manuales se pegan tal cual con un espacio o una comilla en el release" -ForegroundColor Cyan
+        # Desde un release así, con el destino y la vuelta sin arrancar, el error da los comandos
+        # del symlink y del reinicio. Se pegan como los copiaría quien opera; ssh lee el alias de
+        # un config propio, porque el de la prueba está en el USERPROFILE falso.
+        $pasteCfg = Join-Path $workDir 'ssh_config_pegar'
+        Set-Content -LiteralPath $pasteCfg -Value @(
+            'Host contenedor'
+            '    HostName 127.0.0.1'
+            '    User deploy'
+            "    Port $SshHostPort"
+            "    IdentityFile $($keyPath.Replace('\', '/'))"
+            "    UserKnownHostsFile $($knownHosts.Replace('\', '/'))"
+            '    BatchMode yes'
+        )
+        $sshExe = (Get-Command ssh -CommandType Application | Select-Object -First 1).Source
+        function Invoke-Pasted([string]$Command) {
+            try {
+                $out = & { function ssh { & $sshExe -F $pasteCfg @args }; Invoke-Expression $Command } 2>&1
+                [pscustomobject]@{ Code = $LASTEXITCODE; Out = ($out | Out-String) }
+            } catch {
+                [pscustomobject]@{ Code = -1; Out = "PowerShell no lo pudo leer: $($_.Exception.Message)" }
+            }
+        }
+        foreach ($odd in "$r2 blue", "$r2 blue's") {
+            Reset-ToR1
+            $names = @{ APPDIR = "/opt/app/$APP"; ODD = $odd; R1 = $r1; R2 = $r2 }
+            Invoke-InContainer -AsDeploy -Vars $names @'
+set -e
+cp -a "$APPDIR/releases/$R2" "$APPDIR/releases/$ODD"
+sed -i "s|^release=.*|release=$ODD|" "$APPDIR/releases/$ODD/RELEASE"
+ln -sfn "$APPDIR/releases/$ODD" "$APPDIR/current"
+echo 'process.exit(1);' > "$APPDIR/releases/$ODD/server.js"
+cp "$APPDIR/releases/$R1/server.js" /tmp/server.r1 && echo 'process.exit(1);' > "$APPDIR/releases/$R1/server.js"
+'@ | Out-Null
+            $err = Invoke-Rollback $r1
+            Write-Host "    $err" -ForegroundColor DarkGray
+            $m = [regex]::Match("$err", 'a mano: (ssh .*?) y para levantarla: (ssh .*)$')
+            Check $m.Success "[$odd] el error da el comando del symlink y el del reinicio"
+            # Quien opera arregla el release y pega; antes, current queda en otro sitio, para que
+            # el comando del symlink tenga algo que hacer.
+            Invoke-InContainer -AsDeploy -Vars $names @'
+cp "$APPDIR/releases/$R2/server.js" "$APPDIR/releases/$ODD/server.js"
+cp /tmp/server.r1 "$APPDIR/releases/$R1/server.js"
+ln -sfn "$APPDIR/releases/$R1" "$APPDIR/current"
+'@ | Out-Null
+            if ($m.Success) {
+                Write-Host "    pega: $($m.Groups[1].Value)" -ForegroundColor DarkGray
+                $link = Invoke-Pasted $m.Groups[1].Value
+                Check (($link.Code -eq 0) -and ((Current) -eq $odd)) "[$odd] el comando del symlink, pegado, deja current en ese release $($link.Out)"
+                Write-Host "    pega: $($m.Groups[2].Value)" -ForegroundColor DarkGray
+                $restart = Invoke-Pasted $m.Groups[2].Value
+                Start-Sleep -Seconds 2
+                Check (($restart.Code -eq 0) -and ((Served) -match [regex]::Escape("`"release`":`"$odd`""))) "[$odd] el del reinicio, pegado, lo deja sirviendo"
+            }
+            Reset-ToR1
+            Invoke-InContainer -AsDeploy -Vars $names 'rm -rf -- "${APPDIR:?}/releases/${ODD:?}"' | Out-Null
+        }
 
         # ── Q. Otra operación mueve current antes de la vuelta ──────────────
         Write-Host "==> Q. Otra operación mueve 'current' antes de la vuelta automática" -ForegroundColor Cyan

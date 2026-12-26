@@ -248,6 +248,39 @@ Describe 'Format-PowerShellArgument' {
     }
 }
 
+Describe 'Format-BashArgument' {
+    It 'deja tal cual una palabra que bash no expande ni parte' {
+        Format-BashArgument '/opt/app/api/releases/v1.0.2+ccc3333' | Should -BeExactly '/opt/app/api/releases/v1.0.2+ccc3333'
+        Format-BashArgument 'ecosystem.config.json' | Should -BeExactly 'ecosystem.config.json'
+        Format-BashArgument 'api-v2_x:1,2@3%' | Should -BeExactly 'api-v2_x:1,2@3%'
+    }
+
+    It "entre comillas simples todo lo demás; la comilla simple, como '\''" {
+        Format-BashArgument '/opt/app/api/releases/v1.0.2 blue' | Should -BeExactly "'/opt/app/api/releases/v1.0.2 blue'"
+        Format-BashArgument "/opt/app/api/releases/v1.0.2 blue's" | Should -BeExactly "'/opt/app/api/releases/v1.0.2 blue'\''s'"
+        Format-BashArgument '$HOME' | Should -BeExactly "'`$HOME'"
+        Format-BashArgument 'a;b' | Should -BeExactly "'a;b'"
+        Format-BashArgument '~/x' | Should -BeExactly "'~/x'"
+        Format-BashArgument 'a=b' | Should -BeExactly "'a=b'"
+        Format-BashArgument 'a*' | Should -BeExactly "'a*'"
+        Format-BashArgument '' | Should -BeExactly "''"
+    }
+}
+
+Describe 'Format-SshCommand' {
+    It 'el comando remoto va como un solo argumento de PowerShell, sin comillas dobles' {
+        $cmd = "ln -sfn '/opt/app/api/releases/v1.0.2 blue'\''s' /opt/app/api/current.tmp"
+        $text = Format-SshCommand -Server 'srv-deploy' -Command $cmd
+        $text | Should -BeExactly ("ssh srv-deploy '" + $cmd.Replace("'", "''") + "'")
+        $text | Should -Not -Match '"'
+        $tokens = $null; $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
+        $errors.Count | Should -Be 0
+        $els = $ast.EndBlock.Statements[0].PipelineElements[0].CommandElements
+        @($els | ForEach-Object { $_.SafeGetValue() }) | Should -Be @('ssh', 'srv-deploy', $cmd)
+    }
+}
+
 Describe 'Get-MacssActor' {
     It 'devuelve usuario@equipo sin caracteres que rompan el script' {
         $a = Get-MacssActor
@@ -398,6 +431,32 @@ Describe 'Invoke-ReleaseCommand' {
         $err | Should -Match 'tampoco arranca'
         $err | Should -Match ([regex]::Escape("ssh srv-deploy 'ln -sfn /opt/app/api/releases/v1.0.2+ccc3333 /opt/app/api/current.tmp && mv -T /opt/app/api/current.tmp /opt/app/api/current'"))
         $err | Should -Match 'reiniciar v1\.0\.2\+ccc3333'
+    }
+
+    It 'el comando manual del symlink se puede pegar aunque el release tenga un espacio o una comilla (V2-F5)' {
+        foreach ($from in "v1.0.2 blue's", 'v1.0.2 blue') {
+            $script:probe = New-Probe -Current $from -Rel @(
+                "REL:v1.0.1+bbb2222`t2026-12-21T10:00:00Z`thistory`t2048`t1.0.1`tok"
+                "REL:$from`t2026-12-22T10:00:00Z`thistory`t2048`t1.0.2`tok"
+            )
+            $script:switchCodes = @(0, 0)
+            $err = $null
+            try {
+                Invoke-Rollback -AfterSwitch { [pscustomobject]@{ Level = 'error'; Text = 'healthcheck' } } `
+                    -AfterRevert { [pscustomobject]@{ Level = 'error'; Text = 'tampoco arranca' } }
+            } catch { $err = $_.Exception.Message }
+            $m = [regex]::Match($err, 'a mano: (ssh .*)$')
+            $m.Success | Should -BeTrue
+            $tokens = $null; $errors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseInput($m.Groups[1].Value, [ref]$tokens, [ref]$errors)
+            $errors.Count | Should -Be 0
+            $ast.EndBlock.Statements.Count | Should -Be 1
+            $els = @($ast.EndBlock.Statements[0].PipelineElements[0].CommandElements | ForEach-Object { $_.SafeGetValue() })
+            $els.Count | Should -Be 3
+            $els[0..1] | Should -Be @('ssh', 'srv-deploy')
+            $els[2] | Should -BeExactly ("ln -sfn $(Format-BashArgument "/opt/app/api/releases/$from") /opt/app/api/current.tmp && " +
+                'mv -T /opt/app/api/current.tmp /opt/app/api/current')
+        }
     }
 
     It 'si falla el cambio de vuelta, da el comando manual del symlink y del reinicio' {

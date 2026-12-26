@@ -182,6 +182,41 @@ function Format-PowerShellArgument {
     return "'" + $Value.Replace("'", "''") + "'"
 }
 
+function Format-BashArgument {
+    <#
+    .SYNOPSIS
+    Un valor escrito como una palabra de bash, para los comandos que el módulo sugiere correr en el
+    servidor.
+    .DESCRIPTION
+    Tal cual si bash lo lee como una sola palabra sin expandir nada (/opt/app/api/releases/v1.0.2);
+    si no, entre comillas simples, con cada comilla simple escrita como '\''. Solo comillas simples:
+    el comando remoto viaja dentro de un argumento de PowerShell y una comilla doble ahí cambia
+    según la versión de PowerShell.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowEmptyString()][string]$Value)
+    if ($Value -cmatch '^[A-Za-z0-9_./:@%+,-]+$') { return $Value }
+    return "'" + $Value.Replace("'", "'\''") + "'"
+}
+
+function Format-SshCommand {
+    <#
+    .SYNOPSIS
+    El comando 'ssh <alias> <comando remoto>' que se puede copiar y pegar en PowerShell.
+    .DESCRIPTION
+    El comando remoto ya viene escrito para bash (con Format-BashArgument en cada valor); aquí va
+    como un solo argumento de PowerShell, para que llegue entero al servidor.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][string]$Server,
+        [Parameter(Mandatory)][string]$Command
+    )
+    return "ssh $(Format-PowerShellArgument $Server) $(Format-PowerShellArgument $Command)"
+}
+
 function Get-ReleaseListLines {
     <#
     .SYNOPSIS
@@ -533,7 +568,9 @@ function Invoke-ReleaseCommand {
     $fromInfo = $list.Releases | Where-Object { $_.Release -ceq $from } | Select-Object -First 1
     $restartHint = if ($ManualRestart) { "$(& $ManualRestart $from $fromInfo $Context)" } else { '' }
     $sudo = if ("$($SwitchPlaceholders['__USE_SUDO__'])" -eq '1') { 'sudo ' } else { '' }
-    $manualLink = "ssh $Server '${sudo}ln -sfn $AppDir/releases/$from $AppDir/current.tmp && ${sudo}mv -T $AppDir/current.tmp $AppDir/current'"
+    $tmpLink = Format-BashArgument "$AppDir/current.tmp"
+    $manualLink = Format-SshCommand -Server $Server -Command ("${sudo}ln -sfn $(Format-BashArgument "$AppDir/releases/$from") $tmpLink && " +
+        "${sudo}mv -T $tmpLink $(Format-BashArgument "$AppDir/current")")
     $reverted = & $invokeSwitch $from $target 'revert'
     if ($reverted.Code -ne 0) {
         $why = switch ($reverted.Code) {

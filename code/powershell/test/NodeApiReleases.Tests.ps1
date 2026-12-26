@@ -222,6 +222,24 @@ Describe 'Get-NodeApiManualRestart' {
         $c | Should -Match ([regex]::Escape('pm2 start /opt/app/api/current/server.js --name api --cwd /opt/app/api/current'))
     }
 
+    It 'cada valor va citado para bash y el comando remoto, para PowerShell (V2-F5)' {
+        $cfg = [pscustomobject]@{ Name = 'api'; Entrypoint = "dist/it's server.js"; ProcessManager = 'pm2' }
+        $text = Get-NodeApiManualRestart -Config $cfg -AppDir '/opt/app/my api' -Server 'srv-deploy'
+        $tokens = $null; $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
+        $errors.Count | Should -Be 0
+        $els = @($ast.EndBlock.Statements[0].PipelineElements[0].CommandElements | ForEach-Object { $_.SafeGetValue() })
+        $els.Count | Should -Be 3
+        $els[2] | Should -BeExactly ("cd '/opt/app/my api/current' && pm2 delete api; set -a && . ./.env && set +a && " +
+            "pm2 start '/opt/app/my api/current/dist/it'\''s server.js' --name api --cwd '/opt/app/my api/current' --update-env && pm2 save")
+
+        $text = Get-NodeApiManualRestart -Config $cfg -AppDir '/opt/app/my api' -Server 'srv-deploy' -Ecosystem 'ecosystem.config.json'
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
+        $errors.Count | Should -Be 0
+        @($ast.EndBlock.Statements[0].PipelineElements[0].CommandElements)[2].SafeGetValue() |
+            Should -BeExactly "cd '/opt/app/my api/current' && pm2 delete ecosystem.config.json; pm2 start ecosystem.config.json --update-env && pm2 save"
+    }
+
     It 'systemd: reiniciar la unidad' {
         $c = Get-NodeApiManualRestart -Config ([pscustomobject]@{ Name = 'api'; ProcessManager = 'systemd' }) -AppDir '/opt/app/api' -Server 'srv-deploy'
         $c | Should -Be "ssh srv-deploy 'sudo systemctl restart api'"
