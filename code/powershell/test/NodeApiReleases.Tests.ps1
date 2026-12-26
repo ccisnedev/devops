@@ -118,23 +118,37 @@ Describe 'Get-NodeApiRollbackDetails' {
 }
 
 Describe 'ConvertTo-NodeProcessCheck' {
-    It 'verifica si todos los procesos corren desde el release' {
-        $r = ConvertTo-NodeProcessCheck -Lines @("PROC:api`t101`tv1", "PROC:api-worker`t102`tv1") -Release 'v1' -ProcessManager 'pm2'
+    # PROC:<nombre>\t<pid>\t<release de su directorio>\t<release de su script>
+    It 'verifica si todos los procesos corren desde el release, directorio y script' {
+        $r = ConvertTo-NodeProcessCheck -Lines @("PROC:api`t101`tv1`tv1", "PROC:api-worker`t102`tv1`tv1") -Release 'v1' -ProcessManager 'pm2'
         $r.Level | Should -Be 'ok'
         $r.Text | Should -Match '2 proceso\(s\) corriendo desde releases/v1 \(api, api-worker\)'
     }
 
     It 'un proceso que sigue en otro release es un fallo, aunque el resto esté bien' {
-        $r = ConvertTo-NodeProcessCheck -Lines @("PROC:api`t101`tv1", "PROC:api-worker`t99`tv2") -Release 'v1' -ProcessManager 'pm2'
+        $r = ConvertTo-NodeProcessCheck -Lines @("PROC:api`t101`tv1`tv1", "PROC:api-worker`t99`tv2`tv2") -Release 'v1' -ProcessManager 'pm2'
         $r.Level | Should -Be 'error'
         $r.Text | Should -Match 'api-worker \(pid 99\) corre desde releases/v2'
     }
 
+    It 'un proceso cuyo script viene de otro release es un fallo, aunque su directorio sea el del destino (F1)' {
+        $r = ConvertTo-NodeProcessCheck -Lines @("PROC:api`t101`tv1`tv2") -Release 'v1' -ProcessManager 'pm2'
+        $r.Level | Should -Be 'error'
+        $r.Text | Should -Match 'api \(pid 101\).*su script viene de releases/v2'
+    }
+
+    It 'un script fuera de releases/ o que no se puede leer también es un fallo (F1)' {
+        (ConvertTo-NodeProcessCheck -Lines @("PROC:api`t101`tv1`t!/srv/old/server.js") -Release 'v1' -ProcessManager 'pm2').Text |
+            Should -Match 'api \(pid 101\).*su script está fuera de releases/: /srv/old/server\.js'
+        (ConvertTo-NodeProcessCheck -Lines @("PROC:api`t101`tv1`t?") -Release 'v1' -ProcessManager 'systemd').Text |
+            Should -Match 'api \(pid 101\).*no se pudo leer qué script ejecuta'
+    }
+
     It 'sin procesos, detenidos, fuera de releases/ o ilegibles: fallo' {
         (ConvertTo-NodeProcessCheck -Lines @() -Release 'v1' -ProcessManager 'pm2').Text | Should -Match 'no hay procesos'
-        (ConvertTo-NodeProcessCheck -Lines @("PROC:api`t0`t-") -Release 'v1' -ProcessManager 'pm2').Text | Should -Match 'api no está corriendo'
-        (ConvertTo-NodeProcessCheck -Lines @("PROC:api`t5`t!/srv/old") -Release 'v1' -ProcessManager 'pm2').Text | Should -Match 'corre desde /srv/old'
-        (ConvertTo-NodeProcessCheck -Lines @("PROC:api`t5`t?") -Release 'v1' -ProcessManager 'systemd').Text | Should -Match 'no se pudo leer'
+        (ConvertTo-NodeProcessCheck -Lines @("PROC:api`t0`t-`t-") -Release 'v1' -ProcessManager 'pm2').Text | Should -Match 'api no está corriendo'
+        (ConvertTo-NodeProcessCheck -Lines @("PROC:api`t5`t!/srv/old`t!/srv/old/server.js") -Release 'v1' -ProcessManager 'pm2').Text | Should -Match 'corre desde /srv/old'
+        (ConvertTo-NodeProcessCheck -Lines @("PROC:api`t5`t?`t?") -Release 'v1' -ProcessManager 'systemd').Text | Should -Match 'no se pudo leer'
         (ConvertTo-NodeProcessCheck -Lines @('PM:unavailable') -Release 'v1' -ProcessManager 'pm2').Level | Should -Be 'error'
     }
 }

@@ -216,10 +216,11 @@ function ConvertTo-NodeProcessCheck {
     <#
     .SYNOPSIS
     Puro: interpreta Test-NodeProcessRelease.sh. Verifica solo si todos los procesos de la app
-    corren desde releases/<Release>.
+    corren desde releases/<Release>: su directorio de trabajo Y el script que ejecutan.
     .DESCRIPTION
     Un proceso que corre desde otro release es un fallo aunque el healthcheck esté en verde: el
-    healthcheck no dice qué release responde.
+    healthcheck no dice qué release responde. Tampoco basta el directorio: un ecosystem con cwd
+    en current y el script fijado a otro release corre el código de ese otro release.
     #>
     [CmdletBinding()]
     param(
@@ -239,7 +240,7 @@ function ConvertTo-NodeProcessCheck {
     $procs = foreach ($l in $all) {
         if ($l -match '^PROC:(.*)$') {
             $f = $Matches[1] -split "`t"
-            if ($f.Count -ge 3) { [pscustomobject]@{ Name = $f[0]; Pid = $f[1]; Release = $f[2] } }
+            if ($f.Count -ge 4) { [pscustomobject]@{ Name = $f[0]; Pid = $f[1]; Release = $f[2]; Code = $f[3] } }
         }
     }
     $procs = @($procs)
@@ -248,12 +249,21 @@ function ConvertTo-NodeProcessCheck {
     }
 
     $bad = foreach ($p in $procs) {
-        if ($p.Release -ceq $Release) { continue }
-        switch -Regex ($p.Release) {
-            '^-$'   { "$($p.Name) no está corriendo"; break }
-            '^\?$'  { "$($p.Name) (pid $($p.Pid)): no se pudo leer su directorio de trabajo"; break }
-            '^!'    { "$($p.Name) (pid $($p.Pid)) corre desde $($p.Release.Substring(1))"; break }
-            default { "$($p.Name) (pid $($p.Pid)) corre desde releases/$($p.Release)" }
+        $who = "$($p.Name) (pid $($p.Pid))"
+        if ($p.Release -cne $Release) {
+            switch -Regex ($p.Release) {
+                '^-$'   { "$($p.Name) no está corriendo"; break }
+                '^\?$'  { "${who}: no se pudo leer su directorio de trabajo"; break }
+                '^!'    { "$who corre desde $($p.Release.Substring(1))"; break }
+                default { "$who corre desde releases/$($p.Release)" }
+            }
+            continue
+        }
+        if ($p.Code -ceq $Release) { continue }
+        switch -Regex ($p.Code) {
+            '^[-?]$' { "${who}: no se pudo leer qué script ejecuta"; break }
+            '^!'     { "$who corre desde releases/$Release, pero su script está fuera de releases/: $($p.Code.Substring(1))"; break }
+            default  { "$who corre desde releases/$Release, pero su script viene de releases/$($p.Code)" }
         }
     }
     $bad = @($bad)
