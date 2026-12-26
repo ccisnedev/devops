@@ -16,6 +16,17 @@ contra un contenedor con sshd, node y pm2, desplegando como un usuario sin sudo.
   H. Un destino que no arranca: vuelta automática al release en que estaba, reiniciado y verificado.
   I. Un proceso que sigue corriendo desde otro release es un fallo aunque el healthcheck esté en
      verde: vuelta automática.
+  J. Un proceso cuyo directorio es el del destino pero cuyo script es de otro release también es
+     un fallo: vuelta automática.
+  K. Si el destino pierde PORT, o lo cambia, entre el plan y el cambio, el servidor se niega a
+     mover current y no escribe el historial.
+  L. Si current cambia entre el plan y el cambio, el error dice a qué apunta ahora.
+  M. Un .env enlazado: a un archivo del propio release es su .env (se comparan claves), a
+     shared/.env es el compartido y a otro sitio se nombra con su ruta, como aviso.
+  N. Con systemd, el sondeo de procesos lee el directorio y el script del MainPID por separado.
+
+Los casos K y L ocurren dentro de un mismo -Apply: Invoke-RemoteScript del módulo se envuelve para
+correr un paso en el servidor justo antes de Switch-Release.sh, como lo haría otra persona.
 
 El empaquetado (build:false) corre en WSL, como en un despliegue real desde Windows.
 Opt-in: no lo recoge la corrida Pester de CI (igual que los *.container.test.*).
@@ -81,6 +92,19 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP
     if ($hello -notmatch 'READY') { throw "SSH al contenedor no funciona: $hello" }
 
     Import-Module "$PSScriptRoot/../macss-devops.psd1" -Force
+    # El instante entre el sondeo del plan y Switch-Release.sh del mismo -Apply: si hay un paso en
+    # $global:MacssBeforeSwitch, corre una vez justo antes del cambio; el script real corre igual.
+    $global:MacssBeforeSwitch = $null
+    & (Get-Module macss-devops) {
+        $script:MacssRealInvokeRemoteScript = ${function:Invoke-RemoteScript}
+        Set-Item -Path function:script:Invoke-RemoteScript -Value {
+            [CmdletBinding()]
+            param([string]$ScriptContent, [string]$User, [string]$IP, [int]$Port, [string]$KeyPath, [string]$ScriptPrefix = 'psdevops_remote_')
+            $step = $global:MacssBeforeSwitch
+            if ($step -and $ScriptPrefix -like 'psdevops_switch_*') { $global:MacssBeforeSwitch = $null; & $step }
+            & $script:MacssRealInvokeRemoteScript @PSBoundParameters
+        }
+    }
 
     # ── Proyecto: una API sin build que dice qué release corre ──────────────
     # Lee su .env como lo haría dotenv (pm2 con ecosystem no lo carga) y no pisa un PORT ya puesto.
@@ -136,6 +160,11 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP
         $err = $null
         try { Publish-NodeApi -RollbackTo $To -Apply -AutoApprove 6>$null | Out-Null } catch { $err = $_.Exception.Message }
         return $err
+    }
+    # Un rollback durante el cual, entre el plan y el cambio, pasa $Meanwhile en el servidor.
+    function Invoke-RollbackRacing([string]$To, [scriptblock]$Meanwhile) {
+        $global:MacssBeforeSwitch = $Meanwhile
+        try { return (Invoke-Rollback $To) } finally { $global:MacssBeforeSwitch = $null }
     }
 
     # ── El ~/.ssh/config que lee el cmdlet, con el alias del contenedor ─────
@@ -262,6 +291,107 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP
         # Y sin el proceso de más, el mismo rollback pasa.
         Check ($null -eq (Invoke-Rollback $r1)) 'sin el proceso de más, el rollback a r1 verifica'
         Check ((Get-LiveRelease) -eq $r1) 'el proceso vivo corre desde r1'
+
+        $rel = "/opt/app/$APP/releases"
+        # Cada caso que sigue empieza en r1, aunque el anterior haya fallado.
+        function Reset-ToR1 { if ((Current) -ne $r1) { $null = Invoke-Rollback $r1 } }
+
+        # ── J. El script de otro release ────────────────────────────────────
+        Write-Host "==> J. El ecosystem del destino ancla el script a otro release" -ForegroundColor Cyan
+        # cwd en current (resuelve al destino) y el script fijado a releases/<r1>: el healthcheck
+        # responde y el directorio del proceso es el del destino, pero el código que corre no.
+        Reset-ToR1
+        $eco = "$rel/$r2/ecosystem.config.json"
+        Invoke-InContainer -AsDeploy @"
+cp $eco /tmp/eco.bak
+node -e 'const fs = require("fs"), [p, s] = process.argv.slice(1); const e = JSON.parse(fs.readFileSync(p)); e.apps[0].script = s; fs.writeFileSync(p, JSON.stringify(e));' $eco $rel/$r1/server.js
+"@ | Out-Null
+        $err = Invoke-Rollback $r2
+        Write-Host "    $err" -ForegroundColor DarkGray
+        Write-Host "    current: $(Current); sirve: $(Served)" -ForegroundColor DarkGray
+        Check ($err -match "$APP \(pid \d+\) corre desde releases/$([regex]::Escape($r2)), pero su script viene de releases/$([regex]::Escape($r1))") 'nombra el proceso y el release del que viene su script'
+        Check ($err -match "Se volvió a $([regex]::Escape($r1)).*reiniciado y verificado") 'vuelve al release en que estaba, verificado'
+        Check ((Current) -eq $r1) 'current quedó en r1'
+        Check ((Get-LiveRelease) -eq $r1) 'el proceso vivo corre desde r1'
+        Check ((Get-ServerHistory)[-1] -match "`trevert`t$([regex]::Escape($r2))`t$([regex]::Escape($r1))`t") 'el historial registra la vuelta como revert'
+        Invoke-InContainer -AsDeploy "cp /tmp/eco.bak $eco" | Out-Null
+
+        # ── K. El destino pierde o cambia PORT después del plan ─────────────
+        Write-Host "==> K. El destino pierde PORT entre el plan y el cambio" -ForegroundColor Cyan
+        Reset-ToR1
+        $envR2 = "$rel/$r2/.env"
+        Invoke-InContainer -AsDeploy "cp $envR2 /tmp/env.bak" | Out-Null
+        $before = (Get-ServerHistory).Count
+        $err = Invoke-RollbackRacing $r2 { Invoke-InContainer -AsDeploy "sed -i '/^PORT=/d' $envR2" | Out-Null }
+        Write-Host "    $err" -ForegroundColor DarkGray
+        Check ($err -match "No se movió 'current'") 'sin PORT, el servidor no mueve current'
+        Check ((Current) -eq $r1) 'current sigue en r1'
+        Check ((Get-ServerHistory).Count -eq $before) 'nada quedó en el historial'
+        Check ((Get-LiveRelease) -eq $r1) 'el proceso no se tocó'
+        Invoke-InContainer -AsDeploy "cp /tmp/env.bak $envR2" | Out-Null
+        $err = Invoke-RollbackRacing $r2 { Invoke-InContainer -AsDeploy "sed -i 's/^PORT=.*/PORT=3199/' $envR2" | Out-Null }
+        Write-Host "    $err" -ForegroundColor DarkGray
+        Check ($err -match "No se movió 'current'") 'un PORT distinto del que vio el plan tampoco mueve current'
+        Check (((Current) -eq $r1) -and ((Get-ServerHistory).Count -eq $before)) 'current y el historial siguen igual'
+        Invoke-InContainer -AsDeploy "cp /tmp/env.bak $envR2" | Out-Null
+
+        # ── L. current cambia después del plan ──────────────────────────────
+        Write-Host "==> L. 'current' cambia entre el plan y el cambio" -ForegroundColor Cyan
+        Reset-ToR1
+        $before = (Get-ServerHistory).Count
+        $err = Invoke-RollbackRacing $r2 { Invoke-InContainer -AsDeploy "ln -sfn $rel/$r2 /opt/app/$APP/current" | Out-Null }
+        Write-Host "    $err" -ForegroundColor DarkGray
+        Check ($err -match 'cambió desde el plan') 'se niega: current cambió desde el plan'
+        Check ($err -match "'current' apunta a $([regex]::Escape($r2))") 'dice a qué release apunta current ahora, según el servidor'
+        Check ($err -notmatch "sigue siendo $([regex]::Escape($r1))") 'no dice que sigue el release que vio el plan'
+        Check ((Get-ServerHistory).Count -eq $before) 'nada quedó en el historial'
+        Invoke-InContainer -AsDeploy "ln -sfn $rel/$r1 /opt/app/$APP/current" | Out-Null
+
+        # ── M. .env enlazado ────────────────────────────────────────────────
+        Write-Host "==> M. Un .env enlazado: propio, compartido o de fuera" -ForegroundColor Cyan
+        Reset-ToR1
+        Invoke-InContainer -AsDeploy "for r in $r1 $r2; do mv $rel/`$r/.env $rel/`$r/settings.env && ln -s settings.env $rel/`$r/.env; done" | Out-Null
+        $planOut = (Publish-NodeApi -RollbackTo $r2 -Plan 6>&1 | Out-String)
+        Check ($planOut -match 'Config:.*vuelve el \.env del release destino') 'un enlace a un archivo del propio release es su .env'
+        Check ($planOut -match 'Solo en destino:.*FEATURE_X') 'y se comparan sus claves'
+        Check ($planOut -match 'Vuelve:.*su \.env') 'el .env vuelve con el release'
+        Check ($planOut -notmatch 'sale de shared/\.env') 'no se confunde con shared/.env'
+
+        Invoke-InContainer "install -d /etc/$APP && cp $rel/$r2/settings.env /etc/$APP/api.env && chmod 644 /etc/$APP/api.env" | Out-Null
+        Invoke-InContainer -AsDeploy "ln -sfn /etc/$APP/api.env $envR2" | Out-Null
+        $planOut = (Publish-NodeApi -RollbackTo $r2 -Plan 6>&1 | Out-String)
+        Check ($planOut -match "Config:.*/etc/$APP/api\.env.*fuera del release y de shared/") 'un enlace a otro sitio se nombra con su ruta'
+        Check ($planOut -match 'Para hacerlo:') 'es un aviso: no bloquea'
+
+        Invoke-InContainer -AsDeploy "mkdir -p /opt/app/$APP/shared && cp $rel/$r1/settings.env /opt/app/$APP/shared/.env && for r in $r1 $r2; do ln -sfn /opt/app/$APP/shared/.env $rel/`$r/.env; done" | Out-Null
+        $planOut = (Publish-NodeApi -RollbackTo $r2 -Plan 6>&1 | Out-String)
+        Check ($planOut -match 'Config:.*sale de shared/\.env del servidor y no cambia') 'un enlace a shared/.env sigue siendo el compartido'
+
+        # De vuelta: cada .env en su release (mv reemplaza el enlace), shared/ y /etc/<app> fuera.
+        Invoke-InContainer -AsDeploy "for r in $r1 $r2; do mv -f $rel/`$r/settings.env $rel/`$r/.env; done && mv /opt/app/$APP/shared /tmp/shared.m" | Out-Null
+        Invoke-InContainer "mv /etc/$APP /tmp/etc-app.m" | Out-Null
+        Check (($null -eq (Invoke-Rollback $r2)) -and ((Get-LiveRelease) -eq $r2)) 'con los .env de vuelta, el rollback a r2 verifica'
+
+        # ── N. systemd: el MainPID ──────────────────────────────────────────
+        Write-Host "==> N. El sondeo de procesos con systemd" -ForegroundColor Cyan
+        # Sin systemd en el contenedor: un systemctl que solo responde el MainPID, de un node que
+        # arrancó con su directorio en r1 y el script de r2, como lo dejaría una unidad editada.
+        Invoke-InContainer @"
+cat > /usr/local/bin/systemctl <<'SH'
+#!/bin/bash
+[ "`$*" = "show -p MainPID --value $APP" ] && cat /tmp/main.pid
+SH
+chmod +x /usr/local/bin/systemctl
+"@ | Out-Null
+        Invoke-InContainer -AsDeploy "cd $rel/$r1 && { PORT=3198 nohup node $rel/$r2/server.js >/dev/null 2>&1 & echo `$! > /tmp/main.pid; }" | Out-Null
+        $probe = & (Get-Module macss-devops) {
+            param($AppDir, $Name)
+            Get-BashScript -ScriptName 'Test-NodeProcessRelease.sh' -Placeholders @{ '__APP_DIR__' = $AppDir; '__NAME__' = $Name; '__PROCESS_MANAGER__' = 'systemd' }
+        } "/opt/app/$APP" $APP
+        $lines = @(Invoke-InContainer -AsDeploy $probe) -join "`n"
+        Write-Host "    $lines" -ForegroundColor DarkGray
+        Check ($lines -match "PROC:$APP`t\d+`t$([regex]::Escape($r1))`t$([regex]::Escape($r2))") 'informa el release de su directorio y el de su script por separado'
+        Invoke-InContainer 'kill "$(cat /tmp/main.pid)"; rm -f /usr/local/bin/systemctl /tmp/main.pid' | Out-Null
     }
     finally { Pop-Location }
 }
@@ -271,6 +401,7 @@ catch {
 finally {
     Write-Host "==> Limpieza..." -ForegroundColor DarkGray
     if ($userProfilePrevio) { $env:USERPROFILE = $userProfilePrevio }
+    Remove-Variable -Name MacssBeforeSwitch -Scope Global -ErrorAction SilentlyContinue
     docker rm -f $CONTAINER 2>$null | Out-Null
     & ssh-keygen -R $HOSTKEY 2>$null | Out-Null
     Remove-Module macss-devops -ErrorAction SilentlyContinue
