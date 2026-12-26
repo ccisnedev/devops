@@ -273,11 +273,14 @@ Describe 'Invoke-ReleaseCommand' {
         function Show-DeployPlan { }
         function Invoke-RemoteScriptCapture { param($ScriptContent) $script:probe }
         function Invoke-RemoteScript {
-            param($ScriptContent)
+            [CmdletBinding()]
+            param($ScriptContent, $User, $IP, $Port, $KeyPath, $ScriptPrefix)
             $action = if ($ScriptContent -match 'ACTION="(\w+)"') { $Matches[1] } else { '?' }
             $to = if ($ScriptContent -match 'TARGET="([^"]+)"') { $Matches[1] } else { '?' }
             $script:calls.Add("switch:${action}:$to")
             $script:switchScripts.Add($ScriptContent)
+            # Lo que el servidor imprime, como Invoke-RemoteScript: con Write-Host.
+            foreach ($l in $script:switchSays) { Write-Host $l }
             $code = $script:switchCodes[0]
             $script:switchCodes = @($script:switchCodes | Select-Object -Skip 1)
             return $code
@@ -313,6 +316,7 @@ Describe 'Invoke-ReleaseCommand' {
         $script:probe = New-Probe
         $script:calls = [System.Collections.Generic.List[string]]::new()
         $script:switchCodes = @(0, 0)
+        $script:switchSays = @()
         $script:switchScripts = [System.Collections.Generic.List[string]]::new()
     }
 
@@ -380,6 +384,29 @@ Describe 'Invoke-ReleaseCommand' {
         $r = Invoke-Rollback -To 'v1.0.2+ccc3333' -AfterSwitch { $script:calls.Add('verify') }
         $r.Changed | Should -BeFalse
         $script:calls.Count | Should -Be 0
+    }
+
+    It "si 'current' cambió desde el plan, dice a qué apunta ahora según el servidor, no lo que vio el plan (F7)" {
+        $script:switchCodes = @(3)
+        $script:switchSays = @(
+            "ERROR: 'current' cambió desde el plan: ahora es v1.0.0+aaa1111 (el plan vio v1.0.2+ccc3333). Repita -Plan."
+            'CURRENT:v1.0.0+aaa1111'
+        )
+        $err = $null
+        try { Invoke-Rollback -AfterSwitch { $script:calls.Add('verify'); [pscustomobject]@{ Level = 'ok'; Text = '' } } } catch { $err = $_.Exception.Message }
+        $script:calls | Should -Be @('switch:rollback:v1.0.1+bbb2222')
+        $err | Should -Match "cambió desde el plan"
+        $err | Should -Match "'current' apunta a v1\.0\.0\+aaa1111"
+        $err | Should -Not -Match 'sigue siendo v1\.0\.2\+ccc3333'
+    }
+
+    It "si 'current' dejó de ser un symlink desde el plan, lo dice (F7)" {
+        $script:switchCodes = @(1)
+        $script:switchSays = @('CURRENT:notlink')
+        $err = $null
+        try { Invoke-Rollback -AfterSwitch { [pscustomobject]@{ Level = 'ok'; Text = '' } } } catch { $err = $_.Exception.Message }
+        $err | Should -Match "'current' ya no es un symlink"
+        $err | Should -Not -Match 'sigue siendo v1\.0\.2\+ccc3333'
     }
 
     It 'lo que PlanDetails fija para el cambio va al Switch-Release.sh del rollback, no al de la vuelta (F2)' {

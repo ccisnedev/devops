@@ -14,6 +14,9 @@
 #      exige el chequeo del tipo de app: el PORT de una API, por ejemplo)
 #   75 otra operación está en curso (bloqueo)
 #
+# Con 1 y 3 imprime CURRENT:<release> (o CURRENT:notlink): a qué apunta 'current' ahora, para
+# que el mensaje final no repita lo que vio el plan.
+#
 # Variables reemplazadas por PowerShell:
 #   __APP_DIR__          : carpeta de la app (ej: /var/www/<name> o /opt/app/<name>)
 #   __TARGET__           : release destino
@@ -41,12 +44,14 @@ macss_lock "$APP_DIR" $LOCK_MODE
 
 if [ ! -L "$CURRENT_LINK" ]; then
     echo "ERROR: $CURRENT_LINK no es un symlink; no hay un release activo del que volver." >&2
+    echo "CURRENT:notlink"
     exit 1
 fi
 
 CUR="$(macss_current_release "$APP_DIR")"
 if [ "$CUR" != "$EXPECTED_CURRENT" ]; then
     echo "ERROR: 'current' cambió desde el plan: ahora es $CUR (el plan vio $EXPECTED_CURRENT). Repita -Plan." >&2
+    echo "CURRENT:$CUR"
     exit 3
 fi
 

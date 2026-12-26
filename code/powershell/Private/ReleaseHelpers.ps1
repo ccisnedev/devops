@@ -450,6 +450,8 @@ function Invoke-ReleaseCommand {
     # Lo que el plan vio del destino y el servidor confirma antes de mover 'current' (el PORT de
     # una API): solo para ir al destino; la vuelta automática no se condiciona.
     $planSwitch = if ($details -and $details.SwitchPlaceholders) { $details.SwitchPlaceholders } else { @{} }
+    # -> @{ Code; Current }: Current es a qué release apunta 'current' según el servidor, cuando
+    # se negó porque ya no era el que vio el plan ('notlink' si dejó de ser un symlink).
     $invokeSwitch = {
         param([string]$To, [string]$Expected, [string]$Action, [hashtable]$Confirm = @{})
         $p = $switchBase + $Confirm
@@ -457,7 +459,10 @@ function Invoke-ReleaseCommand {
         $p['__EXPECTED_CURRENT__'] = $Expected
         $p['__ACTION__'] = $Action
         $s = Get-ReleaseScript -ScriptName 'Switch-Release.sh' -Kind $Kind -Placeholders $p
-        Invoke-RemoteScript -ScriptContent $s @sshArgs -ScriptPrefix "psdevops_switch_${prefix}_"
+        $said = $null
+        $code = Invoke-RemoteScript -ScriptContent $s @sshArgs -ScriptPrefix "psdevops_switch_${prefix}_" -InformationVariable said
+        $now = @($said | ForEach-Object { "$($_.MessageData)" } | Where-Object { $_ -match '^CURRENT:' }) | Select-Object -Last 1
+        [pscustomobject]@{ Code = $code; Current = if ($now) { $now.Substring('CURRENT:'.Length) } else { '' } }
     }
     # El paso del tipo de app, con su resultado normalizado: una excepción o un bloque que no
     # devuelve nada es un fallo, no un verde.
@@ -475,15 +480,20 @@ function Invoke-ReleaseCommand {
     }
 
     Write-Host "  Moviendo 'current' a $target..." -ForegroundColor Cyan
-    $exitCode = & $invokeSwitch $target $from 'rollback' $planSwitch
-    if ($exitCode -ne 0) {
-        $why = switch ($exitCode) {
+    $switched = & $invokeSwitch $target $from 'rollback' $planSwitch
+    if ($switched.Code -ne 0) {
+        $why = switch ($switched.Code) {
             3  { "'current' cambió desde el plan; repita -Plan" }
             4  { 'el release destino no existe, está incompleto o cambió desde el plan' }
             75 { 'otra operación (despliegue o rollback) está en curso' }
-            default { "el script terminó con código $exitCode" }
+            default { "el script terminó con código $($switched.Code)" }
         }
-        throw "No se movió 'current' ($why). El release activo sigue siendo $from."
+        $state = switch ($switched.Current) {
+            ''        { "El release activo sigue siendo $from." }
+            'notlink' { "'current' ya no es un symlink, según el servidor." }
+            default   { "'current' apunta a $($switched.Current), según el servidor." }
+        }
+        throw "No se movió 'current' ($why). $state"
     }
 
     $check = & $invokeStep $AfterSwitch $target
@@ -501,10 +511,10 @@ function Invoke-ReleaseCommand {
     Write-Host "  Volviendo a $from..." -ForegroundColor Yellow
     $fromInfo = $list.Releases | Where-Object { $_.Release -ceq $from } | Select-Object -First 1
     $restartHint = if ($ManualRestart) { "$(& $ManualRestart $from $fromInfo $Context)" } else { '' }
-    $revertCode = & $invokeSwitch $from $target 'revert'
-    if ($revertCode -ne 0) {
+    $reverted = & $invokeSwitch $from $target 'revert'
+    if ($reverted.Code -ne 0) {
         $sudo = if ("$($SwitchPlaceholders['__USE_SUDO__'])" -eq '1') { 'sudo ' } else { '' }
-        $msg = "El rollback a $target no verificó ($($check.Text)) y la vuelta a $from también falló (código $revertCode). " +
+        $msg = "El rollback a $target no verificó ($($check.Text)) y la vuelta a $from también falló (código $($reverted.Code)). " +
                "'current' puede estar en $target. Para dejarlo en $from a mano: " +
                "ssh $Server '${sudo}ln -sfn $AppDir/releases/$from $AppDir/current.tmp && ${sudo}mv -T $AppDir/current.tmp $AppDir/current'"
         if ($restartHint) { $msg += " y después: $restartHint" }
