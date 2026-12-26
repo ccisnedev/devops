@@ -153,7 +153,10 @@ function Get-NodeApiRollbackDetails {
     if ($tEnv -eq 'shared' -and $cEnv -eq 'shared') {
         $notes['Config'] = New-DeployPlanRow 'sale de shared/.env del servidor y no cambia con el rollback' 'info'
     } elseif ($tEnv -eq 'external' -and $cEnv -eq 'external' -and $tLink -ceq "$($cd['envlink'])") {
-        $notes['Config'] = New-DeployPlanRow "el .env de los dos releases enlaza a $tLink, fuera del release y de shared/, y no cambia con el rollback" 'info'
+        # ADR 0027 §3: un enlace a otro sitio es un aviso aunque los dos releases lo compartan; el
+        # módulo no administra ese archivo y quien confirma tiene que verlo.
+        $notes['Config'] = New-DeployPlanRow "el .env de los dos releases enlaza a $tLink, fuera del release y de shared/: no vuelve con el rollback, es el mismo archivo antes y después" 'warn'
+        $compareKeys = $true
     } elseif ($tEnv -eq 'none') {
         $notes['Config'] = New-DeployPlanRow 'el release destino no tiene .env' 'warn'
     } elseif ($tEnv -eq 'external') {

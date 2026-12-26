@@ -22,7 +22,8 @@ contra un contenedor con sshd, node y pm2, desplegando como un usuario sin sudo.
      mover current y no escribe el historial.
   L. Si current cambia entre el plan y el cambio, el error dice a qué apunta ahora.
   M. Un .env enlazado: a un archivo del propio release es su .env (se comparan claves), a
-     shared/.env es el compartido y a otro sitio se nombra con su ruta, como aviso.
+     shared/.env es el compartido y a otro sitio se nombra con su ruta, como aviso, también si
+     los dos releases enlazan al mismo archivo.
   N. Con systemd, el sondeo de procesos lee el directorio y el script del MainPID por separado.
 
 Los casos K y L ocurren dentro de un mismo -Apply: Invoke-RemoteScript del módulo se envuelve para
@@ -362,6 +363,16 @@ node -e 'const fs = require("fs"), [p, s] = process.argv.slice(1); const e = JSO
         $planOut = (Publish-NodeApi -RollbackTo $r2 -Plan 6>&1 | Out-String)
         Check ($planOut -match "Config:.*/etc/$APP/api\.env.*fuera del release y de shared/") 'un enlace a otro sitio se nombra con su ruta'
         Check ($planOut -match 'Para hacerlo:') 'es un aviso: no bloquea'
+
+        # Los dos releases enlazan al mismo archivo de fuera: sigue siendo un aviso (ADR 0027 §3).
+        Invoke-InContainer -AsDeploy "ln -sfn /etc/$APP/api.env $rel/$r1/.env" | Out-Null
+        $planRecs = @(Publish-NodeApi -RollbackTo $r2 -Plan 6>&1)
+        $configRow = $planRecs | Where-Object { "$($_.MessageData)" -match '^\s*Config:' } | Select-Object -First 1
+        Write-Host "    $($configRow.MessageData)" -ForegroundColor DarkGray
+        Check ("$($configRow.MessageData)" -match "los dos releases enlaza a /etc/$APP/api\.env.*no vuelve con el rollback") 'el mismo archivo de fuera en los dos releases se nombra con su ruta'
+        Check ("$($configRow.MessageData.ForegroundColor)" -eq 'Yellow') 'y es un aviso, no una fila informativa'
+        Check (($planRecs | Out-String) -match 'Claves:.*las mismas en los dos releases') 'y se comparan sus claves'
+        Check (($planRecs | Out-String) -match 'Para hacerlo:') 'sin bloquear'
 
         Invoke-InContainer -AsDeploy "mkdir -p /opt/app/$APP/shared && cp $rel/$r1/settings.env /opt/app/$APP/shared/.env && for r in $r1 $r2; do ln -sfn /opt/app/$APP/shared/.env $rel/`$r/.env; done" | Out-Null
         $planOut = (Publish-NodeApi -RollbackTo $r2 -Plan 6>&1 | Out-String)

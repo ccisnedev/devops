@@ -116,12 +116,16 @@ Describe 'Get-NodeApiRollbackDetails' {
         @(Get-DeployPlanBlocker -Plan ([pscustomobject]@{ Sections = [ordered]@{ C = $d.Notes } })).Count | Should -Be 0
     }
 
-    It 'si los dos enlazan al mismo archivo de fuera, la configuración no cambia y no se comparan claves (F4)' {
+    It 'si los dos enlazan al mismo archivo de fuera, también avisa con la ruta, no bloquea y compara claves (V2-F4)' {
+        # ADR 0027 §3: un enlace a otro sitio es un aviso, lo usen uno o los dos releases.
         $ext = @{ env = 'external'; envlink = '/etc/api/env'; envkeys = 'DB_HOST,PORT'; port = '3000' }
         $d = Rows (New-NodeList -Current $ext -Target $ext)
+        $d.Notes['Config'].Level | Should -Be 'warn'
         $d.Notes['Config'].Text | Should -Match ([regex]::Escape('/etc/api/env'))
-        $d.Notes['Config'].Text | Should -Match 'no cambia'
-        $d.Notes.Contains('Claves') | Should -BeFalse
+        $d.Notes['Config'].Text | Should -Match 'fuera del release y de shared/'
+        $d.Notes['Config'].Text | Should -Match 'no vuelve con el rollback'
+        $d.Notes['Claves'].Text | Should -Be 'las mismas en los dos releases'
+        @(Get-DeployPlanBlocker -Plan ([pscustomobject]@{ Sections = [ordered]@{ C = $d.Notes } })).Count | Should -Be 0
     }
 
     It 'si el enlace de fuera no declara PORT, el bloqueante nombra la ruta (F4)' {
