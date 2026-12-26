@@ -10,7 +10,8 @@
 #   0  'current' movido y registrado
 #   1  la app no tiene un 'current' que sea symlink
 #   3  'current' ya no es el que vio el plan (otra operación lo cambió): repetir -Plan
-#   4  el release destino no existe o está incompleto
+#   4  el release destino no existe, está incompleto o ya no es como lo vio el plan (lo que
+#      exige el chequeo del tipo de app: el PORT de una API, por ejemplo)
 #   75 otra operación está en curso (bloqueo)
 #
 # Variables reemplazadas por PowerShell:
@@ -55,7 +56,7 @@ if [ ! -d "$TARGET_DIR" ]; then
 fi
 macss_release_check "$TARGET_DIR" "$TARGET"
 if [ -n "$RC_PROBLEM" ]; then
-    echo "ERROR: el release $TARGET está incompleto: $RC_PROBLEM." >&2
+    echo "ERROR: el release $TARGET no se puede activar: $RC_PROBLEM." >&2
     exit 4
 fi
 

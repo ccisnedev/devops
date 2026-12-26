@@ -119,6 +119,9 @@ function Get-NodeApiRollbackDetails {
     (ReleaseCheck-NodeApi.sh): de dónde sale la configuración, los NOMBRES de las claves del .env
     y el puerto. Un puerto que no se puede determinar bloquea: el healthcheck sondearía un puerto
     que nadie declaró. Con -Target vacío (no habrá cambio) no agrega nada.
+
+    SwitchPlaceholders lleva el PORT con que se verificará el destino: Switch-Release.sh lo exige
+    en el .env del destino antes de mover 'current' (ADR 0027 §4).
     #>
     [CmdletBinding()]
     param(
@@ -217,7 +220,7 @@ function Get-NodeApiRollbackDetails {
         "Healthcheck en $hc ($($Config.HealthRetries) intentos cada $($Config.HealthInterval)s)"
         "Comprobar que los procesos de $($Config.Name) corren desde releases/$Target"
     )
-    return @{ Notes = $notes; Actions = $actions }
+    return @{ Notes = $notes; Actions = $actions; SwitchPlaceholders = @{ '__EXPECTED_PORT__' = $tPort } }
 }
 
 function ConvertTo-NodeProcessCheck {

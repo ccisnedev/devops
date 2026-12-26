@@ -73,6 +73,11 @@ Describe 'Get-NodeApiRollbackDetails' {
         ($d.Actions -join "`n") | Should -Match ([regex]::Escape('http://127.0.0.1:3001/api/v1/health (5 intentos cada 2s)'))
     }
 
+    It 'fija para el cambio el PORT con el que va a verificar el destino (F2)' {
+        $d = Rows (New-NodeList -Target @{ env = 'file'; envkeys = 'PORT'; port = '3001' })
+        $d.SwitchPlaceholders['__EXPECTED_PORT__'] | Should -Be '3001'
+    }
+
     It 'un destino sin PORT bloquea' {
         $d = Rows (New-NodeList -Target @{ env = 'file'; envkeys = 'DB_HOST'; port = '' })
         $d.Notes['Puerto'].Level | Should -Be 'error'

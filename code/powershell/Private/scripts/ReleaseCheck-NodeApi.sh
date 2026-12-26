@@ -5,17 +5,30 @@
 # Switch-Release.sh: no se ejecuta solo.
 #
 # Completo = el archivo RELEASE que escribe Install-NodeApi.sh declara ese release, y está el
-# entrypoint de publish.yaml.
+# entrypoint de publish.yaml. En el cambio de un rollback, además, su .env declara el PORT con
+# el que el plan va a verificarlo: el servidor no mueve 'current' a un release que el plan no
+# vio así (ADR 0027 §4).
 #
 # Variables reemplazadas por PowerShell:
-#   __ENTRYPOINT__ : runtime.entrypoint de publish.yaml (ej: dist/main.js), relativo al release
+#   __ENTRYPOINT__    : runtime.entrypoint de publish.yaml (ej: dist/main.js), relativo al release
+#   __EXPECTED_PORT__ : (solo en el cambio de un rollback) el PORT del destino que vio el plan;
+#                       sin reemplazar, no se exige
 
 MACSS_ENTRYPOINT="__ENTRYPOINT__"
+MACSS_EXPECTED_PORT="__EXPECTED_PORT__"
+case "$MACSS_EXPECTED_PORT" in __*__) MACSS_EXPECTED_PORT="";; esac
+
+# macss_release_port <dir>: el valor de PORT en el .env del release (se sigue el enlace, si lo
+# es); vacío si no lo declara o no se puede leer.
+macss_release_port() {
+    [ -r "$1/.env" ] || return 0
+    tr -d '\r' < "$1/.env" | sed -nE "s/^[[:space:]]*(export[[:space:]]+)?PORT[[:space:]]*=[[:space:]]*[\"']?([0-9]+)[\"']?[[:space:]]*\$/\2/p" | tail -n 1
+}
 
 # macss_release_check <dir> <release>: RC_PROBLEM (vacío si está completo), RC_VERSION y
 # RC_DEPLOYED_AT (los dos del archivo RELEASE).
 macss_release_check() {
-    local d="$1" r="$2"
+    local d="$1" r="$2" port
     RC_PROBLEM=""
     RC_VERSION=""
     RC_DEPLOYED_AT=""
@@ -30,6 +43,14 @@ macss_release_check() {
     fi
     if [ ! -f "$d/$MACSS_ENTRYPOINT" ]; then
         RC_PROBLEM="${RC_PROBLEM:+$RC_PROBLEM, }falta $MACSS_ENTRYPOINT"
+    fi
+    if [ -n "$MACSS_EXPECTED_PORT" ]; then
+        port="$(macss_release_port "$d")"
+        if [ -z "$port" ]; then
+            RC_PROBLEM="${RC_PROBLEM:+$RC_PROBLEM, }su .env no declara PORT"
+        elif [ "$port" != "$MACSS_EXPECTED_PORT" ]; then
+            RC_PROBLEM="${RC_PROBLEM:+$RC_PROBLEM, }su PORT es $port y el plan vio $MACSS_EXPECTED_PORT"
+        fi
     fi
     return 0
 }
@@ -69,7 +90,7 @@ macss_release_env_source() {
 #              no es un secreto
 #   ecosystem  el ecosystem de pm2 que trae el release (el generado o uno escrito a mano)
 macss_release_details() {
-    local d="$1" r="$2" env="$1/.env" keys port f
+    local d="$1" r="$2" env="$1/.env" keys f
     macss_release_env_source "$d"
     printf 'DETAIL:%s\tenv\t%s\n' "$r" "$RC_ENV_SOURCE"
     if [ "$RC_ENV_SOURCE" = "external" ]; then
@@ -77,9 +98,8 @@ macss_release_details() {
     fi
     if [ -r "$env" ]; then
         keys="$(tr -d '\r' < "$env" | sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=.*/\2/p' | sort -u | tr '\n' ',')"
-        port="$(tr -d '\r' < "$env" | sed -nE "s/^[[:space:]]*(export[[:space:]]+)?PORT[[:space:]]*=[[:space:]]*[\"']?([0-9]+)[\"']?[[:space:]]*\$/\2/p" | tail -n 1)"
         printf 'DETAIL:%s\tenvkeys\t%s\n' "$r" "${keys%,}"
-        printf 'DETAIL:%s\tport\t%s\n' "$r" "$port"
+        printf 'DETAIL:%s\tport\t%s\n' "$r" "$(macss_release_port "$d")"
     fi
     # El mismo orden en que lo busca Manage-NodeProcess.sh: el primero que exista es el que usa pm2.
     for f in ecosystem.config.json ecosystem.config.cjs ecosystem.config.js; do

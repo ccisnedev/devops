@@ -242,7 +242,17 @@ Describe 'Get-ReleaseScript' {
         $s | Should -Match 'MACSS_ENTRYPOINT="dist/main.js"'
         $s | Should -Match 'grep -qxF "release=\$r" "\$d/RELEASE"'
         $s | Should -Match 'macss_release_details\(\)'
-        $s | Should -Not -Match '__[A-Z_]+__'
+        # __EXPECTED_PORT__ solo lo trae el cambio de un rollback: el script lo neutraliza si no se reemplaza.
+        ($s -replace 'case "\$MACSS_EXPECTED_PORT" in __\*__\)', '') | Should -Not -Match '__(?!EXPECTED_PORT__)[A-Z_]+__'
+    }
+
+    It 'en el cambio de un rollback, el chequeo de Node exige el PORT que vio el plan (F2)' {
+        $s = Get-ReleaseScript -ScriptName 'Switch-Release.sh' -Kind 'NodeApi' -Placeholders @{
+            '__APP_DIR__' = '/opt/app/api'; '__ENTRYPOINT__' = 'dist/main.js'; '__EXPECTED_PORT__' = '3100'
+            '__TARGET__' = 'v1'; '__EXPECTED_CURRENT__' = 'v2'; '__ACTION__' = 'rollback'; '__ACTOR__' = 'a@b'
+        }
+        $s | Should -Match 'MACSS_EXPECTED_PORT="3100"'
+        $s.IndexOf('macss_release_check()') | Should -BeLessThan $s.IndexOf('macss_release_check "$TARGET_DIR"')
     }
 
     It 'sin -Kind no antepone ningún chequeo (scripts de instalación)' {
@@ -267,23 +277,34 @@ Describe 'Invoke-ReleaseCommand' {
             $action = if ($ScriptContent -match 'ACTION="(\w+)"') { $Matches[1] } else { '?' }
             $to = if ($ScriptContent -match 'TARGET="([^"]+)"') { $Matches[1] } else { '?' }
             $script:calls.Add("switch:${action}:$to")
+            $script:switchScripts.Add($ScriptContent)
             $code = $script:switchCodes[0]
             $script:switchCodes = @($script:switchCodes | Select-Object -Skip 1)
             return $code
         }
 
-        function Invoke-Rollback {
-            param([scriptblock]$AfterSwitch, [scriptblock]$AfterRevert, [scriptblock]$ManualRestart, [string]$To = 'previous')
+        function New-RollbackParams {
+            param([scriptblock]$AfterSwitch, [scriptblock]$AfterRevert, [scriptblock]$ManualRestart,
+                [scriptblock]$PlanDetails, [string]$To = 'previous', [string]$EnvFile = '.env', [string]$Mode = 'RollbackApply')
             $p = @{
-                Mode = 'RollbackApply'; Cmdlet = 'Publish-NodeApi'; Name = 'api'; Server = 'srv-deploy'
+                Mode = $Mode; Cmdlet = 'Publish-NodeApi'; Name = 'api'; Server = 'srv-deploy'
                 Ssh = [pscustomobject]@{ User = 'deploy'; HostName = '192.0.2.10'; Port = 22; IdentityFile = 'k' }
-                AppDir = '/opt/app/api'; Kind = 'NodeApi'; EnvFile = '.env'; ProjectRoot = $TestDrive
-                RollbackTo = $To; AutoApprove = $true; Context = @{ Tag = 'ctx' }
+                AppDir = '/opt/app/api'; Kind = 'NodeApi'; EnvFile = $EnvFile; ProjectRoot = $TestDrive
+                RollbackTo = $To; Context = @{ Tag = 'ctx' }
                 CheckPlaceholders = @{ '__ENTRYPOINT__' = 'server.js' }
                 AfterSwitch = $AfterSwitch
             }
+            if ($Mode -eq 'RollbackApply') { $p.AutoApprove = $true }
             if ($AfterRevert) { $p.AfterRevert = $AfterRevert }
             if ($ManualRestart) { $p.ManualRestart = $ManualRestart }
+            if ($PlanDetails) { $p.PlanDetails = $PlanDetails }
+            return $p
+        }
+        function Invoke-Rollback {
+            param([scriptblock]$AfterSwitch, [scriptblock]$AfterRevert, [scriptblock]$ManualRestart,
+                [scriptblock]$PlanDetails, [string]$To = 'previous')
+            $p = New-RollbackParams -AfterSwitch $AfterSwitch -AfterRevert $AfterRevert -ManualRestart $ManualRestart `
+                -PlanDetails $PlanDetails -To $To
             Invoke-ReleaseCommand @p 6>$null
         }
     }
@@ -292,6 +313,7 @@ Describe 'Invoke-ReleaseCommand' {
         $script:probe = New-Probe
         $script:calls = [System.Collections.Generic.List[string]]::new()
         $script:switchCodes = @(0, 0)
+        $script:switchScripts = [System.Collections.Generic.List[string]]::new()
     }
 
     It 'si verifica, mueve current una vez y devuelve From/To' {
@@ -358,6 +380,17 @@ Describe 'Invoke-ReleaseCommand' {
         $r = Invoke-Rollback -To 'v1.0.2+ccc3333' -AfterSwitch { $script:calls.Add('verify') }
         $r.Changed | Should -BeFalse
         $script:calls.Count | Should -Be 0
+    }
+
+    It 'lo que PlanDetails fija para el cambio va al Switch-Release.sh del rollback, no al de la vuelta (F2)' {
+        $details = { param($List, $Target) @{ Notes = @{}; Actions = @(); SwitchPlaceholders = @{ '__EXPECTED_PORT__' = '3100' } } }
+        try {
+            Invoke-Rollback -PlanDetails $details -AfterSwitch { [pscustomobject]@{ Level = 'error'; Text = 'healthcheck' } } `
+                -AfterRevert { [pscustomobject]@{ Level = 'ok'; Text = 'bien' } }
+        } catch { }
+        $script:calls | Should -Be @('switch:rollback:v1.0.1+bbb2222', 'switch:revert:v1.0.2+ccc3333')
+        $script:switchScripts[0] | Should -Match 'MACSS_EXPECTED_PORT="3100"'
+        $script:switchScripts[1] | Should -Not -Match 'MACSS_EXPECTED_PORT="3100"'
     }
 
     It 'PlanDetails recibe el destino solo si de verdad se va a ir a él' {

@@ -346,9 +346,11 @@ function Invoke-ReleaseCommand {
     .PARAMETER Kind
     El chequeo que hace completo un release: ReleaseCheck-<Kind>.sh.
     .PARAMETER PlanDetails
-    { param($List, $Target, $Context) } -> @{ Notes = <filas>; Actions = <pasos> }: lo que el plan
-    muestra además de lo común. $Target llega vacío si no habrá cambio (destino no resuelto,
-    incompleto o ya activo).
+    { param($List, $Target, $Context) } -> @{ Notes = <filas>; Actions = <pasos>;
+    SwitchPlaceholders = <opcional> }: lo que el plan muestra además de lo común y, en
+    SwitchPlaceholders, lo que vio del destino y el servidor debe confirmar antes de mover
+    'current' (solo en el cambio al destino, no en la vuelta). $Target llega vacío si no habrá
+    cambio (destino no resuelto, incompleto o ya activo).
     .PARAMETER AfterSwitch
     { param($Release, $Info, $Context) } -> @{ Level; Text }: lo que se hace después de mover
     'current' (reiniciar, verificar). Level ok o warn = verificó. Una excepción cuenta como fallo.
@@ -445,9 +447,12 @@ function Invoke-ReleaseCommand {
     }
 
     $switchBase = @{ '__APP_DIR__' = $AppDir; '__ACTOR__' = (Get-MacssActor) } + $CheckPlaceholders + $SwitchPlaceholders
+    # Lo que el plan vio del destino y el servidor confirma antes de mover 'current' (el PORT de
+    # una API): solo para ir al destino; la vuelta automática no se condiciona.
+    $planSwitch = if ($details -and $details.SwitchPlaceholders) { $details.SwitchPlaceholders } else { @{} }
     $invokeSwitch = {
-        param([string]$To, [string]$Expected, [string]$Action)
-        $p = $switchBase.Clone()
+        param([string]$To, [string]$Expected, [string]$Action, [hashtable]$Confirm = @{})
+        $p = $switchBase + $Confirm
         $p['__TARGET__'] = $To
         $p['__EXPECTED_CURRENT__'] = $Expected
         $p['__ACTION__'] = $Action
@@ -470,11 +475,11 @@ function Invoke-ReleaseCommand {
     }
 
     Write-Host "  Moviendo 'current' a $target..." -ForegroundColor Cyan
-    $exitCode = & $invokeSwitch $target $from 'rollback'
+    $exitCode = & $invokeSwitch $target $from 'rollback' $planSwitch
     if ($exitCode -ne 0) {
         $why = switch ($exitCode) {
             3  { "'current' cambió desde el plan; repita -Plan" }
-            4  { 'el release destino no existe o está incompleto' }
+            4  { 'el release destino no existe, está incompleto o cambió desde el plan' }
             75 { 'otra operación (despliegue o rollback) está en curso' }
             default { "el script terminó con código $exitCode" }
         }
