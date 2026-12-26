@@ -480,6 +480,15 @@ function Invoke-ReleaseCommand {
         $now = @($said | ForEach-Object { "$($_.MessageData)" } | Where-Object { $_ -match '^CURRENT:' }) | Select-Object -Last 1
         [pscustomobject]@{ Code = $code; Current = if ($now) { $now.Substring('CURRENT:'.Length) } else { '' } }
     }
+    # Lo que dijo el servidor de 'current' al negarse a moverlo; $Unknown si no lo dijo.
+    $describeCurrent = {
+        param([string]$Current, [string]$Unknown)
+        switch ($Current) {
+            ''        { $Unknown }
+            'notlink' { "'current' ya no es un symlink, según el servidor." }
+            default   { "'current' apunta a $Current, según el servidor." }
+        }
+    }
     # El paso del tipo de app, con su resultado normalizado: una excepción o un bloque que no
     # devuelve nada es un fallo, no un verde.
     $invokeStep = {
@@ -504,11 +513,7 @@ function Invoke-ReleaseCommand {
             75 { 'otra operación (despliegue o rollback) está en curso' }
             default { "el script terminó con código $($switched.Code)" }
         }
-        $state = switch ($switched.Current) {
-            ''        { "El release activo sigue siendo $from." }
-            'notlink' { "'current' ya no es un symlink, según el servidor." }
-            default   { "'current' apunta a $($switched.Current), según el servidor." }
-        }
+        $state = & $describeCurrent $switched.Current "El release activo sigue siendo $from."
         throw "No se movió 'current' ($why). $state"
     }
 
@@ -531,8 +536,15 @@ function Invoke-ReleaseCommand {
     $manualLink = "ssh $Server '${sudo}ln -sfn $AppDir/releases/$from $AppDir/current.tmp && ${sudo}mv -T $AppDir/current.tmp $AppDir/current'"
     $reverted = & $invokeSwitch $from $target 'revert'
     if ($reverted.Code -ne 0) {
-        $msg = "El rollback a $target no verificó ($($check.Text)) y la vuelta a $from también falló (código $($reverted.Code)). " +
-               "'current' puede estar en $target. Para dejarlo en $from a mano: $manualLink"
+        $why = switch ($reverted.Code) {
+            3  { ": otra operación movió 'current' después del cambio a $target" }
+            4  { ": el release $from ya no existe o está incompleto" }
+            75 { ': otra operación (despliegue o rollback) está en curso' }
+            default { '' }
+        }
+        $state = & $describeCurrent $reverted.Current "'current' puede estar en $target."
+        $msg = "El rollback a $target no verificó ($($check.Text)) y la vuelta a $from también falló (código $($reverted.Code)$why). " +
+               "$state Para dejarlo en $from a mano: $manualLink"
         if ($restartHint) { $msg += " y después: $restartHint" }
         throw $msg
     }

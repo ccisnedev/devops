@@ -314,8 +314,13 @@ Describe 'Invoke-ReleaseCommand' {
             $to = if ($ScriptContent -match 'TARGET="([^"]+)"') { $Matches[1] } else { '?' }
             $script:calls.Add("switch:${action}:$to")
             $script:switchScripts.Add($ScriptContent)
-            # Lo que el servidor imprime, como Invoke-RemoteScript: con Write-Host.
+            # Lo que el servidor imprime, como Invoke-RemoteScript: con Write-Host. switchSays sale
+            # en cada cambio; switchSaysPerCall, una lista por cambio, en orden.
             foreach ($l in $script:switchSays) { Write-Host $l }
+            if ($script:switchSaysPerCall.Count -gt 0) {
+                foreach ($l in @($script:switchSaysPerCall[0])) { Write-Host $l }
+                $script:switchSaysPerCall = @($script:switchSaysPerCall | Select-Object -Skip 1)
+            }
             $code = $script:switchCodes[0]
             $script:switchCodes = @($script:switchCodes | Select-Object -Skip 1)
             return $code
@@ -352,6 +357,7 @@ Describe 'Invoke-ReleaseCommand' {
         $script:calls = [System.Collections.Generic.List[string]]::new()
         $script:switchCodes = @(0, 0)
         $script:switchSays = @()
+        $script:switchSaysPerCall = @()
         $script:switchScripts = [System.Collections.Generic.List[string]]::new()
     }
 
@@ -406,6 +412,36 @@ Describe 'Invoke-ReleaseCommand' {
         $err | Should -Match "'current' puede estar en v1\.0\.1\+bbb2222"
         $err | Should -Match ([regex]::Escape('ln -sfn /opt/app/api/releases/v1.0.2+ccc3333 /opt/app/api/current.tmp'))
         $err | Should -Match 'y después: reiniciar v1\.0\.2\+ccc3333'
+    }
+
+    It "si otra operación mueve 'current' antes de la vuelta, el error dice a qué apunta según el servidor (V2-F7)" {
+        $script:switchCodes = @(0, 3)
+        $script:switchSaysPerCall = @(
+            , @()
+            , @("ERROR: 'current' cambió desde el plan: ahora es v1.0.0+aaa1111 (el plan vio v1.0.1+bbb2222). Repita -Plan.", 'CURRENT:v1.0.0+aaa1111')
+        )
+        $err = $null
+        try {
+            Invoke-Rollback -AfterSwitch { [pscustomobject]@{ Level = 'error'; Text = 'healthcheck' } } `
+                -AfterRevert { $script:calls.Add('restore'); [pscustomobject]@{ Level = 'ok'; Text = '' } } `
+                -ManualRestart { param($Release) "reiniciar $Release" }
+        } catch { $err = $_.Exception.Message }
+        $script:calls | Should -Not -Contain 'restore'
+        $err | Should -Match 'la vuelta a v1\.0\.2\+ccc3333 también falló'
+        $err | Should -Match 'otra operación'
+        $err | Should -Match "'current' apunta a v1\.0\.0\+aaa1111, según el servidor"
+        $err | Should -Not -Match 'puede estar en v1\.0\.1\+bbb2222'
+        $err | Should -Match ([regex]::Escape('ln -sfn /opt/app/api/releases/v1.0.2+ccc3333 /opt/app/api/current.tmp'))
+        $err | Should -Match 'y después: reiniciar v1\.0\.2\+ccc3333'
+    }
+
+    It "si 'current' dejó de ser un symlink antes de la vuelta, el error lo dice (V2-F7)" {
+        $script:switchCodes = @(0, 1)
+        $script:switchSaysPerCall = @(@(), @('CURRENT:notlink'))
+        $err = $null
+        try { Invoke-Rollback -AfterSwitch { [pscustomobject]@{ Level = 'error'; Text = 'healthcheck' } } } catch { $err = $_.Exception.Message }
+        $err | Should -Match "'current' ya no es un symlink, según el servidor"
+        $err | Should -Not -Match 'puede estar en v1\.0\.1\+bbb2222'
     }
 
     It 'con el bloqueo tomado no verifica ni vuelve' {

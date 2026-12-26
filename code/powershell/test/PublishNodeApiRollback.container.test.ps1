@@ -24,10 +24,11 @@ contra un contenedor con sshd, node y pm2, desplegando como un usuario sin sudo.
   M. Un .env enlazado: a un archivo del propio release es su .env (se comparan claves), a
      shared/.env es el compartido y a otro sitio se nombra con su ruta, como aviso, también si
      los dos releases enlazan al mismo archivo.
+  Q. Si otra operación mueve current antes de la vuelta automática, el error dice a qué apunta.
   N. Con systemd, el sondeo de procesos lee el directorio y el script del MainPID por separado.
 
-Los casos K y L ocurren dentro de un mismo -Apply: Invoke-RemoteScript del módulo se envuelve para
-correr un paso en el servidor justo antes de Switch-Release.sh, como lo haría otra persona.
+Los casos K, L y Q ocurren dentro de un mismo -Apply: Invoke-RemoteScript del módulo se envuelve
+para correr un paso en el servidor justo antes de Switch-Release.sh, como lo haría otra persona.
 
 El empaquetado (build:false) corre en WSL, como en un despliegue real desde Windows.
 Opt-in: no lo recoge la corrida Pester de CI (igual que los *.container.test.*).
@@ -54,9 +55,11 @@ function Fail($msg) { Write-Host "  FAIL: $msg" -ForegroundColor Red; $script:fa
 function Pass($msg) { Write-Host "  ok: $msg" -ForegroundColor Green }
 function Check([bool]$cond, [string]$what) { if ($cond) { Pass $what } else { Fail $what } }
 
-function Invoke-InContainer([string]$Script, [switch]$AsDeploy) {
+# -Vars pasa valores como variables de entorno: un nombre con espacios o comillas no se cita.
+function Invoke-InContainer([string]$Script, [switch]$AsDeploy, [hashtable]$Vars = @{}) {
     $lf = ($Script -replace "`r`n", "`n") -replace "`r", "`n"
-    $out = if ($AsDeploy) { docker exec -u deploy -e HOME=/home/deploy $CONTAINER bash -c $lf } else { docker exec $CONTAINER bash -c $lf }
+    $envArgs = @($Vars.Keys | ForEach-Object { '-e'; "$_=$($Vars[$_])" })
+    $out = if ($AsDeploy) { docker exec -u deploy -e HOME=/home/deploy @envArgs $CONTAINER bash -c $lf } else { docker exec @envArgs $CONTAINER bash -c $lf }
     if ($LASTEXITCODE -ne 0) { throw "docker exec falló (exit $LASTEXITCODE): $lf" }
     return $out
 }
@@ -382,6 +385,32 @@ node -e 'const fs = require("fs"), [p, s] = process.argv.slice(1); const e = JSO
         Invoke-InContainer -AsDeploy "for r in $r1 $r2; do mv -f $rel/`$r/settings.env $rel/`$r/.env; done && mv /opt/app/$APP/shared /tmp/shared.m" | Out-Null
         Invoke-InContainer "mv /etc/$APP /tmp/etc-app.m" | Out-Null
         Check (($null -eq (Invoke-Rollback $r2)) -and ((Get-LiveRelease) -eq $r2)) 'con los .env de vuelta, el rollback a r2 verifica'
+
+        # ── Q. Otra operación mueve current antes de la vuelta ──────────────
+        Write-Host "==> Q. Otra operación mueve 'current' antes de la vuelta automática" -ForegroundColor Cyan
+        Reset-ToR1
+        $other = "$r1-otro"
+        $names = @{ APPDIR = "/opt/app/$APP"; OTHER = $other; R1 = $r1; R2 = $r2 }
+        Invoke-InContainer -AsDeploy -Vars $names @'
+set -e
+cp -a "$APPDIR/releases/$R1" "$APPDIR/releases/$OTHER"
+sed -i "s|^release=.*|release=$OTHER|" "$APPDIR/releases/$OTHER/RELEASE"
+cp "$APPDIR/releases/$R2/server.js" /tmp/server.r2 && echo 'process.exit(1);' > "$APPDIR/releases/$R2/server.js"
+'@ | Out-Null
+        # El paso corre antes del primer cambio y deja otro para antes del segundo: la vuelta.
+        $err = Invoke-RollbackRacing $r2 { $global:MacssBeforeSwitch = { Invoke-InContainer -AsDeploy "ln -sfn $rel/$other /opt/app/$APP/current" | Out-Null } }
+        Write-Host "    $err" -ForegroundColor DarkGray
+        Check ($err -match "la vuelta a $([regex]::Escape($r1)) también falló \(código 3: otra operación") 'la vuelta se niega: otra operación movió current'
+        Check ($err -match "'current' apunta a $([regex]::Escape($other)), según el servidor") 'el error dice a qué apunta current, según el servidor'
+        Check ($err -notmatch 'puede estar en') 'no supone dónde quedó'
+        Check ((Current) -eq $other) 'y es a donde apunta'
+        Check ($err -match ([regex]::Escape("ln -sfn $rel/$r1 /opt/app/$APP/current.tmp"))) 'y da el comando para dejarlo en el release de origen'
+        Invoke-InContainer -AsDeploy -Vars $names @'
+cp /tmp/server.r2 "$APPDIR/releases/$R2/server.js"
+ln -sfn "$APPDIR/releases/$R1" "$APPDIR/current"
+rm -rf -- "${APPDIR:?}/releases/${OTHER:?}"
+'@ | Out-Null
+        Check ($null -eq (Invoke-Rollback $r2)) 'arreglado, el rollback a r2 verifica'
 
         # ── N. systemd: el MainPID ──────────────────────────────────────────
         Write-Host "==> N. El sondeo de procesos con systemd" -ForegroundColor Cyan
