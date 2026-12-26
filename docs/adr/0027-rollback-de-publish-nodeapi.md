@@ -66,23 +66,52 @@ eso van en un registro aparte y no en una sección más de ADR 0026, que queda c
 6. **Verificación**, las dos cosas:
    - el healthcheck en el `PORT` del destino, con `health.retries`, `health.interval` y el
      `basePath`, el mismo script y los mismos valores que el despliegue (`New-NodeHealthcheck`);
-   - que cada proceso de la app corre desde `releases/<destino>`, con **dos** comprobaciones que
+   - que cada proceso de la app corre desde `releases/<destino>`, con **tres** comprobaciones que
      se tienen que cumplir a la vez:
      - su directorio de trabajo: el `realpath` de `/proc/<pid>/cwd`, que se resolvió al arrancar;
      - el script que ejecuta, resuelto: en pm2, `pm_exec_path`; en systemd, `/proc/<pid>/exe` si
        es un binario nativo de la app (como el de `Publish-DartApi`) y, si no, el primer
-       argumento del proceso, porque la unidad que escribe `Manage-NodeProcess.sh` en cada
-       reinicio es `ExecStart=<node> <entrypoint>`. Se lee del proceso vivo y no de la unidad: es
-       lo que de verdad corre.
+       argumento de la línea de comando que no es una opción de node (ni el valor de una), porque
+       la unidad que escribe `Manage-NodeProcess.sh` en cada reinicio es
+       `ExecStart=<node> <entrypoint>`. Si ese archivo no existe, el script no se pudo leer;
+     - su arranque: las opciones del intérprete (en pm2, `node_args` e `interpreter_args` de
+       `pm2_env`, porque en modo cluster pm2 reescribe la línea de comando del proceso; en
+       systemd, las de la línea de comando del `MainPID`), las de `NODE_OPTIONS` del entorno con
+       que arrancó el proceso (`/proc/<pid>/environ`) y los argumentos del script. Dos reglas:
+       - **código que no sale de un archivo:** con `--eval`, `-e`, `--print`, `-p`, `-pe`,
+         `--run`, `-i`/`--interactive`, el script `-` (la entrada estándar), o un `-r`/
+         `--require`/`--import`/`--loader`/`--experimental-loader` cuyo valor es una URL que no
+         es `file:` ni `node:` (`data:`, `http:`), el arranque no se puede verificar. Se
+         rechaza; no se intenta entender qué hace ese código. Un ecosystem con
+         `interpreter_args: ["--eval", "require('/opt/app/demo/releases/<otro>/...')"]` mantiene
+         el directorio y `pm_exec_path` en el destino y corre el código de otro release;
+       - **rutas de otro release:** cada argumento, y el valor de cada `clave=valor`
+         (`--require=./x.js`, `config=...`), se resuelve como ruta con `realpath`: tal cual si es
+         absoluta, relativa al directorio del proceso si no, y sin `file://`. Una que cae bajo
+         `releases/` en un release que no es el destino es un fallo. Las de fuera de `releases/`
+         no lo son: el módulo no las administra.
 
+       Del servidor no sale ningún valor de esas opciones y argumentos: solo el nombre de la
+       opción y las rutas bajo `releases/`. Lo que esto no ve: la resolución de módulos de node
+       (un nombre suelto como `dotenv/config` sale de `node_modules` del directorio, que ya se
+       comprueba, pero un paquete de `node_modules` enlazado a otro release no se ve), lo que el
+       código carga en tiempo de ejecución y el interior de un script envoltorio (un `.sh` que
+       arranca node). Las opciones de código se buscan con los nombres de node, sea cual sea el
+       intérprete. En systemd, una opción de node que lleva su valor en el argumento siguiente y
+       que el sondeo no conoce hace que ese valor se tome por el script: si no existe, es un
+       fallo, no un falso verde.
+
+     Todo se lee del proceso vivo y no de la unidad ni del ecosystem: es lo que de verdad corre.
      Los procesos son los de pm2 cuyo `cwd` o script está bajo `/opt/app/<name>`, o el `MainPID`
      de la unidad de systemd. Un proceso que corre desde otro release, que está detenido, que
      corre desde fuera de `releases/`, cuyo script viene de otro release o de fuera de
      `releases/` (un ecosystem con `cwd` en `current` y el `script` fijado a
-     `releases/<otro>/...`), o que no se puede leer es un fallo, aunque el healthcheck esté en
-     verde: el error nombra el proceso y el release del que viene su script, y sigue la vuelta
-     automática. Una ruta de script que pasa por `current` se resuelve al sondear y no al
-     arrancar; lo que ata el proceso a su arranque es el directorio, que ya se comprueba.
+     `releases/<otro>/...`), que arranca con código que no sale de un archivo, con un argumento
+     que apunta a otro release, o que no se puede leer es un fallo, aunque el healthcheck esté en
+     verde: el error nombra el proceso y el release del que viene su script, la opción o la ruta,
+     y sigue la vuelta automática. Una ruta de script que pasa por `current` se resuelve al
+     sondear y no al arrancar; lo que ata el proceso a su arranque es el directorio, que ya se
+     comprueba.
 7. **Si no verifica**, `current` vuelve al release en que estaba (acción `revert`), se reinicia
    por el mismo camino y se verifica de nuevo. El error dice por qué falló el destino y si el
    release de origen quedó corriendo y verificado. Si la vuelta tampoco verifica, o no se pudo
@@ -111,8 +140,10 @@ eso van en un registro aparte y no en una sección más de ADR 0026, que queda c
   (`ReleaseCheck-StaticWeb.sh`, `ReleaseCheck-NodeApi.sh`), que define `macss_release_check` (qué
   hace completo un release y su versión) y, en Node, `macss_release_details` (configuración,
   nombres de claves, puerto, ecosystem). Todo sale en un solo sondeo.
-- `Test-NodeProcessRelease.sh` informa, por cada proceso de la app, el release de su directorio
-  y el de su script. `ConvertTo-NodeProcessCheck` exige que los dos sean el destino.
+- `Test-NodeProcessRelease.sh` informa, por cada proceso de la app, el release de su directorio,
+  el de su script, la opción de arranque que impide verificarlo (si hay una) y las rutas de sus
+  argumentos que caen en otro release. `ConvertTo-NodeProcessCheck` exige que el directorio y el
+  script sean el destino, que no haya esa opción y que ninguna ruta sea de otro release.
 - El `PORT` que vio el plan viaja a `Switch-Release.sh` como `__EXPECTED_PORT__`: lo devuelve
   el bloque del plan (`SwitchPlaceholders`) e `Invoke-ReleaseCommand` lo pasa solo al cambio
   hacia el destino. `macss_release_check` lo exige cuando está.

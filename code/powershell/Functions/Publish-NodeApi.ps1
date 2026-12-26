@@ -47,8 +47,9 @@ Release al que volver: `previous` o el nombre exacto que da -ShowReleases. Sin -
 el plan: qué vuelve (el código, su .env y su ecosystem.config.json), las claves del .env que
 cambian (solo nombres), el puerto, y lo que no vuelve (la base de datos, shared/ y la versión de
 Node del servidor). Con -Apply mueve `current`, reinicia como el despliegue, hace el healthcheck
-en el puerto del destino y comprueba que los procesos vivos corren desde ese release; si algo
-falla, vuelve al release en que estaba.
+en el puerto del destino y comprueba que los procesos vivos corren desde ese release: su
+directorio, su script y las opciones con que arrancaron (un --eval, o un argumento que apunta a
+otro release, no se acepta); si algo falla, vuelve al release en que estaba.
 
 .EXAMPLE
 Publish-NodeApi -Init
