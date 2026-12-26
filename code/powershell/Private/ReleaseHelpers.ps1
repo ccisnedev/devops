@@ -511,12 +511,12 @@ function Invoke-ReleaseCommand {
     Write-Host "  Volviendo a $from..." -ForegroundColor Yellow
     $fromInfo = $list.Releases | Where-Object { $_.Release -ceq $from } | Select-Object -First 1
     $restartHint = if ($ManualRestart) { "$(& $ManualRestart $from $fromInfo $Context)" } else { '' }
+    $sudo = if ("$($SwitchPlaceholders['__USE_SUDO__'])" -eq '1') { 'sudo ' } else { '' }
+    $manualLink = "ssh $Server '${sudo}ln -sfn $AppDir/releases/$from $AppDir/current.tmp && ${sudo}mv -T $AppDir/current.tmp $AppDir/current'"
     $reverted = & $invokeSwitch $from $target 'revert'
     if ($reverted.Code -ne 0) {
-        $sudo = if ("$($SwitchPlaceholders['__USE_SUDO__'])" -eq '1') { 'sudo ' } else { '' }
         $msg = "El rollback a $target no verificó ($($check.Text)) y la vuelta a $from también falló (código $($reverted.Code)). " +
-               "'current' puede estar en $target. Para dejarlo en $from a mano: " +
-               "ssh $Server '${sudo}ln -sfn $AppDir/releases/$from $AppDir/current.tmp && ${sudo}mv -T $AppDir/current.tmp $AppDir/current'"
+               "'current' puede estar en $target. Para dejarlo en $from a mano: $manualLink"
         if ($restartHint) { $msg += " y después: $restartHint" }
         throw $msg
     }
@@ -527,8 +527,9 @@ function Invoke-ReleaseCommand {
     $again = & $invokeStep $AfterRevert $from
     if ($again.Level -notin 'ok', 'warn') {
         $msg = "El rollback a $target no verificó ($($check.Text)). 'current' volvió a $from, pero $from tampoco " +
-               "verificó después de la vuelta ($($again.Text)): la app puede no estar respondiendo."
-        if ($restartHint) { $msg += " Para levantarla a mano: $restartHint" }
+               "verificó después de la vuelta ($($again.Text)): la app puede no estar respondiendo. " +
+               "Para fijar 'current' en $from a mano: $manualLink"
+        if ($restartHint) { $msg += " y para levantarla: $restartHint" }
         throw $msg
     }
     Write-Host "  OK: $($again.Text)" -ForegroundColor Green

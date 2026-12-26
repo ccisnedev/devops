@@ -346,7 +346,7 @@ Describe 'Invoke-ReleaseCommand' {
         $err | Should -Match 'scp cortado'
     }
 
-    It 'si tampoco verifica la vuelta, dice en qué estado quedó y cómo levantarla a mano' {
+    It 'si tampoco verifica la vuelta, dice en qué estado quedó y da los comandos manuales del symlink y del reinicio (F5)' {
         $err = $null
         try {
             Invoke-Rollback -AfterSwitch { [pscustomobject]@{ Level = 'error'; Text = 'healthcheck' } } `
@@ -355,6 +355,7 @@ Describe 'Invoke-ReleaseCommand' {
         } catch { $err = $_.Exception.Message }
         $err | Should -Match "'current' volvió a v1\.0\.2\+ccc3333"
         $err | Should -Match 'tampoco arranca'
+        $err | Should -Match ([regex]::Escape("ssh srv-deploy 'ln -sfn /opt/app/api/releases/v1.0.2+ccc3333 /opt/app/api/current.tmp && mv -T /opt/app/api/current.tmp /opt/app/api/current'"))
         $err | Should -Match 'reiniciar v1\.0\.2\+ccc3333'
     }
 
