@@ -126,6 +126,13 @@ Describe 'Get-ReleaseListLines' {
         $t | Should -Match ([regex]::Escape('Publish-StaticWeb -EnvFile .env.production -RollbackTo <release> -Plan'))
     }
 
+    It 'cita el -EnvFile como un argumento de PowerShell válido si tiene espacios o comillas (F6)' {
+        $t = Text (Get-ReleaseListLines -List (ConvertFrom-ReleaseListOutput -Lines (New-Probe)) `
+            -Cmdlet 'Publish-StaticWeb' -Name 'web' -Server 'srv-deploy' -EnvFile ".env blue")
+        $t | Should -Match ([regex]::Escape("Publish-StaticWeb -EnvFile '.env blue' -RollbackTo previous -Plan"))
+        $t | Should -Match ([regex]::Escape("Publish-StaticWeb -EnvFile '.env blue' -RollbackTo <release> -Plan"))
+    }
+
     It 'sin historial dice que previous no está definido y no ofrece -RollbackTo previous' {
         $t = Text (Get-ReleaseListLines -List (ConvertFrom-ReleaseListOutput -Lines (New-Probe -Previous '' -History 0)) `
             -Cmdlet 'Publish-StaticWeb' -Name 'web' -Server 'srv-deploy' -EnvFile '.env')
@@ -210,6 +217,34 @@ Describe 'ConvertTo-RollbackPlan' {
 
     It 'un servidor que no responde bloquea' {
         @(Get-DeployPlanBlocker -Plan (Plan @('ssh: Connection refused') 'previous')).Count | Should -Be 1
+    }
+}
+
+Describe 'Format-PowerShellArgument' {
+    It 'deja tal cual un valor que PowerShell lee como una sola palabra' {
+        Format-PowerShellArgument '.env.production' | Should -Be '.env.production'
+        Format-PowerShellArgument 'C:\deploy\.env' | Should -Be 'C:\deploy\.env'
+        Format-PowerShellArgument 'config/.env.uat' | Should -Be 'config/.env.uat'
+    }
+
+    It 'entre comillas simples, con la comilla doblada, todo lo demás' {
+        Format-PowerShellArgument '.env blue' | Should -Be "'.env blue'"
+        Format-PowerShellArgument "it's.env" | Should -Be "'it''s.env'"
+        Format-PowerShellArgument '$HOME/.env' | Should -Be "'`$HOME/.env'"
+        Format-PowerShellArgument '.env;rm' | Should -Be "'.env;rm'"
+        Format-PowerShellArgument '-x.env' | Should -Be "'-x.env'"
+        Format-PowerShellArgument '' | Should -Be "''"
+    }
+
+    It 'lo que devuelve, pegado en PowerShell, es el mismo valor' {
+        foreach ($v in '.env blue', "it's.env", '$HOME/.env', '.env;rm', '-x.env', 'a`b', 'a"b', '.env (2)') {
+            $text = Format-PowerShellArgument $v
+            $tokens = $null; $errors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseInput("Write-Output $text", [ref]$tokens, [ref]$errors)
+            $errors.Count | Should -Be 0
+            $ast.EndBlock.Statements[0].PipelineElements[0].CommandElements.Count | Should -Be 2
+            $ast.EndBlock.Statements[0].PipelineElements[0].CommandElements[1].SafeGetValue() | Should -BeExactly $v
+        }
     }
 }
 
@@ -419,6 +454,16 @@ Describe 'Invoke-ReleaseCommand' {
         $script:calls | Should -Be @('switch:rollback:v1.0.1+bbb2222', 'switch:revert:v1.0.2+ccc3333')
         $script:switchScripts[0] | Should -Match 'MACSS_EXPECTED_PORT="3100"'
         $script:switchScripts[1] | Should -Not -Match 'MACSS_EXPECTED_PORT="3100"'
+    }
+
+    It 'los comandos que sugiere el plan y el final citan el -EnvFile (F6)' {
+        $p = New-RollbackParams -Mode 'RollbackPlan' -EnvFile '.env blue' -AfterSwitch { }
+        $out = (Invoke-ReleaseCommand @p 6>&1 | Out-String)
+        $out | Should -Match ([regex]::Escape("Publish-NodeApi -EnvFile '.env blue' -RollbackTo previous -Apply"))
+
+        $p = New-RollbackParams -EnvFile '.env blue' -AfterSwitch { [pscustomobject]@{ Level = 'ok'; Text = 'bien' } }
+        $out = (Invoke-ReleaseCommand @p 6>&1 | Out-String)
+        $out | Should -Match ([regex]::Escape("Para deshacerlo: Publish-NodeApi -EnvFile '.env blue' -RollbackTo previous -Plan"))
     }
 
     It 'PlanDetails recibe el destino solo si de verdad se va a ir a él' {

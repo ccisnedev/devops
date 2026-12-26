@@ -167,6 +167,21 @@ function Format-ReleaseSize {
     return "$SizeKB KB"
 }
 
+function Format-PowerShellArgument {
+    <#
+    .SYNOPSIS
+    Un valor escrito como argumento de PowerShell, para los comandos que el módulo sugiere.
+    .DESCRIPTION
+    Tal cual si PowerShell lo lee como una sola palabra con ese mismo texto (.env.production,
+    C:\deploy\.env); si no, entre comillas simples con la comilla doblada, que no expanden nada.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowEmptyString()][string]$Value)
+    if ($Value -match '^(?!\.\d)[\p{L}_./\\][\w./\\:+-]*$') { return $Value }
+    return "'" + $Value.Replace("'", "''") + "'"
+}
+
 function Get-ReleaseListLines {
     <#
     .SYNOPSIS
@@ -229,12 +244,13 @@ function Get-ReleaseListLines {
     }
 
     Add ''
+    $envArg = Format-PowerShellArgument $EnvFile
     if ($List.Previous) {
         Add 'Para volver al release anterior:'
-        Add "  $Cmdlet -EnvFile $EnvFile -RollbackTo previous -Plan"
+        Add "  $Cmdlet -EnvFile $envArg -RollbackTo previous -Plan"
     }
     Add 'Para volver a un release concreto:'
-    Add "  $Cmdlet -EnvFile $EnvFile -RollbackTo <release> -Plan"
+    Add "  $Cmdlet -EnvFile $envArg -RollbackTo <release> -Plan"
     Add 'Revise el plan y repita con -Apply para hacerlo.' 'muted'
 
     return $out.ToArray()
@@ -420,7 +436,7 @@ function Invoke-ReleaseCommand {
         Write-Host "  Modo: SOLO REPORTE (no se realizarán cambios)" -ForegroundColor Yellow
         Show-DeployPlan -Plan $rollbackPlan
         if (-not $rollbackPlan.NoOp -and @(Get-DeployPlanBlocker -Plan $rollbackPlan).Count -eq 0) {
-            Write-Host "  Para hacerlo: $Cmdlet -EnvFile $EnvFile -RollbackTo $RollbackTo -Apply" -ForegroundColor Cyan
+            Write-Host "  Para hacerlo: $Cmdlet -EnvFile $(Format-PowerShellArgument $EnvFile) -RollbackTo $(Format-PowerShellArgument $RollbackTo) -Apply" -ForegroundColor Cyan
         }
         $reportPath = Save-DeployPlan -Plan $rollbackPlan -ProjectRoot $ProjectRoot
         Write-Host "  Reporte del plan: $reportPath" -ForegroundColor DarkGray
@@ -502,7 +518,7 @@ function Invoke-ReleaseCommand {
         Write-Host "  $(if ($check.Level -eq 'ok') { 'OK' } else { 'AVISO' }): $($check.Text)" -ForegroundColor $color
         Write-Host ""
         Write-Host "  Vuelto a: $Name $target (antes: $from)" -ForegroundColor Green
-        Write-Host "  Para deshacerlo: $Cmdlet -EnvFile $EnvFile -RollbackTo previous -Plan" -ForegroundColor DarkGray
+        Write-Host "  Para deshacerlo: $Cmdlet -EnvFile $(Format-PowerShellArgument $EnvFile) -RollbackTo previous -Plan" -ForegroundColor DarkGray
         Write-Host ""
         return [pscustomobject]@{ From = $from; To = $target; Changed = $true; Verified = $true }
     }
