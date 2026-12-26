@@ -24,6 +24,9 @@ contra un contenedor con sshd, node y pm2, desplegando como un usuario sin sudo.
   M. Un .env enlazado: a un archivo del propio release es su .env (se comparan claves), a
      shared/.env es el compartido y a otro sitio se nombra con su ruta, como aviso, también si
      los dos releases enlazan al mismo archivo.
+  O. Un arranque que corre otro código: el ecosystem del destino con --eval en interpreter_args,
+     o con un argumento que apunta a otro release, es un fallo aunque el directorio, el script
+     y el healthcheck estén bien: vuelta automática.
   P. Con un espacio o una comilla en el nombre del release de origen, los comandos manuales del
      error se pegan tal cual en PowerShell y dejan ese release sirviendo.
   Q. Si otra operación mueve current antes de la vuelta automática, el error dice a qué apunta.
@@ -388,6 +391,38 @@ node -e 'const fs = require("fs"), [p, s] = process.argv.slice(1); const e = JSO
         Invoke-InContainer "mv /etc/$APP /tmp/etc-app.m" | Out-Null
         Check (($null -eq (Invoke-Rollback $r2)) -and ((Get-LiveRelease) -eq $r2)) 'con los .env de vuelta, el rollback a r2 verifica'
 
+        # ── O. Un arranque que corre otro código ────────────────────────────
+        Write-Host "==> O. El ecosystem del destino arranca con --eval, o con un argumento de otro release" -ForegroundColor Cyan
+        # El directorio y el script del proceso son los del destino y el healthcheck responde, pero
+        # con --eval el código que corre es el de r1, y con el argumento el arranque usa un archivo
+        # de r1.
+        $patchEco = {
+            param([hashtable]$Fields)
+            $json = $Fields | ConvertTo-Json -Compress
+            Invoke-InContainer -AsDeploy -Vars @{ ECO = $eco; PATCH = $json } @'
+cp "$ECO" /tmp/eco.bak
+node -e 'const fs = require("fs"), p = process.env.ECO; const e = JSON.parse(fs.readFileSync(p)); Object.assign(e.apps[0], JSON.parse(process.env.PATCH)); fs.writeFileSync(p, JSON.stringify(e));'
+'@ | Out-Null
+        }
+        Reset-ToR1
+        & $patchEco @{ interpreter_args = @('--eval', "require(`"$rel/$r1/server.js`")") }
+        $err = Invoke-Rollback $r2
+        Write-Host "    $err" -ForegroundColor DarkGray
+        Check ($err -match "$APP \(pid \d+\) arranca con --eval: .*no se puede verificar") 'con --eval: nombra el proceso y la opción'
+        Check ($err -match "Se volvió a $([regex]::Escape($r1)).*reiniciado y verificado") 'y vuelve al release en que estaba, verificado'
+        Check (((Current) -eq $r1) -and ((Get-LiveRelease) -eq $r1)) 'current y el proceso vivo quedaron en r1'
+        Check ((Served) -match [regex]::Escape("`"release`":`"$r1`"")) 'y responde r1'
+        Invoke-InContainer -AsDeploy "cp /tmp/eco.bak $eco" | Out-Null
+
+        & $patchEco @{ args = @('--config', "$rel/$r1/RELEASE") }
+        $err = Invoke-Rollback $r2
+        Write-Host "    $err" -ForegroundColor DarkGray
+        Check ($err -match "$APP \(pid \d+\) corre desde releases/$([regex]::Escape($r2)), pero un argumento de su arranque apunta a releases/$([regex]::Escape($r1))/RELEASE") 'con un argumento de r1: nombra el proceso y la ruta'
+        Check ($err -match "Se volvió a $([regex]::Escape($r1)).*reiniciado y verificado") 'y vuelve al release en que estaba, verificado'
+        Check ((Current) -eq $r1) 'current quedó en r1'
+        Invoke-InContainer -AsDeploy "cp /tmp/eco.bak $eco" | Out-Null
+        Check (($null -eq (Invoke-Rollback $r2)) -and ((Get-LiveRelease) -eq $r2)) 'con el ecosystem de vuelta, el rollback a r2 verifica'
+
         # ── P. Un espacio o una comilla en el nombre del release ────────────
         Write-Host "==> P. Los comandos manuales se pegan tal cual con un espacio o una comilla en el release" -ForegroundColor Cyan
         # Desde un release así, con el destino y la vuelta sin arrancar, el error da los comandos
@@ -491,7 +526,7 @@ chmod +x /usr/local/bin/systemctl
         } "/opt/app/$APP" $APP
         $lines = @(Invoke-InContainer -AsDeploy $probe) -join "`n"
         Write-Host "    $lines" -ForegroundColor DarkGray
-        Check ($lines -match "PROC:$APP`t\d+`t$([regex]::Escape($r1))`t$([regex]::Escape($r2))") 'informa el release de su directorio y el de su script por separado'
+        Check ($lines -match "PROC:$APP`t\d+`t$([regex]::Escape($r1))`t$([regex]::Escape($r2))`t-") 'informa el release de su directorio y el de su script por separado'
         Invoke-InContainer 'kill "$(cat /tmp/main.pid)"; rm -f /usr/local/bin/systemctl /tmp/main.pid' | Out-Null
     }
     finally { Pop-Location }

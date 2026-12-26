@@ -9,7 +9,8 @@
 #     del destino, y dice lo que no vuelve atrás: la base de datos, shared/ y la versión de Node;
 #   - después de mover 'current' se reinicia por el mismo camino del despliegue
 #     (Manage-NodeProcess.sh), se hace el healthcheck en el puerto del destino y se comprueba
-#     que los procesos vivos corren desde releases/<destino>.
+#     que los procesos vivos corren desde releases/<destino>: su directorio, su script y las
+#     opciones y argumentos con que arrancaron (Test-NodeProcessRelease.sh).
 
 function Resolve-NodeApiReleaseConfig {
     <#
@@ -221,7 +222,7 @@ function Get-NodeApiRollbackDetails {
     $actions = @(
         $restart
         "Healthcheck en $hc ($($Config.HealthRetries) intentos cada $($Config.HealthInterval)s)"
-        "Comprobar que los procesos de $($Config.Name) corren desde releases/$Target"
+        "Comprobar que los procesos de $($Config.Name) corren desde releases/${Target}: directorio, script y opciones de arranque"
     )
     return @{ Notes = $notes; Actions = $actions; SwitchPlaceholders = @{ '__EXPECTED_PORT__' = $tPort } }
 }
@@ -230,11 +231,15 @@ function ConvertTo-NodeProcessCheck {
     <#
     .SYNOPSIS
     Puro: interpreta Test-NodeProcessRelease.sh. Verifica solo si todos los procesos de la app
-    corren desde releases/<Release>: su directorio de trabajo Y el script que ejecutan.
+    corren desde releases/<Release>: su directorio de trabajo, el script que ejecutan y las
+    opciones y argumentos con que arrancaron.
     .DESCRIPTION
     Un proceso que corre desde otro release es un fallo aunque el healthcheck esté en verde: el
     healthcheck no dice qué release responde. Tampoco basta el directorio: un ecosystem con cwd
-    en current y el script fijado a otro release corre el código de ese otro release.
+    en current y el script fijado a otro release corre el código de ese otro release. Ni el
+    script: con --eval el código no está en ningún archivo, y un --require o un argumento puede
+    cargar uno de otro release. Lo que no se puede verificar es un fallo: se rechaza, no se
+    interpreta.
     #>
     [CmdletBinding()]
     param(
@@ -251,10 +256,17 @@ function ConvertTo-NodeProcessCheck {
         return [pscustomobject]@{ Level = 'error'; Text = "no se pudo leer la lista de procesos de $ProcessManager" }
     }
 
+    # Sin el campo del arranque, la línea no dice si se pudo leer: cuenta como ilegible.
     $procs = foreach ($l in $all) {
         if ($l -match '^PROC:(.*)$') {
             $f = $Matches[1] -split "`t"
-            if ($f.Count -ge 4) { [pscustomobject]@{ Name = $f[0]; Pid = $f[1]; Release = $f[2]; Code = $f[3] } }
+            if ($f.Count -ge 4) {
+                [pscustomobject]@{
+                    Name = $f[0]; Pid = $f[1]; Release = $f[2]; Code = $f[3]
+                    Start = if ($f.Count -ge 5) { $f[4] } else { '?' }
+                    Foreign = @(if ($f.Count -ge 6) { $f[5..($f.Count - 1)] })
+                }
+            }
         }
     }
     $procs = @($procs)
@@ -273,12 +285,22 @@ function ConvertTo-NodeProcessCheck {
             }
             continue
         }
-        if ($p.Code -ceq $Release) { continue }
-        switch -Regex ($p.Code) {
-            '^[-?]$' { "${who}: no se pudo leer qué script ejecuta"; break }
-            '^!'     { "$who corre desde releases/$Release, pero su script está fuera de releases/: $($p.Code.Substring(1))"; break }
-            default  { "$who corre desde releases/$Release, pero su script viene de releases/$($p.Code)" }
+        # Con --eval y compañía el código no sale de un archivo: no hay script que comparar.
+        if ($p.Start -cne '-') {
+            if ($p.Start -ceq '?') { "${who}: no se pudo leer con qué opciones arrancó" }
+            else { "$who arranca con $($p.Start): el código que corre no sale de un archivo del release y no se puede verificar" }
+            continue
         }
+        if ($p.Code -cne $Release) {
+            switch -Regex ($p.Code) {
+                '^[-?]$' { "${who}: no se pudo leer qué script ejecuta"; break }
+                '^!'     { "$who corre desde releases/$Release, pero su script está fuera de releases/: $($p.Code.Substring(1))"; break }
+                default  { "$who corre desde releases/$Release, pero su script viene de releases/$($p.Code)" }
+            }
+            continue
+        }
+        $other = @($p.Foreign | Where-Object { ($_ -split '/', 2)[0] -cne $Release }) | Select-Object -First 1
+        if ($other) { "$who corre desde releases/$Release, pero un argumento de su arranque apunta a releases/$other" }
     }
     $bad = @($bad)
     if ($bad.Count -gt 0) {
