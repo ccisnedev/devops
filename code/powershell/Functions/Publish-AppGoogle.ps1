@@ -154,7 +154,7 @@
     # Google no documenta si una actualización de la pista conserva las versiones que no se citan.
     $pending = @(($tracks | Where-Object { $_.Name -ceq $target.Track }).Releases | Where-Object { $_.Status -ne 'completed' })
     if ($pending.Count -gt 0) {
-        Write-Warning "La pista '$($target.Track)' tiene una versión sin completar y esta publicación la reemplaza o la deja sin efecto: $(Format-AppGoogleReleases -Releases $pending). Revísela en Play Console."
+        Write-Warning "La pista '$($target.Track)' tiene una versión sin completar y esta publicación puede reemplazarla: $(Format-AppGoogleReleases -Releases $pending). Revísela en Play Console."
     }
     if ($mode -eq 'Plan') {
         $global:LASTEXITCODE = 0
@@ -204,6 +204,6 @@
     if ($why) {
         throw "Google aceptó los cambios, pero no se pudieron verificar: $why. Revise la versión en Play Console antes de repetir."
     }
-    Write-Host "  Publicado y verificado: $label en la pista '$($target.Track)' de $($target.PackageName), estado $($target.Status)" -ForegroundColor Green
+    Write-Host "  Enviado y verificado: $label en la pista '$($target.Track)' de $($target.PackageName), estado $($target.Status)" -ForegroundColor Green
     Write-Host ''
 }

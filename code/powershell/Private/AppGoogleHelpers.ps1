@@ -263,8 +263,8 @@ function Get-AppGoogleErrorMessage {
             break
         }
         ($info.reason -eq 'CHANGES_ALREADY_IN_REVIEW') {
-            "Google Play ya tiene cambios en revisión de '$Package' y Publish-AppGoogle no la cancela. " +
-            'Espere a que termine o cancélela en Play Console (Resumen de publicación), y repita -Apply.'
+            "Google Play ya tiene cambios en revisión de '$Package' y Publish-AppGoogle no cancela esa revisión. " +
+            'Espere a que termine o cancélela en Play Console (Descripción general de la publicación), y repita -Apply.'
             break
         }
         ($detail -match 'changesNotSentForReview') {

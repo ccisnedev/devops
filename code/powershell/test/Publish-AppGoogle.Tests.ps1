@@ -245,7 +245,7 @@ Describe 'Publish-AppGoogle -Apply' {
         $r[0].releaseNotes[0].language | Should -Be 'es-419'
         $r[0].releaseNotes[0].text | Should -Be 'Corrección de errores.'
         $script:play.Edits.Count | Should -Be 0
-        Get-AgText | Should -BeLike "*Publicado y verificado: 1.4.2 (37) en la pista 'production' de com.example.app, estado completed*"
+        Get-AgText | Should -BeLike "*Enviado y verificado: 1.4.2 (37) en la pista 'production' de com.example.app, estado completed*"
     }
 
     It 'con draft y sin notas envía un borrador sin releaseNotes' {
@@ -342,7 +342,7 @@ Describe 'Publish-AppGoogle -Apply' {
         $script:play.Faults[':commit'] = New-AgReply $Code 'timeout'
         $script:play.OnInsert = { param($p) if ($p.Opened -eq 3) { $p.Live['production'] = @(New-AgRelease 37) } }
         { Invoke-Ag (New-AgProject) 'Apply' } | Should -Not -Throw
-        Get-AgText | Should -BeLike '*Publicado y verificado*'
+        Get-AgText | Should -BeLike '*Enviado y verificado*'
     }
 
     It 'si el commit queda sin respuesta y la pista no lo muestra, dice que no se sabe' {

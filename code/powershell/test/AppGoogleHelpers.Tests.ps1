@@ -270,7 +270,7 @@ Describe 'Invoke-AppGoogleApi' {
     It 'cambios en revisión: no los cancela y dice qué hacer' {
         Get-AgFailure 400 (New-AgError 400 'FAILED_PRECONDITION' 'You already have changes in review.' @{
                 '@type' = 'type.googleapis.com/google.rpc.ErrorInfo'; reason = 'CHANGES_ALREADY_IN_REVIEW'; domain = 'googleapis.com' }) |
-            Should -BeLike '*cambios en revisión*no la cancela*'
+            Should -BeLike '*cambios en revisión*no cancela esa revisión*Descripción general de la publicación*'
     }
 
     It 'cambios que Google no envía solos a revisión: remite a Play Console' {
