@@ -397,6 +397,156 @@ function Get-AppGoogleDecision {
     return @{ Action = 'publicar'; Reason = "el código de versión $VersionCode no está en ninguna pista" }
 }
 
+# ── Ediciones ────────────────────────────────────────────────────────────────
+
+function New-AppGoogleEdit {
+    <#
+    .SYNOPSIS
+        Abre una edición (una copia de trabajo de la app) y devuelve su identificador.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][hashtable]$Session)
+
+    $edit = Invoke-AppGoogleApi -Session $Session -Method 'POST' -Path 'edits' -Body @{} -Action 'abrir una edición'
+    if (-not $edit.id) { throw 'La API de Google Play no devolvió el identificador de la edición.' }
+    return [string]$edit.id
+}
+
+function Remove-AppGoogleEdit {
+    <#
+    .SYNOPSIS
+        Descarta una edición sin confirmar. Si no puede, avisa: no debe tapar el error original.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Session, [Parameter(Mandatory)][string]$EditId)
+
+    try { $null = Invoke-AppGoogleApi -Session $Session -Method 'DELETE' -Path "edits/$EditId" -Action 'descartar la edición' }
+    catch { Write-Warning "No se pudo descartar la edición (sin confirmar no cambia nada y vence sola): $($_.Exception.Message)" }
+}
+
+function Get-AppGoogleTracks {
+    <#
+    .SYNOPSIS
+        Pistas de la app dentro de una edición ya abierta.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Session, [Parameter(Mandatory)][string]$EditId)
+
+    $response = Invoke-AppGoogleApi -Session $Session -Method 'GET' -Path "edits/$EditId/tracks" -Action 'leer las pistas'
+    ConvertFrom-AppGoogleTracks -Response $response
+}
+
+function Read-AppGoogleTracks {
+    <#
+    .SYNOPSIS
+        Pistas de la app, leídas en una edición que se descarta. No cambia nada.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Session)
+
+    $editId = New-AppGoogleEdit -Session $Session
+    try { Get-AppGoogleTracks -Session $Session -EditId $editId }
+    finally { Remove-AppGoogleEdit -Session $Session -EditId $editId }
+}
+
+function Set-AppGoogleTrackRelease {
+    <#
+    .SYNOPSIS
+        Asigna el código de versión a la pista, con su estado y sus notas, dentro de la edición.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][hashtable]$Session,
+        [Parameter(Mandatory)][string]$EditId,
+        [Parameter(Mandatory)][string]$Track,
+        [Parameter(Mandatory)][long]$VersionCode,
+        [Parameter(Mandatory)][string]$Status,
+        [AllowEmptyCollection()][object[]]$Notes = @()
+    )
+
+    # Los códigos de versión son int64, que en el JSON de Google van como texto.
+    $release = @{ versionCodes = @("$VersionCode"); status = $Status }
+    if ($Notes.Count -gt 0) {
+        $release.releaseNotes = @($Notes | ForEach-Object { @{ language = $_.Language; text = $_.Text } })
+    }
+    $null = Invoke-AppGoogleApi -Session $Session -Method 'PUT' -Path "edits/$EditId/tracks/$([uri]::EscapeDataString($Track))" `
+        -Body @{ track = $Track; releases = @($release) } -Action "asignar la pista '$Track'"
+}
+
+function Submit-AppGoogleEdit {
+    <#
+    .SYNOPSIS
+        Confirma la edición. Devuelve '' si Google la aceptó, o el motivo si no se sabe.
+    .DESCRIPTION
+        Con ERROR_IF_IN_REVIEW, un cambio que ya esté en revisión hace fallar la confirmación. El
+        valor por omisión de la API cancelaría esa revisión sin preguntar.
+
+        Sin respuesta o con un 5xx no se sabe si el cambio se aplicó: no se lanza, para que quien
+        llama lo compruebe leyendo la pista.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][hashtable]$Session, [Parameter(Mandatory)][string]$EditId)
+
+    $r = Invoke-AppGoogleHttp -Method 'POST' -TimeoutSec 300 -Headers @{ Authorization = "Bearer $($Session.Token)" } `
+        -Uri "$($script:AppGoogleApi)/androidpublisher/v3/applications/$($Session.Package)/edits/${EditId}:commit?changesInReviewBehavior=ERROR_IF_IN_REVIEW"
+    if ($r.StatusCode -ge 200 -and $r.StatusCode -lt 300) { return '' }
+    $message = Get-AppGoogleErrorMessage -StatusCode $r.StatusCode -Content $r.Content -Action 'confirmar la edición' -Package $Session.Package
+    if ($r.StatusCode -eq 0 -or $r.StatusCode -ge 500) { return $message }
+    throw $message
+}
+
+function Test-AppGoogleRelease {
+    <#
+    .SYNOPSIS
+        Lee la pista de nuevo y comprueba que tiene el código de versión con el estado pedido.
+    .OUTPUTS
+        '' si lo tiene, o qué se encontró en su lugar.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][hashtable]$Session,
+        [Parameter(Mandatory)][string]$Track,
+        [Parameter(Mandatory)][long]$VersionCode,
+        [Parameter(Mandatory)][string]$Status,
+        [int]$Attempts = 4,
+        [int]$DelaySeconds = 10
+    )
+
+    $why = ''
+    foreach ($attempt in 1..$Attempts) {
+        try {
+            $target = Read-AppGoogleTracks -Session $Session | Where-Object { $_.Name -ceq $Track } | Select-Object -First 1
+            $release = $target.Releases | Where-Object { $_.Codes -contains $VersionCode } | Select-Object -First 1
+            if ($release -and $release.Status -ceq $Status) { return '' }
+            $why = if ($release) { "la pista '$Track' tiene el código $VersionCode en estado '$($release.Status)', se esperaba '$Status'" }
+                   else { "la pista '$Track' todavía no muestra el código $VersionCode" }
+        }
+        catch { $why = "no se pudo leer la pista '$Track' para buscar el código ${VersionCode}: $($_.Exception.Message)" }
+        if ($attempt -lt $Attempts) { Start-Sleep -Seconds $DelaySeconds }
+    }
+    return $why
+}
+
+function Format-AppGoogleReleases {
+    <#
+    .SYNOPSIS
+        Versiones de una pista en una línea: `1.4.1 (36) completed, 1.4.2 (37) inProgress 10 %`.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowEmptyCollection()][object[]]$Releases = @())
+
+    if ($Releases.Count -eq 0) { return '(vacía)' }
+    return (@($Releases | ForEach-Object {
+                $text = "$($_.Name) ($($_.Codes -join ', ')) $($_.Status)".Trim()
+                if ($_.Fraction) { $text += " $([Math]::Round(100 * [double]$_.Fraction, 2)) %" }
+                $text
+            }) -join ', ')
+}
+
 # ── Subida ───────────────────────────────────────────────────────────────────
 
 function Send-AppGoogleBundle {
@@ -466,6 +616,8 @@ function Send-AppGoogleBundle {
                 elseif (-not $askStatus) { $failures++ }
                 $offset = $stored
                 $askStatus = $false
+                # Todo guardado y sin respuesta final: se vuelve a preguntar, no queda qué enviar.
+                if ($offset -ge $total) { $failures++; $askStatus = $true }
                 $percent = [int][Math]::Floor(100 * $offset / $total)
                 if ($percent -ge $shown + 20) { $shown = $percent; Write-Host "  $percent %" -ForegroundColor DarkGray }
             }
