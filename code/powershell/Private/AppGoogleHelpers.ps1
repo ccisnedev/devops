@@ -10,6 +10,9 @@
 # Límite de las notas de una versión, por idioma, en caracteres Unicode (ayuda de Play Console).
 $script:AppGoogleNotesLimit = 500
 
+$script:AppGoogleApi = 'https://androidpublisher.googleapis.com'
+$script:AppGoogleScope = 'https://www.googleapis.com/auth/androidpublisher'
+
 # ── Lo local: env file, versión, paquete y notas ─────────────────────────────
 
 function Resolve-AppGoogleTarget {
@@ -142,4 +145,345 @@ function Read-AppGoogleReleaseNotes {
         throw ("Las notas de la versión en '$Path' no se pueden enviar:`n  - " + ($problems -join "`n  - "))
     }
     return $notes
+}
+
+# ── Google: identidad, API y errores ─────────────────────────────────────────
+
+function Get-AppGoogleAccessToken {
+    <#
+    .SYNOPSIS
+        Token de acceso de la cuenta de despliegue, por suplantación y sin claves en disco.
+    .DESCRIPTION
+        El alcance es solo androidpublisher. El token nunca se imprime: viaja en la cabecera
+        Authorization.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$ServiceAccount)
+
+    $r = Invoke-CloudRunGcloud -Target @{ ServiceAccount = $ServiceAccount } -NoProject -Arguments @(
+        'auth', 'print-access-token', "--scopes=$($script:AppGoogleScope)")
+    $token = ($r.Output | Out-String).Trim()
+    if ($r.ExitCode -ne 0 -or -not $token) {
+        throw ("No se pudo obtener un token de acceso de la cuenta DEPLOY_SERVICE_ACCOUNT. Revise 'gcloud auth list' y que " +
+            "su identidad tenga roles/iam.serviceAccountTokenCreator sobre esa cuenta.`n$($r.Error)").TrimEnd()
+    }
+    return $token
+}
+
+function Invoke-AppGoogleHttp {
+    <#
+    .SYNOPSIS
+        Petición HTTP que no lanza por el código de estado: @{ StatusCode; Content; Headers }.
+    .DESCRIPTION
+        Usa HttpClient y no Invoke-WebRequest porque la subida reanudable responde 308 (Resume
+        Incomplete), que Invoke-WebRequest trata como una redirección. StatusCode 0 significa
+        que no hubo respuesta; Content lleva entonces el motivo.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Method,
+        [Parameter(Mandatory)][string]$Uri,
+        [hashtable]$Headers = @{},
+        [byte[]]$Body,
+        [string]$ContentType,
+        [int]$TimeoutSec = 60
+    )
+
+    if (-not $Body) { $Body = New-Object byte[] 0 }
+    $client = $null; $request = $null; $response = $null
+    try {
+        Add-Type -AssemblyName System.Net.Http
+        $handler = New-Object System.Net.Http.HttpClientHandler
+        $handler.AllowAutoRedirect = $false
+        $client = New-Object System.Net.Http.HttpClient $handler
+        $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSec)
+        $request = New-Object System.Net.Http.HttpRequestMessage (New-Object System.Net.Http.HttpMethod $Method), $Uri
+        if ($Method -notin 'GET', 'DELETE') {
+            $request.Content = New-Object System.Net.Http.ByteArrayContent (, $Body)
+            if ($ContentType) { [void]$request.Content.Headers.TryAddWithoutValidation('Content-Type', $ContentType) }
+        }
+        foreach ($name in $Headers.Keys) {
+            if ($name -like 'Content-*') { [void]$request.Content.Headers.TryAddWithoutValidation($name, [string]$Headers[$name]) }
+            else { [void]$request.Headers.TryAddWithoutValidation($name, [string]$Headers[$name]) }
+        }
+        $response = $client.SendAsync($request).GetAwaiter().GetResult()
+        $found = @{}
+        foreach ($h in $response.Headers) { $found[$h.Key] = ($h.Value -join ',') }
+        return @{
+            StatusCode = [int]$response.StatusCode
+            Content    = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+            Headers    = $found
+        }
+    }
+    catch {
+        $inner = $_.Exception
+        while ($inner.InnerException) { $inner = $inner.InnerException }
+        return @{ StatusCode = 0; Content = $inner.Message; Headers = @{} }
+    }
+    finally { foreach ($d in $response, $request, $client) { if ($d) { $d.Dispose() } } }
+}
+
+function Get-AppGoogleErrorMessage {
+    <#
+    .SYNOPSIS
+        Mensaje para una respuesta de error: qué corregir y, al final, lo que respondió Google.
+    .DESCRIPTION
+        SERVICE_DISABLED y CHANGES_ALREADY_IN_REVIEW se reconocen por el `reason` documentado.
+        Los demás casos no tienen un código propio y se reconocen por el texto del mensaje; si
+        Google lo cambia, queda el mensaje general con el texto original.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][int]$StatusCode,
+        [AllowNull()][AllowEmptyString()][string]$Content,
+        [Parameter(Mandatory)][string]$Action,
+        [Parameter(Mandatory)][string]$Package
+    )
+
+    $detail = "$Content".Trim()
+    if ($StatusCode -eq 0) { return "No hubo respuesta de la API de Google Play al ${Action}: $detail" }
+
+    $info = $null
+    try {
+        $body = $Content | ConvertFrom-Json -ErrorAction Stop
+        if ($body.error.message) { $detail = [string]$body.error.message }
+        $info = @($body.error.details | Where-Object { $_.reason }) | Select-Object -First 1
+    }
+    catch { Write-Verbose 'El cuerpo del error no es JSON.' }
+    if ($detail.Length -gt 600) { $detail = $detail.Substring(0, 600) }
+
+    $hint = switch ($true) {
+        ($info.reason -eq 'SERVICE_DISABLED') {
+            $project = "$($info.metadata.consumer)" -replace '^projects/', ''
+            if (-not $project) { $project = '<proyecto de DEPLOY_SERVICE_ACCOUNT>' }
+            'La API de Google Play (Google Play Android Developer API) no está habilitada en el proyecto de la cuenta de servicio. ' +
+            "Habilítela y espere unos minutos: gcloud services enable androidpublisher.googleapis.com --project=$project"
+            break
+        }
+        ($info.reason -eq 'CHANGES_ALREADY_IN_REVIEW') {
+            "Google Play ya tiene cambios en revisión de '$Package' y Publish-AppGoogle no la cancela. " +
+            'Espere a que termine o cancélela en Play Console (Resumen de publicación), y repita -Apply.'
+            break
+        }
+        ($detail -match 'changesNotSentForReview') {
+            "Google no acepta enviar automáticamente a revisión los cambios de '$Package' (ocurre, por ejemplo, tras un rechazo). " +
+            'Resuélvalo en Play Console y envíe esta versión a mano.'
+            break
+        }
+        ($detail -match 'draft app') {
+            "La app '$Package' nunca se ha publicado y Google solo le acepta versiones en borrador. " +
+            'Use PLAY_RELEASE_STATUS=draft en el env file y complete la primera publicación en Play Console.'
+            break
+        }
+        ($detail -match 'version code .*already been used') {
+            'Google Play ya recibió antes un paquete con ese código de versión, aunque no esté en ninguna pista. ' +
+            'Suba el número de compilación en pubspec.yaml, compile de nuevo y repita.'
+            break
+        }
+        ($detail -match 'package not found|no application was found') {
+            "Google Play no encuentra la app '$Package'. Revise PLAY_PACKAGE_NAME. Si la app es nueva, el primer paquete se sube " +
+            'desde Play Console: la API solo conoce la app después de esa subida.'
+            break
+        }
+        ($StatusCode -eq 401) { 'Google rechazó el token de acceso de DEPLOY_SERVICE_ACCOUNT (vencido o sin el alcance androidpublisher). Repita la orden.'; break }
+        ($StatusCode -eq 403) {
+            "La cuenta DEPLOY_SERVICE_ACCOUNT no tiene acceso a '$Package'. Invítela en Play Console, Usuarios y permisos, " +
+            'con permiso para publicar en esa pista de la app.'
+            break
+        }
+        default { 'La API de Google Play rechazó la petición.' }
+    }
+    return "$hint`n  Al ${Action}: HTTP $StatusCode, $detail"
+}
+
+function Invoke-AppGoogleApi {
+    <#
+    .SYNOPSIS
+        Llama a la API sobre la app de la sesión y devuelve la respuesta. Lanza si no es 2xx.
+    .PARAMETER Session
+        @{ Package; Token }.
+    .PARAMETER Path
+        Ruta relativa a la app, con los segmentos variables ya codificados.
+    .PARAMETER Action
+        Qué se estaba haciendo, en infinitivo, para el mensaje de error.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][hashtable]$Session,
+        [Parameter(Mandatory)][string]$Method,
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Action,
+        [hashtable]$Body,
+        [int]$TimeoutSec = 60
+    )
+
+    $request = @{
+        Method     = $Method
+        Uri        = "$($script:AppGoogleApi)/androidpublisher/v3/applications/$($Session.Package)/$Path"
+        Headers    = @{ Authorization = "Bearer $($Session.Token)" }
+        TimeoutSec = $TimeoutSec
+    }
+    if ($Body) {
+        $request.Body = [Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Depth 10))
+        $request.ContentType = 'application/json; charset=utf-8'
+    }
+    $r = Invoke-AppGoogleHttp @request
+    if ($r.StatusCode -lt 200 -or $r.StatusCode -ge 300) {
+        throw (Get-AppGoogleErrorMessage -StatusCode $r.StatusCode -Content $r.Content -Action $Action -Package $Session.Package)
+    }
+    if ($r.Content) { return ($r.Content | ConvertFrom-Json) }
+}
+
+# ── Pistas y decisión ────────────────────────────────────────────────────────
+
+function ConvertFrom-AppGoogleTracks {
+    <#
+    .SYNOPSIS
+        Pistas de edits.tracks.list como @{ Name; Releases = @{ Name; Status; Codes; Fraction }[] }.
+    #>
+    [CmdletBinding()]
+    param([AllowNull()]$Response)
+
+    foreach ($track in @($Response.tracks | Where-Object { $_ })) {
+        $releases = @(foreach ($r in @($track.releases | Where-Object { $_ })) {
+                @{
+                    Name     = [string]$r.name
+                    Status   = [string]$r.status
+                    Codes    = @($r.versionCodes | Where-Object { $_ } | ForEach-Object { [long]$_ })
+                    Fraction = $r.userFraction
+                }
+            })
+        @{ Name = [string]$track.track; Releases = $releases }
+    }
+}
+
+function Get-AppGoogleDecision {
+    <#
+    .SYNOPSIS
+        Qué corresponde hacer con el código de versión según lo que ya hay en las pistas.
+    .DESCRIPTION
+        edits.tracks.list devuelve todas las pistas, también las vacías: una pista que no está
+        en la lista no existe en la app.
+    .OUTPUTS
+        @{ Action = 'publicar' | 'nada' | 'detener'; Reason = string }
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Tracks,
+        [Parameter(Mandatory)][string]$Track,
+        [Parameter(Mandatory)][long]$VersionCode,
+        [Parameter(Mandatory)][string]$Status
+    )
+
+    $target = $Tracks | Where-Object { $_.Name -ceq $Track } | Select-Object -First 1
+    if (-not $target) {
+        $names = @($Tracks | ForEach-Object { $_.Name }) -join ', '
+        return @{ Action = 'detener'; Reason = "la app no tiene una pista '$Track' (PLAY_TRACK). Pistas que informa Google Play: $names" }
+    }
+    $here = $target.Releases | Where-Object { $_.Codes -contains $VersionCode } | Select-Object -First 1
+    if ($here) {
+        $reason = "la pista '$Track' ya tiene el código de versión $VersionCode, en estado $($here.Status)"
+        if ($here.Status -cne $Status) { $reason += ". PLAY_RELEASE_STATUS pide '$Status': ese cambio se hace en Play Console" }
+        return @{ Action = 'nada'; Reason = $reason }
+    }
+    $elsewhere = @(foreach ($t in $Tracks) {
+            foreach ($r in $t.Releases) { if ($r.Codes -contains $VersionCode) { "'$($t.Name)' ($($r.Status))" } }
+        })
+    if ($elsewhere.Count -gt 0) {
+        return @{ Action = 'detener'; Reason = "el código de versión $VersionCode ya está en otra pista: $($elsewhere -join ', '). Publish-AppGoogle no promueve entre pistas; hágalo en Play Console" }
+    }
+    return @{ Action = 'publicar'; Reason = "el código de versión $VersionCode no está en ninguna pista" }
+}
+
+# ── Subida ───────────────────────────────────────────────────────────────────
+
+function Send-AppGoogleBundle {
+    <#
+    .SYNOPSIS
+        Sube el .aab a la edición con el protocolo reanudable y devuelve el recurso Bundle.
+    .DESCRIPTION
+        El archivo va por partes. Cada parte tiene su propio tiempo límite, así que una conexión
+        lenta no agota el de toda la subida y un corte cuesta como mucho una parte. Tras un
+        corte o un 5xx se espera, se pregunta al servidor cuánto guardó y se sigue desde ahí.
+        Un 4xx es definitivo y no se reintenta.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][hashtable]$Session,
+        [Parameter(Mandatory)][string]$EditId,
+        [Parameter(Mandatory)][hashtable]$Bundle,
+        # Múltiplo de 256 KiB, como exige el protocolo.
+        [int]$ChunkSize = 8MB,
+        [int]$ChunkTimeoutSec = 300,
+        [int]$MaxFailures = 5
+    )
+
+    $action = 'subir el paquete'
+    $auth = "Bearer $($Session.Token)"
+    $total = [long]$Bundle.Size
+    $start = Invoke-AppGoogleHttp -Method 'POST' -Headers @{
+        Authorization             = $auth
+        'X-Upload-Content-Type'   = 'application/octet-stream'
+        'X-Upload-Content-Length' = "$total"
+    } -Uri "$($script:AppGoogleApi)/upload/androidpublisher/v3/applications/$($Session.Package)/edits/$EditId/bundles?uploadType=resumable"
+    if ($start.StatusCode -lt 200 -or $start.StatusCode -ge 300) {
+        throw (Get-AppGoogleErrorMessage -StatusCode $start.StatusCode -Content $start.Content -Action $action -Package $Session.Package)
+    }
+    $uploadUri = $start.Headers['Location']
+    if (-not $uploadUri) { throw 'La API de Google Play no devolvió la sesión de subida (cabecera Location). No se subió nada.' }
+
+    $offset = [long]0
+    $failures = 0
+    $askStatus = $false
+    $shown = 0
+    $stream = [IO.File]::OpenRead($Bundle.Path)
+    try {
+        while ($true) {
+            $chunk = $null
+            $range = "bytes */$total"
+            if (-not $askStatus) {
+                $chunk = New-Object byte[] ([Math]::Min([long]$ChunkSize, $total - $offset))
+                [void]$stream.Seek($offset, [IO.SeekOrigin]::Begin)
+                $filled = 0
+                while ($filled -lt $chunk.Length) {
+                    $n = $stream.Read($chunk, $filled, $chunk.Length - $filled)
+                    if ($n -le 0) { throw "'$($Bundle.Path)' cambió durante la subida." }
+                    $filled += $n
+                }
+                $range = "bytes $offset-$($offset + $chunk.Length - 1)/$total"
+            }
+            $r = Invoke-AppGoogleHttp -Method 'PUT' -Uri $uploadUri -Body $chunk -ContentType 'application/octet-stream' `
+                -Headers @{ Authorization = $auth; 'Content-Range' = $range } -TimeoutSec $ChunkTimeoutSec
+
+            if ($r.StatusCode -in 200, 201) { return ($r.Content | ConvertFrom-Json) }
+            if ($r.StatusCode -eq 308) {
+                # Manda lo que el servidor dice que guardó, no lo que se envió.
+                $stored = [long]0
+                if ("$($r.Headers['Range'])" -match '(\d+)-(\d+)\s*$') { $stored = [long]$Matches[2] + 1 }
+                if ($stored -gt $offset) { $failures = 0 }
+                elseif (-not $askStatus) { $failures++ }
+                $offset = $stored
+                $askStatus = $false
+                $percent = [int][Math]::Floor(100 * $offset / $total)
+                if ($percent -ge $shown + 20) { $shown = $percent; Write-Host "  $percent %" -ForegroundColor DarkGray }
+            }
+            elseif ($r.StatusCode -eq 0 -or $r.StatusCode -ge 500) {
+                $failures++
+                $askStatus = $true
+            }
+            else {
+                throw (Get-AppGoogleErrorMessage -StatusCode $r.StatusCode -Content $r.Content -Action $action -Package $Session.Package)
+            }
+            if ($failures -gt $MaxFailures) {
+                throw ("La subida se cortó $failures veces seguidas y no avanza. Repita -Apply.`n" +
+                    (Get-AppGoogleErrorMessage -StatusCode $r.StatusCode -Content $r.Content -Action $action -Package $Session.Package))
+            }
+            if ($askStatus) {
+                Start-Sleep -Milliseconds ([int](1000 * [Math]::Pow(2, $failures - 1)) + (Get-Random -Minimum 0 -Maximum 1000))
+            }
+        }
+    }
+    finally { $stream.Dispose() }
 }
