@@ -346,6 +346,22 @@ Describe 'ConvertFrom-AppGoogleTracks y Get-AppGoogleDecision' {
         $d.Reason | Should -BeLike "*37*'beta'*inProgress*"
     }
 
+    It 'la pista ya tiene un código mayor (<Track>, <Higher> <Status>): detener y nombrar los dos' -ForEach @(
+        @{ Track = 'production'; Higher = 36; Status = 'completed' }, @{ Track = 'beta'; Higher = 37; Status = 'inProgress' }
+    ) {
+        $d = Get-AgDecision $Track 34
+        $d.Action | Should -Be 'detener'
+        $d.Reason | Should -BeLike "*'$Track'*$Higher ($Status)*mayor*34*pubspec.yaml*"
+    }
+
+    It 'un código mayor en otra pista no detiene' {
+        (Get-AgDecision 'internal' 34).Action | Should -Be 'publicar'
+    }
+
+    It 'un código menor que además está en otra pista: explica el retroceso' {
+        (Get-AgDecision 'beta' 36).Reason | Should -BeLike "*37 (inProgress)*mayor*36*"
+    }
+
     It 'la pista no existe en la app: detener y listar las que hay' {
         $d = Get-AgDecision 'qa' 38
         $d.Action | Should -Be 'detener'

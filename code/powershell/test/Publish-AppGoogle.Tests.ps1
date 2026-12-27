@@ -191,6 +191,13 @@ Describe 'Publish-AppGoogle -Plan' {
         Get-AgText | Should -BeLike "*-Apply se detendría*'beta'*"
     }
 
+    It 'si la pista ya tiene un código mayor (<Status>), informa que -Apply se detendría' -ForEach @(@{ Status = 'completed' }, @{ Status = 'draft' }) {
+        $script:play.Live['production'] = @(New-AgRelease 39 $Status)
+        { Invoke-Ag (New-AgProject) 'Plan' } | Should -Not -Throw
+        Get-AgText | Should -BeLike "*-Apply se detendría*'production'*39 ($Status)*37*"
+        Get-AgText | Should -Not -BeLike '*Hay cambios por publicar*'
+    }
+
     It 'si la pista no existe, informa las que hay' {
         Invoke-Ag (New-AgProject -Track 'qa') 'Plan'
         Get-AgText | Should -BeLike "*-Apply se detendría*'qa'*production, beta, internal*"
@@ -199,9 +206,9 @@ Describe 'Publish-AppGoogle -Plan' {
     It 'avisa si la pista tiene una versión <Status> que la publicación puede reemplazar' -ForEach @(
         @{ Status = 'inProgress' }, @{ Status = 'draft' }, @{ Status = 'halted' }
     ) {
-        $script:play.Live['production'] = @((New-AgRelease 40 $Status), (New-AgRelease 36))
+        $script:play.Live['production'] = @((New-AgRelease 36), (New-AgRelease 34 $Status))
         Invoke-Ag (New-AgProject) 'Plan'
-        Get-AgText | Should -BeLike "*reemplaza*40*$Status*"
+        Get-AgText | Should -BeLike "*reemplaza*34*$Status*"
     }
 
     It 'falla antes de llamar a Google: <Name>' -ForEach @(
@@ -290,6 +297,22 @@ Describe 'Publish-AppGoogle -Apply' {
         { Invoke-Ag (New-AgProject) 'Apply' } | Should -Throw "*'beta'*"
         $script:play.Uploads | Should -Be 0
         Test-AgUntouched
+    }
+
+    It 'si la pista ya tiene un código mayor, falla sin abrir la transacción y nombra los dos códigos' {
+        $script:play.Live['production'] = @(New-AgRelease 39)
+        { Invoke-Ag (New-AgProject) 'Apply' } | Should -Throw "No se publicó nada:*'production'*39*37*"
+        $script:play.Opened | Should -Be 1
+        $script:play.Uploads | Should -Be 0
+        $script:play.Commits | Should -Be 0
+        $script:play.Edits.Count | Should -Be 0
+    }
+
+    It 'si aparece un código mayor después del plan, no sube' {
+        $script:play.OnInsert = { param($p) if ($p.Opened -eq 2) { $p.Live['production'] = @(New-AgRelease 39) } }
+        { Invoke-Ag (New-AgProject) 'Apply' } | Should -Throw '*cambió*39*37*'
+        $script:play.Uploads | Should -Be 0
+        $script:play.Commits | Should -Be 0
     }
 
     It 'sin terminal interactiva y sin -AutoApprove falla sin subir' {
