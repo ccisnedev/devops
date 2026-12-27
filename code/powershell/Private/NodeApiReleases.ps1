@@ -240,15 +240,30 @@ function ConvertTo-NodeProcessCheck {
     script: con --eval el código no está en ningún archivo, y un --require o un argumento puede
     cargar uno de otro release. Lo que no se puede verificar es un fallo: se rechaza, no se
     interpreta.
+
+    Tampoco se interpreta una salida que no está completa: si el sondeo terminó con un código
+    distinto de 0 (255 es ssh que no conectó o se cortó) o falta su marca de fin PROBE:end,
+    podría faltar justo el proceso que corre desde otro release. ExitCode es el de ssh.
     #>
     [CmdletBinding()]
     param(
         [AllowNull()][AllowEmptyCollection()][string[]]$Lines,
+        [Parameter(Mandatory)][int]$ExitCode,
         [Parameter(Mandatory)][string]$Release,
         [Parameter(Mandatory)][string]$ProcessManager
     )
 
+    # Lo que respondió un sondeo que falló no se repite: puede traer datos del servidor.
+    if ($ExitCode -eq 255) {
+        return [pscustomobject]@{ Level = 'error'; Text = "ssh no pudo conectar para el sondeo de procesos, o la conexión se cortó (código 255)" }
+    }
+    if ($ExitCode -ne 0) {
+        return [pscustomobject]@{ Level = 'error'; Text = "el sondeo de procesos terminó con código ${ExitCode}: su salida no está completa" }
+    }
     $all = @($Lines | ForEach-Object { "$_".TrimEnd("`r") })
+    if ($all -notcontains 'PROBE:end') {
+        return [pscustomobject]@{ Level = 'error'; Text = "la salida del sondeo de procesos llegó incompleta: le falta su marca de fin" }
+    }
     if ($all -contains 'PM:unavailable') {
         return [pscustomobject]@{ Level = 'error'; Text = "no se encontró $ProcessManager en el servidor para comprobar desde qué release corren los procesos" }
     }
@@ -380,8 +395,8 @@ function Invoke-NodeApiActivation {
         '__NAME__'            = $cfg.Name
         '__PROCESS_MANAGER__' = $cfg.ProcessManager
     }
-    $lines = Invoke-RemoteScriptCapture -ScriptContent $probe @sshArgs -ScriptPrefix 'psdevops_procs_nodeapi_'
-    $procs = ConvertTo-NodeProcessCheck -Lines $lines -Release $Release -ProcessManager $cfg.ProcessManager
+    $run = Invoke-RemoteScriptCapture -ScriptContent $probe @sshArgs -ScriptPrefix 'psdevops_procs_nodeapi_' -WithExitCode
+    $procs = ConvertTo-NodeProcessCheck -Lines $run.Lines -ExitCode $run.ExitCode -Release $Release -ProcessManager $cfg.ProcessManager
     if ($procs.Level -ne 'ok') { return $procs }
 
     return [pscustomobject]@{ Level = 'ok'; Text = "$($hc.Url) responde y $($procs.Text)" }

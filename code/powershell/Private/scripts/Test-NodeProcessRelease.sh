@@ -49,6 +49,9 @@
 #       desde releases/ (v1.0.2/dist/server.js).
 #   PM:unavailable                    no se encontró pm2 ni systemctl
 #   PM:unreadable                     pm2 no devolvió una lista que se pueda leer
+#   PROBE:end                         la última línea, solo si el sondeo terminó con 0
+# Sin PROBE:end, o con un código distinto de 0, la salida no está completa: PowerShell no la
+# interpreta, la verificación falla (ConvertTo-NodeProcessCheck).
 #
 # Variables reemplazadas por PowerShell:
 #   __APP_DIR__         : carpeta de la app (ej: /opt/app/<name>)
@@ -58,6 +61,9 @@
 # Igual que Manage-NodeProcess.sh: pm2 y node pueden venir de nvm.
 export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" 2>/dev/null || true
+
+# La marca de fin la escribe solo esta shell, al salir con 0 (los subshells no heredan el trap).
+trap 'rc=$?; [ "$rc" -eq 0 ] && echo "PROBE:end"; exit "$rc"' EXIT
 
 APP_DIR="__APP_DIR__"
 NAME="__NAME__"

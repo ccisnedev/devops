@@ -32,6 +32,8 @@ contra un contenedor con sshd, node y pm2, desplegando como un usuario sin sudo.
   Q. Si otra operación mueve current antes de la vuelta automática, el error dice a qué apunta.
   R. Si la vuelta automática no puede mover current (el release de origen quedó incompleto u
      otra operación tiene el bloqueo), el error dice a qué apunta, según el servidor.
+  S. Un sondeo de procesos que termina con un código distinto de 0, o sin su marca de fin, es un
+     fallo aunque lo que imprimió diga que todo está bien: vuelta automática.
   N. Con systemd, el sondeo de procesos lee el directorio y el script del MainPID por separado.
 
 Los casos K, L, Q y R ocurren dentro de un mismo -Apply: Invoke-RemoteScript del módulo se envuelve
@@ -115,7 +117,22 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP
             if ($step -and $ScriptPrefix -like 'psdevops_switch_*') { $global:MacssBeforeSwitch = $null; & $step }
             & $script:MacssRealInvokeRemoteScript @PSBoundParameters
         }
+        # Igual con el sondeo de procesos: si hay líneas en $global:MacssProbeTail, el siguiente
+        # Test-NodeProcessRelease.sh las corre al final, una vez.
+        $script:MacssRealInvokeRemoteScriptCapture = ${function:Invoke-RemoteScriptCapture}
+        Set-Item -Path function:script:Invoke-RemoteScriptCapture -Value {
+            [CmdletBinding()]
+            param([string]$ScriptContent, [string]$User, [string]$IP, [int]$Port, [string]$KeyPath,
+                [string]$ScriptPrefix = 'psdevops_probe_', [switch]$WithExitCode)
+            $tail = $global:MacssProbeTail
+            if ($tail -and $ScriptPrefix -like 'psdevops_procs_*') {
+                $global:MacssProbeTail = $null
+                $PSBoundParameters['ScriptContent'] = $ScriptContent + "`n" + $tail + "`n"
+            }
+            & $script:MacssRealInvokeRemoteScriptCapture @PSBoundParameters
+        }
     }
+    $global:MacssProbeTail = $null
 
     # ── Proyecto: una API sin build que dice qué release corre ──────────────
     # Lee su .env como lo haría dotenv (pm2 con ecosystem no lo carga) y no pisa un PORT ya puesto.
@@ -546,6 +563,22 @@ rm -rf -- "${APPDIR:?}/releases/${OTHER:?}"
         Reset-ToR1
         Check (((Current) -eq $r1) -and ((Get-LiveRelease) -eq $r1)) 'arreglado, vuelve a r1 y verifica'
 
+        # ── S. Un sondeo de procesos que no terminó bien ────────────────────
+        Write-Host "==> S. El sondeo de procesos falla o llega incompleto: vuelta automática" -ForegroundColor Cyan
+        # El destino arranca y sus procesos corren desde él: lo único que falla es el sondeo. Con
+        # 'exit 3' al final ya imprimió todo lo que tenía; con 'trap - EXIT' termina con 0 sin su
+        # marca de fin. Ninguno de los dos es un verde.
+        foreach ($c in @(@{ Tail = 'exit 3'; Want = 'el sondeo de procesos terminó con código 3' },
+                         @{ Tail = 'trap - EXIT'; Want = 'incompleta' })) {
+            Reset-ToR1
+            $global:MacssProbeTail = $c.Tail
+            try { $err = Invoke-Rollback $r2 } finally { $global:MacssProbeTail = $null }
+            Write-Host "    $err" -ForegroundColor DarkGray
+            Check ($err -match [regex]::Escape($c.Want)) "[$($c.Tail)] el error dice que el sondeo no terminó bien"
+            Check ($err -match "Se volvió a $([regex]::Escape($r1)).*reiniciado y verificado") "[$($c.Tail)] vuelve al release en que estaba, verificado"
+            Check ((Current) -eq $r1) "[$($c.Tail)] current quedó en r1"
+        }
+
         # ── N. systemd: el MainPID ──────────────────────────────────────────
         Write-Host "==> N. El sondeo de procesos con systemd" -ForegroundColor Cyan
         # Sin systemd en el contenedor: un systemctl que solo responde el MainPID, de un node que
@@ -575,7 +608,7 @@ catch {
 finally {
     Write-Host "==> Limpieza..." -ForegroundColor DarkGray
     if ($userProfilePrevio) { $env:USERPROFILE = $userProfilePrevio }
-    Remove-Variable -Name MacssBeforeSwitch -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name MacssBeforeSwitch, MacssProbeTail -Scope Global -ErrorAction SilentlyContinue
     docker rm -f $CONTAINER 2>$null | Out-Null
     & ssh-keygen -R $HOSTKEY 2>$null | Out-Null
     Remove-Module macss-devops -ErrorAction SilentlyContinue

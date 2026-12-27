@@ -22,6 +22,9 @@
 #  10. node -r <archivo de r2> <script>: el script es el de r1 y la ruta es la de r2
 #  11. node --title <valor> <script>: una opción con valor no se toma por el script
 #  12. NODE_OPTIONS=--import=data:...: el arranque dice '--import data:'
+# La marca de fin (los dos):
+#  13. un sondeo que termina bien sale con 0 y su última línea es PROBE:end
+#  14. uno que termina con otro código (exit 3, o un comando que falla al final) no la escribe
 #
 # Uso: bash TestNodeProcessReleaseStart.container.test.sh [ruta-a-Private/scripts]
 # Requiere: docker.
@@ -46,10 +49,20 @@ for R in r1 r2; do
 done
 ln -sfn "$REL/r1" "$APP/current"
 
-probe() { # $1 pm2|systemd -> la línea PROC: de demo
+probe_script() { # $1 pm2|systemd -> /tmp/probe.sh
     sed -e "s#__APP_DIR__#$APP#g" -e "s/__NAME__/demo/g" -e "s/__PROCESS_MANAGER__/$1/g" \
         /scripts/Test-NodeProcessRelease.sh > /tmp/probe.sh
+}
+probe() { # $1 pm2|systemd -> la línea PROC: de demo
+    probe_script "$1"
     bash /tmp/probe.sh | grep '^PROC:demo' || true
+}
+ending() { # $1 pm2|systemd [$2 línea al final del sondeo] -> "<código> <última línea>"
+    local out rc
+    probe_script "$1"
+    if [ -n "${2:-}" ]; then echo "$2" >> /tmp/probe.sh; fi
+    out="$(bash /tmp/probe.sh 2>/dev/null)"; rc=$?
+    echo "$rc ${out##*$'\n'}"
 }
 FAILS=0
 T=$'\t'
@@ -72,6 +85,9 @@ PID='[1-9][0-9]*'
 echo "==> pm2"
 start_pm2 '{}'
 check "1. el arranque del despliegue: nada que señalar" "$(probe pm2)" "^PROC:demo${T}${PID}${T}r1${T}r1${T}-\$"
+check "13a. pm2: termina con 0 y PROBE:end al final" "$(ending pm2)" '^0 PROBE:end$'
+check "14a. pm2: con exit 3 al final, sin PROBE:end" "$(ending pm2 'exit 3')" '^3 PROC:demo'
+check "14b. pm2: con un comando que falla al final, sin PROBE:end" "$(ending pm2 'false')" '^1 PROC:demo'
 
 start_pm2 '{"interpreter_args":["--eval","require(\"/opt/app/demo/releases/r2/server.js\")"]}'
 check "2a. interpreter_args --eval: el arranque dice --eval" "$(probe pm2)" "^PROC:demo${T}${PID}${T}r1${T}r1${T}--eval(${T}|\$)"
@@ -117,6 +133,7 @@ start_unit() { # el proceso que sería el MainPID, con cwd en r1; argumentos: lo
 }
 start_unit node "$REL/r1/server.js"
 check "8. node <script>: nada que señalar" "$(probe systemd)" "^PROC:demo${T}${PID}${T}r1${T}r1${T}-\$"
+check "13b. systemd: termina con 0 y PROBE:end al final" "$(ending systemd)" '^0 PROBE:end$'
 start_unit node --eval "require('$REL/r2/server.js')"
 check "9. node --eval: el arranque dice --eval" "$(probe systemd)" "^PROC:demo${T}${PID}${T}r1${T}[^${T}]*${T}--eval(${T}|\$)"
 start_unit node -r "$REL/r2/hook.js" "$REL/r1/server.js"
