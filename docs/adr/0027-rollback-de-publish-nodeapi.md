@@ -112,6 +112,12 @@ eso van en un registro aparte y no en una sección más de ADR 0026, que queda c
      y sigue la vuelta automática. Una ruta de script que pasa por `current` se resuelve al
      sondear y no al arrancar; lo que ata el proceso a su arranque es el directorio, que ya se
      comprueba.
+
+     Lo que dice el sondeo solo cuenta si llegó completo: termina con 0 y su última línea es la
+     marca `PROBE:end`. Un código distinto de 0 (255 es ssh que no conectó o se cortó) o una
+     salida sin la marca es un fallo, y sigue la vuelta automática: a una lista cortada le puede
+     faltar justo el proceso que corre desde otro release. El error dice el código, no lo que
+     respondió el servidor.
 7. **Si no verifica**, `current` vuelve al release en que estaba (acción `revert`), se reinicia
    por el mismo camino y se verifica de nuevo. El error dice por qué falló el destino y si el
    release de origen quedó corriendo y verificado. Si la vuelta tampoco verifica, o no se pudo
@@ -142,8 +148,15 @@ eso van en un registro aparte y no en una sección más de ADR 0026, que queda c
   nombres de claves, puerto, ecosystem). Todo sale en un solo sondeo.
 - `Test-NodeProcessRelease.sh` informa, por cada proceso de la app, el release de su directorio,
   el de su script, la opción de arranque que impide verificarlo (si hay una) y las rutas de sus
-  argumentos que caen en otro release. `ConvertTo-NodeProcessCheck` exige que el directorio y el
-  script sean el destino, que no haya esa opción y que ninguna ruta sea de otro release.
+  argumentos que caen en otro release, y termina con `PROBE:end` (lo escribe un trap de `EXIT`
+  solo si sale con 0). `ConvertTo-NodeProcessCheck` exige primero que el sondeo haya salido con 0
+  y con la marca: lo corre `Invoke-RemoteScriptCapture -WithExitCode`, que devuelve también el
+  código de ssh (sin esa opción, los demás sondeos reciben solo las líneas, como antes). Después
+  exige que el directorio y el script sean el destino, que no haya esa opción y que ninguna ruta
+  sea de otro release.
+- `Switch-Release.sh` informa a qué apunta `current` en toda salida con error (`CURRENT:` con el
+  release, `notlink`, `none` o `unreadable`) con un trap de `EXIT` que va antes del bloqueo;
+  `Invoke-ReleaseCommand` lo usa tanto al ir como al volver.
 - El `PORT` que vio el plan viaja a `Switch-Release.sh` como `__EXPECTED_PORT__`: lo devuelve
   el bloque del plan (`SwitchPlaceholders`) e `Invoke-ReleaseCommand` lo pasa solo al cambio
   hacia el destino. `macss_release_check` lo exige cuando está.

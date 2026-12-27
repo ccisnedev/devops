@@ -63,7 +63,13 @@ Esta decisión define el flujo común a todos esos cmdlets y lo implementa prime
    en un despliegue. Si no verifica, `current` vuelve al release en que estaba (acción `revert`
    en el historial) y el comando falla diciéndolo. Si también falla la vuelta, el error dice en
    qué estado quedó y da los comandos manuales: el del symlink y, si la app tiene un proceso, el
-   del reinicio.
+   del reinicio. El estado es el que informa el servidor: toda salida con error del script que
+   mueve `current` dice a qué apunta, que ya no es un symlink, que no existe o que no se pudo
+   leer. Lo lee sin el bloqueo, así que lo dice también cuando otra operación lo tiene. Solo si
+   el script no llegó a correr (ssh no conectó) el error dice dónde puede estar. Los comandos
+   manuales se pegan tal cual en pwsh 7 y en Windows PowerShell 5.1: nunca llevan una comilla
+   doble, porque 5.1 no la escapa al pasarle el argumento a `ssh.exe`. Un valor que la tiene va a
+   bash como `$'...'` con `\x22`, así que la shell del usuario de despliegue tiene que ser bash.
 9. **Lo propio de cada tipo de app** lo pone cada cmdlet: qué archivos hacen completo un
    release, qué hay que reiniciar y cómo se verifica.
    - `Publish-StaticWeb`: completo = `index.html` y `macss-release.json` que declara ese
