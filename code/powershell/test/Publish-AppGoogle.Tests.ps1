@@ -156,6 +156,11 @@ Describe 'Publish-AppGoogle -Plan' {
         Test-AgUntouched
     }
 
+    It 'muestra el nombre que tendrá la versión en Play Console, como los creados a mano' {
+        Invoke-Ag (New-AgProject) 'Plan'
+        Get-AgText | Should -BeLike '*Nombre:*37 (1.4.2)*Play Console*'
+    }
+
     It 'no imprime el token ni la cuenta' {
         Invoke-Ag (New-AgProject) 'Plan'
         Get-AgText | Should -Not -BeLike '*tok-secreto*'
@@ -240,6 +245,7 @@ Describe 'Publish-AppGoogle -Apply' {
         $r.Count | Should -Be 1
         $r[0].versionCodes | Should -Be @('37')
         $r[0].versionCodes[0] | Should -BeOfType [string]
+        $r[0].name | Should -BeExactly '37 (1.4.2)'
         $r[0].status | Should -BeExactly 'completed'
         @($r[0].releaseNotes).Count | Should -Be 1
         $r[0].releaseNotes[0].language | Should -Be 'es-419'
@@ -251,6 +257,7 @@ Describe 'Publish-AppGoogle -Apply' {
     It 'con draft y sin notas envía un borrador sin releaseNotes' {
         Invoke-Ag (New-AgProject -Extra 'PLAY_RELEASE_STATUS=draft') 'Apply'
         $r = @($script:play.Track.releases)[0]
+        $r.name | Should -BeExactly '37 (1.4.2)'
         $r.status | Should -BeExactly 'draft'
         $r.PSObject.Properties.Name | Should -Not -Contain 'releaseNotes'
         Get-AgText | Should -BeLike '*estado draft*'
