@@ -373,7 +373,7 @@ Describe 'Send-AppGoogleBundle' {
                     [long]$m.Groups[1].Value | Should -Be $script:up.Stored.Length
                     $n = if ($fault) { $fault.StoreFirst } else { $Body.Length }
                     $script:up.Stored.Write($Body, 0, $n)
-                    if ($fault -and $fault.Code) { return @{ StatusCode = $fault.Code; Content = ''; Headers = @{} } }
+                    if ($fault -and $fault.Code) { return @{ StatusCode = $fault.Code; Content = ''; Headers = @{ Range = "bytes=0-$($script:up.Stored.Length - 1)" } } }
                     $total = [long]$m.Groups[3].Value
                 }
                 else { $total = [long]($Headers['Content-Range'] -replace '^bytes \*/', '') }
@@ -437,6 +437,12 @@ Describe 'Send-AppGoogleBundle' {
         Set-AgUpload @{ 3 = @{ Code = 0; StoreFirst = 75712 } }
         (Send-Ag).versionCode | Should -Be 37
         Test-AgStored
+    }
+
+    It 'si el servidor dice que lo guardó todo pero no termina, consulta el estado y no envía partes vacías' {
+        Set-AgUpload @{ 3 = @{ Code = 308; StoreFirst = 75712 } }
+        (Send-Ag).versionCode | Should -Be 37
+        $script:up.Requests[-1].Headers['Content-Range'] | Should -Be 'bytes */600000'
     }
 
     It 'se rinde tras varios cortes seguidos, sin reintentar para siempre' {
