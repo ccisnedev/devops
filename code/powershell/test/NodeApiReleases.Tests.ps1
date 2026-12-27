@@ -33,9 +33,12 @@ BeforeAll {
     function Rows($list, $target = 'v1.0.1+aaa1111') {
         (Get-NodeApiRollbackDetails -List $list -Target $target -Config $script:Cfg)
     }
-    # Un sondeo de procesos que terminó bien: sus líneas, la marca de fin y código 0.
-    function Invoke-ProcCheck([string[]]$Lines, [string]$Release, [string]$ProcessManager) {
-        ConvertTo-NodeProcessCheck -Lines (@($Lines) + 'PROBE:end') -ExitCode 0 -Release $Release -ProcessManager $ProcessManager
+    # Un sondeo de procesos que terminó bien: sus líneas, quién escucha en el puerto (por defecto,
+    # el pid 101 de la app), la marca de fin y código 0.
+    function Invoke-ProcCheck([string[]]$Lines, [string]$Release, [string]$ProcessManager,
+                              [string[]]$Listen = @("LISTEN:101`tapp`tnode")) {
+        ConvertTo-NodeProcessCheck -Lines (@($Lines) + @($Listen) + 'PROBE:end') -ExitCode 0 -Release $Release `
+            -ProcessManager $ProcessManager -Port '3000'
     }
     # Lo que devuelve Healthcheck.sh con el cuerpo de la respuesta (health.releaseField).
     function New-HealthLines([string]$Body) {
@@ -258,6 +261,7 @@ Describe 'Get-NodeApiRollbackDetails' {
         $d = Rows (New-NodeList)
         $d.Actions[0] | Should -Match 'pm2 delete \+ start desde current \+ save'
         $d.Actions[2] | Should -Match 'releases/v1\.0\.1\+aaa1111'
+        $d.Actions[2] | Should -Match 'el puerto 3000 lo atiende uno de ellos'
         $sys = Get-NodeApiRollbackDetails -List (New-NodeList) -Target 'v1.0.1+aaa1111' -Config ([pscustomobject]@{
             Name = 'api'; ProcessManager = 'systemd'; HealthRetries = 6; HealthInterval = 3; BasePath = '' })
         $sys.Actions[0] | Should -Match 'systemctl restart api'
@@ -288,70 +292,126 @@ Describe 'Get-NodeApiRollbackDetails' {
 }
 
 Describe 'ConvertTo-NodeProcessCheck' {
-    # PROC:<nombre>\t<pid>\t<release de su directorio>\t<release de su script>\t<arranque>
-    It 'verifica si todos los procesos corren desde el release, directorio y script' {
-        $r = Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv1`t-", "PROC:api-worker`t102`tv1`tv1`t-") -Release 'v1' -ProcessManager 'pm2'
+    # PROC:<nombre>\t<pid>\t<release de su directorio>\t<release de su script>\t<arranque>\t<modo>
+    # LISTEN:<pid>\t<app|child|pm2|other>\t<comando> | LISTEN:? | LISTEN:none
+    It 'verifica si todos los procesos corren desde el release, directorio y script, y uno atiende el puerto' {
+        $r = Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv1`t-`tfork", "PROC:api-worker`t102`tv1`tv1`t-`tfork") -Release 'v1' -ProcessManager 'pm2'
         $r.Level | Should -Be 'ok'
-        $r.Text | Should -Be '2 proceso(s) corriendo desde releases/v1 (api, api-worker)'
+        $r.Text | Should -Be '2 proceso(s) corriendo desde releases/v1 (api, api-worker); el puerto 3000 lo atiende api (pid 101)'
     }
 
     It 'un proceso que sigue en otro release es un fallo, aunque el resto esté bien' {
-        $r = Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv1`t-", "PROC:api-worker`t99`tv2`tv2`t-") -Release 'v1' -ProcessManager 'pm2'
+        $r = Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv1`t-`tfork", "PROC:api-worker`t99`tv2`tv2`t-`tfork") -Release 'v1' -ProcessManager 'pm2'
         $r.Level | Should -Be 'error'
         $r.Text | Should -Match 'api-worker \(pid 99\) corre desde releases/v2'
     }
 
     It 'un proceso cuyo script viene de otro release es un fallo, aunque su directorio sea el del destino (F1)' {
-        $r = Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv2`t-") -Release 'v1' -ProcessManager 'pm2'
+        $r = Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv2`t-`tfork") -Release 'v1' -ProcessManager 'pm2'
         $r.Level | Should -Be 'error'
         $r.Text | Should -Match 'api \(pid 101\).*su script viene de releases/v2'
     }
 
     It 'un script fuera de releases/ o que no se puede leer también es un fallo (F1)' {
-        (Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`t!/srv/old/server.js`t-") -Release 'v1' -ProcessManager 'pm2').Text |
+        (Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`t!/srv/old/server.js`t-`tfork") -Release 'v1' -ProcessManager 'pm2').Text |
             Should -Match 'api \(pid 101\).*su script está fuera de releases/: /srv/old/server\.js'
-        (Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`t?`t-") -Release 'v1' -ProcessManager 'systemd').Text |
+        (Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`t?`t-`t-") -Release 'v1' -ProcessManager 'systemd').Text |
             Should -Match 'api \(pid 101\).*no se pudo leer qué script ejecuta'
     }
 
     It 'sin procesos, detenidos, fuera de releases/ o ilegibles: fallo' {
         (Invoke-ProcCheck -Lines @() -Release 'v1' -ProcessManager 'pm2').Text | Should -Match 'no hay procesos'
-        (Invoke-ProcCheck -Lines @("PROC:api`t0`t-`t-`t-") -Release 'v1' -ProcessManager 'pm2').Text | Should -Match 'api no está corriendo'
-        (Invoke-ProcCheck -Lines @("PROC:api`t5`t!/srv/old`t!/srv/old/server.js`t-") -Release 'v1' -ProcessManager 'pm2').Text | Should -Match 'corre desde /srv/old'
-        (Invoke-ProcCheck -Lines @("PROC:api`t5`t?`t?`t-") -Release 'v1' -ProcessManager 'systemd').Text | Should -Match 'no se pudo leer'
+        (Invoke-ProcCheck -Lines @("PROC:api`t0`t-`t-`t-`t-") -Release 'v1' -ProcessManager 'pm2').Text | Should -Match 'api no está corriendo'
+        (Invoke-ProcCheck -Lines @("PROC:api`t5`t!/srv/old`t!/srv/old/server.js`t-`tfork") -Release 'v1' -ProcessManager 'pm2').Text | Should -Match 'corre desde /srv/old'
+        (Invoke-ProcCheck -Lines @("PROC:api`t5`t?`t?`t-`t-") -Release 'v1' -ProcessManager 'systemd').Text | Should -Match 'no se pudo leer'
         (Invoke-ProcCheck -Lines @('PM:unavailable') -Release 'v1' -ProcessManager 'pm2').Level | Should -Be 'error'
         (Invoke-ProcCheck -Lines @('PM:ecosystem') -Release 'v1' -ProcessManager 'pm2').Text | Should -Match 'no se pudo leer el ecosystem'
     }
 
     It 'un arranque con código en línea no se puede verificar: fallo que nombra la opción (V2-F1)' {
         foreach ($flag in '--eval', '-p', '--run', '- (stdin)') {
-            $r = Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv1`t$flag") -Release 'v1' -ProcessManager 'pm2'
+            $r = Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv1`t$flag`tfork") -Release 'v1' -ProcessManager 'pm2'
             $r.Level | Should -Be 'error'
             $r.Text | Should -Match ("api \(pid 101\) arranca con " + [regex]::Escape($flag) + ':.*no sale de un archivo')
         }
     }
 
     It 'un arranque que no se pudo leer, o una línea sin ese campo, es un fallo (V2-F1)' {
-        (Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv1`t?") -Release 'v1' -ProcessManager 'systemd').Text |
+        (Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv1`t?`t-") -Release 'v1' -ProcessManager 'systemd').Text |
             Should -Match 'api \(pid 101\): no se pudo leer con qué opciones arrancó'
         (Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv1") -Release 'v1' -ProcessManager 'pm2').Level | Should -Be 'error'
     }
 
     It 'el directorio de otro release se informa primero' {
-        (Invoke-ProcCheck -Lines @("PROC:api`t101`tv2`tv2`t--eval") -Release 'v1' -ProcessManager 'pm2').Text |
+        (Invoke-ProcCheck -Lines @("PROC:api`t101`tv2`tv2`t--eval`tfork") -Release 'v1' -ProcessManager 'pm2').Text |
             Should -Match 'api \(pid 101\) corre desde releases/v2$'
+    }
+
+    # Quién atiende el puerto del healthcheck (H6): el healthcheck no dice qué proceso respondió.
+    It 'otro proceso en el puerto es un fallo que lo nombra, aunque los procesos de la app estén bien' {
+        foreach ($pm in 'pm2', 'systemd') {
+            $r = Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv1`t-`tfork") -Release 'v1' -ProcessManager $pm -Listen @("LISTEN:9960`tother`tnode")
+            $r.Level | Should -Be 'error'
+            $r.Text | Should -Be 'el puerto 3000 lo atiende el pid 9960 (node), que no es de la app'
+        }
+        # Uno de la app y otro que no (dos sockets, p. ej. con SO_REUSEPORT): también.
+        $r = Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv1`t-`tfork") -Release 'v1' -ProcessManager 'pm2' -Listen @("LISTEN:101`tapp`tnode", "LISTEN:9960`tother`tnode")
+        $r.Level | Should -Be 'error'
+        $r.Text | Should -Match 'pid 9960'
+    }
+
+    It 'si no se puede saber quién atiende el puerto, o nadie lo atiende, es un fallo' {
+        $p = @("PROC:api`t101`tv1`tv1`t-`tfork")
+        (Invoke-ProcCheck -Lines $p -Release 'v1' -ProcessManager 'pm2' -Listen @('LISTEN:?')).Text |
+            Should -Match 'no se pudo identificar qué proceso escucha en el puerto 3000'
+        (Invoke-ProcCheck -Lines $p -Release 'v1' -ProcessManager 'pm2' -Listen @('LISTEN:none')).Text |
+            Should -Match 'ningún proceso escucha en el puerto 3000'
+        (Invoke-ProcCheck -Lines $p -Release 'v1' -ProcessManager 'pm2' -Listen @()).Level | Should -Be 'error'
+    }
+
+    It 'systemd: el MainPID o un descendiente suyo atienden el puerto' {
+        $p = @("PROC:api`t101`tv1`tv1`t-`t-")
+        (Invoke-ProcCheck -Lines $p -Release 'v1' -ProcessManager 'systemd').Level | Should -Be 'ok'
+        $r = Invoke-ProcCheck -Lines $p -Release 'v1' -ProcessManager 'systemd' -Listen @("LISTEN:202`tchild`tnode")
+        $r.Level | Should -Be 'ok'
+        $r.Text | Should -Match 'el puerto 3000 lo atiende el pid 202 \(node\), hijo de api'
+    }
+
+    It 'pm2 en modo fork: tiene que atenderlo un proceso de la app, no un hijo ni el daemon' {
+        $p = @("PROC:api`t101`tv1`tv1`t-`tfork")
+        $r = Invoke-ProcCheck -Lines $p -Release 'v1' -ProcessManager 'pm2' -Listen @("LISTEN:202`tchild`tnode")
+        $r.Level | Should -Be 'error'
+        $r.Text | Should -Match 'hijo de un proceso de la app: con pm2 tiene que atenderlo el proceso mismo'
+        $r = Invoke-ProcCheck -Lines $p -Release 'v1' -ProcessManager 'pm2' -Listen @("LISTEN:50`tpm2`tPM2 v7.1.4: God")
+        $r.Level | Should -Be 'error'
+        $r.Text | Should -Match 'el daemon de pm2 \(pid 50\), pero ningún proceso de la app corre en modo cluster'
+    }
+
+    It 'pm2 en modo cluster: el daemon tiene el socket, y vale si los workers de la app pasan' {
+        $p = @("PROC:api`t101`tv1`tv1`t-`tcluster", "PROC:api`t102`tv1`tv1`t-`tcluster")
+        $r = Invoke-ProcCheck -Lines $p -Release 'v1' -ProcessManager 'pm2' -Listen @("LISTEN:50`tpm2`tPM2 v7.1.4: God")
+        $r.Level | Should -Be 'ok'
+        $r.Text | Should -Match 'el puerto 3000 lo atiende el daemon de pm2 \(modo cluster\)'
+        # Un worker que no pasa sigue siendo un fallo.
+        (Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv1`t-`tcluster", "PROC:api`t102`tv2`tv2`t-`tcluster") -Release 'v1' -ProcessManager 'pm2' `
+            -Listen @("LISTEN:50`tpm2`tPM2 v7.1.4: God")).Level | Should -Be 'error'
+    }
+
+    It 'del comando del proceso que escucha solo sale una línea corta' {
+        $r = Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv1`t-`tfork") -Release 'v1' -ProcessManager 'pm2' -Listen @("LISTEN:9`tother`t$('x' * 300)")
+        $r.Text.Length | Should -BeLessThan 200
     }
 
     # Lo que dice un sondeo que no terminó bien no se interpreta: puede faltar justo el proceso
     # que corre desde otro release.
     It 'un sondeo que terminó con un código distinto de 0 es un fallo, aunque sus líneas digan que todo está bien' {
-        $r = ConvertTo-NodeProcessCheck -Lines @("PROC:api`t101`tv1`tv1`t-", 'PROBE:end') -ExitCode 3 -Release 'v1' -ProcessManager 'pm2'
+        $r = ConvertTo-NodeProcessCheck -Lines @("PROC:api`t101`tv1`tv1`t-`tfork", "LISTEN:101`tapp`tnode", 'PROBE:end') -ExitCode 3 -Release 'v1' -ProcessManager 'pm2' -Port '3000'
         $r.Level | Should -Be 'error'
         $r.Text | Should -Match 'el sondeo de procesos terminó con código 3'
     }
 
     It 'ssh que no conecta o se corta (255) es un fallo que lo dice, sin repetir lo que respondió' {
-        $r = ConvertTo-NodeProcessCheck -Lines @('ssh: connect to host 192.0.2.10 port 22: Connection refused') -ExitCode 255 -Release 'v1' -ProcessManager 'pm2'
+        $r = ConvertTo-NodeProcessCheck -Lines @('ssh: connect to host 192.0.2.10 port 22: Connection refused') -ExitCode 255 -Release 'v1' -ProcessManager 'pm2' -Port '3000'
         $r.Level | Should -Be 'error'
         $r.Text | Should -Match 'ssh'
         $r.Text | Should -Match '255'
@@ -359,8 +419,8 @@ Describe 'ConvertTo-NodeProcessCheck' {
     }
 
     It 'una salida vacía o sin la marca de fin es un fallo: llegó incompleta' {
-        foreach ($lines in @(@(), @("PROC:api`t101`tv1`tv1`t-"), @('PM:unavailable'))) {
-            $r = ConvertTo-NodeProcessCheck -Lines $lines -ExitCode 0 -Release 'v1' -ProcessManager 'pm2'
+        foreach ($lines in @(@(), @("PROC:api`t101`tv1`tv1`t-`tfork", "LISTEN:101`tapp`tnode"), @('PM:unavailable'))) {
+            $r = ConvertTo-NodeProcessCheck -Lines $lines -ExitCode 0 -Release 'v1' -ProcessManager 'pm2' -Port '3000'
             $r.Level | Should -Be 'error'
             $r.Text | Should -Match 'incompleta'
         }
@@ -381,11 +441,21 @@ Describe 'Invoke-NodeApiActivation' {
         Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = @('OK - Servidor respondiendo correctamente'); ExitCode = 0 } } -ParameterFilter { $ScriptPrefix -eq 'psdevops_health_nodeapi_' }
         foreach ($case in @(@{ Code = 255; Level = 'error' }, @{ Code = 0; Level = 'ok' })) {
             $script:probeCode = $case.Code
-            Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = @("PROC:api`t101`tv1`tv1`t-", 'PROBE:end'); ExitCode = $script:probeCode } } -ParameterFilter { $WithExitCode -and $ScriptPrefix -eq 'psdevops_procs_nodeapi_' }
+            Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = @("PROC:api`t101`tv1`tv1`t-`tfork", "LISTEN:101`tapp`tnode", 'PROBE:end'); ExitCode = $script:probeCode } } -ParameterFilter { $WithExitCode -and $ScriptPrefix -eq 'psdevops_procs_nodeapi_' }
             $r = Invoke-NodeApiActivation -Release 'v1' -Info $script:Info -Context $script:Ctx 6>$null
             $r.Level | Should -Be $case.Level
         }
         Should -Invoke Invoke-RemoteScriptCapture -ParameterFilter { $WithExitCode -and $ScriptPrefix -eq 'psdevops_procs_nodeapi_' } -Times 2 -Exactly
+    }
+
+    It 'le pasa al sondeo el puerto del release, para saber quién lo atiende' {
+        Mock Invoke-RemoteScript { 0 }
+        Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = @('OK'); ExitCode = 0 } } -ParameterFilter { $ScriptPrefix -eq 'psdevops_health_nodeapi_' }
+        Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = @("PROC:api`t101`tv1`tv1`t-`tfork", "LISTEN:101`tapp`tnode", 'PROBE:end'); ExitCode = 0 } } -ParameterFilter { $ScriptPrefix -eq 'psdevops_procs_nodeapi_' }
+        $r = Invoke-NodeApiActivation -Release 'v1' -Info $script:Info -Context $script:Ctx 6>$null
+        $r.Level | Should -Be 'ok'
+        $r.Text | Should -Match 'el puerto 3000 lo atiende api \(pid 101\)'
+        Should -Invoke Invoke-RemoteScriptCapture -ParameterFilter { $ScriptPrefix -eq 'psdevops_procs_nodeapi_' -and $ScriptContent -match 'PORT="3000"' } -Times 1 -Exactly
     }
 
     It 'con health.releaseField, un healthcheck que responde otro release es un fallo, antes de sondear los procesos' {
@@ -394,7 +464,7 @@ Describe 'Invoke-NodeApiActivation' {
         $ctx = @{ Config = $cfg; AppDir = $script:Ctx.AppDir; Ssh = $script:Ctx.Ssh }
         Mock Invoke-RemoteScript { 0 }
         Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = (New-HealthLines '{"release":"v0"}'); ExitCode = 0 } } -ParameterFilter { $ScriptPrefix -eq 'psdevops_health_nodeapi_' }
-        Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = @("PROC:api`t101`tv1`tv1`t-", 'PROBE:end'); ExitCode = 0 } } -ParameterFilter { $ScriptPrefix -eq 'psdevops_procs_nodeapi_' }
+        Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = @("PROC:api`t101`tv1`tv1`t-`tfork", "LISTEN:101`tapp`tnode", 'PROBE:end'); ExitCode = 0 } } -ParameterFilter { $ScriptPrefix -eq 'psdevops_procs_nodeapi_' }
         $r = Invoke-NodeApiActivation -Release 'v1' -Info $script:Info -Context $ctx 6>$null
         $r.Level | Should -Be 'error'
         $r.Text | Should -Match 'responde con release=v0, pero se esperaba release=v1'

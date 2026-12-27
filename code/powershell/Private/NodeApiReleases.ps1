@@ -11,8 +11,8 @@
 #     (Manage-NodeProcess.sh) y se hace el healthcheck en el puerto del destino. Con
 #     health.releaseField la respuesta tiene que decir el release destino: es lo que prueba qué
 #     código responde (ADR 0027 §6). Después se buscan las fallas operativas: un proceso que no
-#     se reinició o corre desde otro release (directorio y script) y un arranque con código en
-#     línea (Test-NodeProcessRelease.sh).
+#     se reinició o corre desde otro release (directorio y script), un arranque con código en
+#     línea y otro proceso en el puerto (Test-NodeProcessRelease.sh).
 
 function Resolve-NodeApiReleaseConfig {
     <#
@@ -374,8 +374,8 @@ function Get-NodeApiRollbackDetails {
     $actions = @(
         $restart
         $health
-        ("Comprobar que los procesos de $($Config.Name) corren desde releases/${Target} (directorio y script) " +
-            "y que ninguno arranca con código en línea (--eval y parecidos)")
+        ("Comprobar que los procesos de $($Config.Name) corren desde releases/${Target} (directorio y script), " +
+            "que ninguno arranca con código en línea (--eval y parecidos) y que el puerto $portText lo atiende uno de ellos")
     )
     return @{ Notes = $notes; Actions = $actions; SwitchPlaceholders = @{ '__EXPECTED_PORT__' = $tPort } }
 }
@@ -385,12 +385,17 @@ function ConvertTo-NodeProcessCheck {
     .SYNOPSIS
     Puro: interpreta Test-NodeProcessRelease.sh. Busca las fallas operativas después de reiniciar:
     un proceso de la app que no corre desde releases/<Release> (su directorio de trabajo o el
-    script que ejecuta) y uno que arrancó con código en línea.
+    script que ejecuta), uno que arrancó con código en línea, y otro proceso en el puerto.
     .DESCRIPTION
-    No prueba qué código responde (ADR 0027 §6). La configuración de arranque del operador
-    (opciones de node, módulos que se precargan) se toma como confiable y no se analiza; solo se
-    rechazan los arranques cuyo código no sale de un archivo (--eval y parecidos), porque ahí no
-    hay script que comparar.
+    No prueba qué código responde: eso lo prueba health.releaseField, en el healthcheck (ADR 0027
+    §6). La configuración de arranque del operador (opciones de node, módulos que se precargan)
+    se toma como confiable y no se analiza; solo se rechazan los arranques cuyo código no sale de
+    un archivo (--eval y parecidos), porque ahí no hay script que comparar.
+
+    El puerto (-Port, el del healthcheck) lo tiene que atender un proceso verificado: con systemd
+    el MainPID o un descendiente suyo; con pm2 en modo fork, uno de los procesos de la app; en
+    modo cluster el socket lo tiene el daemon de pm2, y vale solo si la app corre en ese modo y
+    sus workers pasan. Si no se puede saber quién lo atiende, es un fallo.
 
     No se interpreta una salida que no está completa: si el sondeo terminó con un código distinto
     de 0 (255 es ssh que no conectó o se cortó) o falta su marca de fin PROBE:end, podría faltar
@@ -401,7 +406,8 @@ function ConvertTo-NodeProcessCheck {
         [AllowNull()][AllowEmptyCollection()][string[]]$Lines,
         [Parameter(Mandatory)][int]$ExitCode,
         [Parameter(Mandatory)][string]$Release,
-        [Parameter(Mandatory)][string]$ProcessManager
+        [Parameter(Mandatory)][string]$ProcessManager,
+        [Parameter(Mandatory)][string]$Port
     )
 
     $fail = { param($t) [pscustomobject]@{ Level = 'error'; Text = $t } }
@@ -422,6 +428,7 @@ function ConvertTo-NodeProcessCheck {
                 [pscustomobject]@{
                     Name = $f[0]; Pid = $f[1]; Release = $f[2]; Code = $f[3]
                     Start = if ($f.Count -ge 5) { $f[4] } else { '?' }
+                    Mode  = if ($f.Count -ge 6) { $f[5] } else { '-' }
                 }
             }
         }
@@ -457,8 +464,43 @@ function ConvertTo-NodeProcessCheck {
         return & $fail ("no todos los procesos corren desde releases/${Release}: " + ($bad -join '; '))
     }
 
+    # Quién atiende el puerto del healthcheck: el healthcheck solo dice que alguien respondió.
+    $listen = @($all | Where-Object { $_ -like 'LISTEN:*' } | ForEach-Object { $_.Substring('LISTEN:'.Length) })
+    if ($listen.Count -eq 0) { return & $fail "el sondeo de procesos no dijo quién escucha en el puerto $Port" }
+    if ($listen -contains '?') {
+        return & $fail "no se pudo identificar qué proceso escucha en el puerto ${Port}: no se puede comprobar que lo atiende la app"
+    }
+    if ($listen -contains 'none') { return & $fail "ningún proceso escucha en el puerto $Port" }
+
+    $cluster = @($procs | Where-Object { $_.Mode -ceq 'cluster' }).Count -gt 0
+    $okText = [System.Collections.Generic.List[string]]::new()
+    $badText = [System.Collections.Generic.List[string]]::new()
+    foreach ($l in $listen) {
+        $f = $l -split "`t", 3
+        $lpid = $f[0]
+        $role = if ($f.Count -ge 2) { $f[1] } else { 'other' }
+        $comm = if ($f.Count -ge 3) { $f[2] -replace '[\p{Cc}\p{Cf}]', ' ' } else { '?' }
+        if ($comm.Length -gt 40) { $comm = $comm.Substring(0, 40) + '...' }
+        $byPid = @($procs | Where-Object { $_.Pid -ceq $lpid }) | Select-Object -First 1
+        if ($role -ceq 'app' -and $byPid) {
+            $okText.Add("$($byPid.Name) (pid $lpid)")
+        } elseif ($role -ceq 'child' -and $ProcessManager -ne 'pm2') {
+            $okText.Add("el pid $lpid ($comm), hijo de $($procs[0].Name)")
+        } elseif ($role -ceq 'child') {
+            $badText.Add("el puerto $Port lo atiende el pid $lpid ($comm), hijo de un proceso de la app: con pm2 tiene que atenderlo el proceso mismo")
+        } elseif ($role -ceq 'pm2' -and $ProcessManager -eq 'pm2' -and $cluster) {
+            $okText.Add('el daemon de pm2 (modo cluster)')
+        } elseif ($role -ceq 'pm2' -and $ProcessManager -eq 'pm2') {
+            $badText.Add("el puerto $Port lo atiende el daemon de pm2 (pid $lpid), pero ningún proceso de la app corre en modo cluster")
+        } else {
+            $badText.Add("el puerto $Port lo atiende el pid $lpid ($comm), que no es de la app")
+        }
+    }
+    if ($badText.Count -gt 0) { return & $fail ($badText -join '; ') }
+
     $names = @($procs | ForEach-Object { $_.Name } | Select-Object -Unique) -join ', '
-    return [pscustomobject]@{ Level = 'ok'; Text = "$($procs.Count) proceso(s) corriendo desde releases/${Release} ($names)" }
+    $listeners = @($okText | Select-Object -Unique) -join ' y '
+    return [pscustomobject]@{ Level = 'ok'; Text = "$($procs.Count) proceso(s) corriendo desde releases/${Release} ($names); el puerto $Port lo atiende $listeners" }
 }
 
 function Get-NodeApiManualRestart {
@@ -524,15 +566,16 @@ function Invoke-NodeApiActivation {
         -Interval $cfg.HealthInterval -ReleaseField "$($cfg.ReleaseField)" -Release $Release -Ssh $sshArgs
     if ($health.Level -ne 'ok') { return [pscustomobject]@{ Level = 'error'; Text = $health.Text } }
 
-    Write-Host "  Comprobando desde qué release corren los procesos..." -ForegroundColor Cyan
+    Write-Host "  Comprobando los procesos y quién atiende el puerto $port..." -ForegroundColor Cyan
     $probe = Get-BashScript -ScriptName 'Test-NodeProcessRelease.sh' -Placeholders @{
         '__APP_DIR__'         = $Context.AppDir
         '__NAME__'            = $cfg.Name
         '__PROCESS_MANAGER__' = $cfg.ProcessManager
+        '__PORT__'            = $port
     }
     $run = Invoke-RemoteScriptCapture -ScriptContent $probe @sshArgs -ScriptPrefix 'psdevops_procs_nodeapi_' -WithExitCode
     $procs = ConvertTo-NodeProcessCheck -Lines $run.Lines -ExitCode $run.ExitCode -Release $Release `
-        -ProcessManager $cfg.ProcessManager
+        -ProcessManager $cfg.ProcessManager -Port $port
     if ($procs.Level -ne 'ok') { return $procs }
 
     return [pscustomobject]@{ Level = 'ok'; Text = "$($health.Text) y $($procs.Text)" }

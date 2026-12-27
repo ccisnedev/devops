@@ -38,6 +38,7 @@ se dice, la verificación prueba qué código responde.
      esperado y el recibido; una marca en /dev/shm prueba aparte que ese código corrió.
   U. Un proceso por un alias fuera de la app (-> releases/<origen>) es un fallo, con y sin
      health.releaseField (H5).
+  V. Otro proceso atiende el puerto del healthcheck: fallo con y sin health.releaseField (H6).
   W. Arranques legítimos (--max-old-space-size, --enable-source-maps, --inspect, -r de un archivo
      propio, modo cluster con node_args): el rollback verifica.
   X. Un despliegue cuyo código responde otro release falla y lo dice.
@@ -48,10 +49,12 @@ se dice, la verificación prueba qué código responde.
      otra operación tiene el bloqueo), el error dice a qué apunta, según el servidor.
   S. Un sondeo de procesos que termina con un código distinto de 0, o sin su marca de fin, es un
      fallo aunque lo que imprimió diga que todo está bien: vuelta automática.
-  N. Con systemd, el sondeo de procesos lee el directorio y el script del MainPID por separado.
+  N. Con systemd, el sondeo de procesos lee el directorio y el script del MainPID por separado, y
+     quién atiende el puerto.
 
-Los casos K, L, Q y R ocurren dentro de un mismo -Apply: Invoke-RemoteScript del módulo se envuelve
-para correr un paso en el servidor justo antes de Switch-Release.sh, como lo haría otra persona.
+Los casos K, L, Q, R y V ocurren dentro de un mismo -Apply: Invoke-RemoteScript del módulo se
+envuelve para correr un paso en el servidor justo antes de Switch-Release.sh, o del healthcheck,
+como lo haría otra persona.
 
 El empaquetado (build:false) corre en WSL, como en un despliegue real desde Windows.
 Opt-in: no lo recoge la corrida Pester de CI (igual que los *.container.test.*).
@@ -132,7 +135,8 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP
             & $script:MacssRealInvokeRemoteScript @PSBoundParameters
         }
         # Igual con el sondeo de procesos: si hay líneas en $global:MacssProbeTail, el siguiente
-        # Test-NodeProcessRelease.sh las corre al final (antes de su 'exit 0'), una vez.
+        # Test-NodeProcessRelease.sh las corre al final (antes de su 'exit 0'), una vez. Y con el
+        # healthcheck: un paso en $global:MacssBeforeHealth corre una vez justo antes.
         $script:MacssRealInvokeRemoteScriptCapture = ${function:Invoke-RemoteScriptCapture}
         Set-Item -Path function:script:Invoke-RemoteScriptCapture -Value {
             [CmdletBinding()]
@@ -143,10 +147,13 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP
                 $global:MacssProbeTail = $null
                 $PSBoundParameters['ScriptContent'] = ($ScriptContent -replace '(?s)\nexit 0\s*$', "`n$tail`nexit 0`n")
             }
+            $hstep = $global:MacssBeforeHealth
+            if ($hstep -and $ScriptPrefix -like 'psdevops_health_*') { $global:MacssBeforeHealth = $null; & $hstep }
             & $script:MacssRealInvokeRemoteScriptCapture @PSBoundParameters
         }
     }
     $global:MacssProbeTail = $null
+    $global:MacssBeforeHealth = $null
 
     # ── Proyecto: una API sin build que dice qué release corre ──────────────
     # Lee su .env como lo haría dotenv (pm2 con ecosystem no lo carga) y no pisa un PORT ya puesto.
@@ -534,6 +541,34 @@ printf '#!/bin/bash\necho $$ > %s\nexec node %s/server.js\n' "$MARK" "$R1DIR" > 
             Invoke-InContainer -AsDeploy "pm2 delete $APP-legacy >/dev/null; rm -f /tmp/demo-alias" | Out-Null
         }
 
+        # ── V. Otro proceso atiende el puerto (H6) ──────────────────────────
+        Write-Host "==> V. Otro proceso atiende el puerto del healthcheck" -ForegroundColor Cyan
+        # El destino escucha en otro puerto (env.PORT del ecosystem) y, justo antes del
+        # healthcheck, un proceso suelto de r1 toma el del healthcheck; se va justo antes de la
+        # vuelta, que así puede arrancar r1 en su puerto.
+        Invoke-InContainer -AsDeploy "cp $rel/$r1/server.js $rel/$r1/stray.js" | Out-Null
+        $stopStray = { Invoke-InContainer 'pkill -f "stray\.js$" || true' | Out-Null }
+        $startStray = {
+            docker exec -d -u deploy -w "$rel/$r1" -e PORT=$PORT $CONTAINER node "$rel/$r1/stray.js" | Out-Null
+            Invoke-InContainer "for i in `$(seq 1 50); do curl -fs http://127.0.0.1:$PORT/health >/dev/null && break; sleep 0.1; done" | Out-Null
+            $global:MacssBeforeSwitch = $stopStray
+        }
+        foreach ($identity in $true, $false) {
+            Reset-ToR1
+            Set-Identity $identity
+            & $patchEco @{ env = @{ NODE_ENV = 'production'; PORT = '3199' } }
+            $global:MacssBeforeHealth = $startStray
+            try { $err = Invoke-Rollback $r2 }
+            finally { $global:MacssBeforeHealth = $null; $global:MacssBeforeSwitch = $null; & $stopStray; Set-Identity $true }
+            Write-Host "    $err" -ForegroundColor DarkGray
+            $want = if ($identity) { "responde con release=$([regex]::Escape($r1)), pero se esperaba release=$([regex]::Escape($r2))" }
+                    else { "el puerto $PORT lo atiende el pid \d+ \(node\), que no es de la app" }
+            Check ($err -match $want) "[releaseField: $identity] el puerto lo atiende otro proceso: fallo que lo dice"
+            Check ($err -match "Se volvió a $([regex]::Escape($r1)).*reiniciado y verificado") "[releaseField: $identity] y vuelve a r1, verificado"
+            Invoke-InContainer -AsDeploy "cp /tmp/eco.bak $eco" | Out-Null
+        }
+        Invoke-InContainer -AsDeploy "rm -f $rel/$r1/stray.js" | Out-Null
+
         # ── W. Arranques legítimos ──────────────────────────────────────────
         Write-Host "==> W. Arranques legítimos: el rollback verifica" -ForegroundColor Cyan
         Invoke-InContainer -AsDeploy "echo '// precarga propia' > $rel/$r2/hook.js" | Out-Null
@@ -701,11 +736,13 @@ chmod +x /usr/local/bin/systemctl
         Invoke-InContainer -AsDeploy "cd $rel/$r1 && { PORT=3198 nohup node $rel/$r2/server.js >/dev/null 2>&1 & echo `$! > /tmp/main.pid; }" | Out-Null
         $probe = & (Get-Module macss-devops) {
             param($AppDir, $Name)
-            Get-BashScript -ScriptName 'Test-NodeProcessRelease.sh' -Placeholders @{ '__APP_DIR__' = $AppDir; '__NAME__' = $Name; '__PROCESS_MANAGER__' = 'systemd' }
+            Get-BashScript -ScriptName 'Test-NodeProcessRelease.sh' -Placeholders @{ '__APP_DIR__' = $AppDir; '__NAME__' = $Name; '__PROCESS_MANAGER__' = 'systemd'; '__PORT__' = '3198' }
         } "/opt/app/$APP" $APP
         $lines = @(Invoke-InContainer -AsDeploy $probe) -join "`n"
         Write-Host "    $lines" -ForegroundColor DarkGray
-        Check ($lines -match "PROC:$APP`t\d+`t$([regex]::Escape($r1))`t$([regex]::Escape($r2))`t-") 'informa el release de su directorio y el de su script por separado'
+        Check ($lines -match "PROC:$APP`t\d+`t$([regex]::Escape($r1))`t$([regex]::Escape($r2))`t-`t-") 'informa el release de su directorio y el de su script por separado'
+        $mainPid = "$(Invoke-InContainer 'cat /tmp/main.pid')".Trim()
+        Check ($lines -match "LISTEN:$mainPid`tapp`tnode") 'y que el puerto lo atiende el MainPID'
         Invoke-InContainer 'kill "$(cat /tmp/main.pid)"; rm -f /usr/local/bin/systemctl /tmp/main.pid' | Out-Null
 
         # ── X. Un despliegue cuyo código responde otro release ──────────────
@@ -729,7 +766,7 @@ catch {
 finally {
     Write-Host "==> Limpieza..." -ForegroundColor DarkGray
     if ($userProfilePrevio) { $env:USERPROFILE = $userProfilePrevio }
-    Remove-Variable -Name MacssBeforeSwitch, MacssProbeTail -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name MacssBeforeSwitch, MacssProbeTail, MacssBeforeHealth -Scope Global -ErrorAction SilentlyContinue
     docker rm -f $CONTAINER 2>$null | Out-Null
     & ssh-keygen -R $HOSTKEY 2>$null | Out-Null
     Remove-Module macss-devops -ErrorAction SilentlyContinue

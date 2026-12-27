@@ -19,6 +19,9 @@
 #     lee node, con '_' igual a '-'. Las opciones del intérprete salen de node_args e
 #     interpreter_args de pm2 (en modo cluster pm2 reescribe la línea de comando) o de la línea
 #     de comando del MainPID.
+#   - otro proceso en el puerto del healthcheck: el healthcheck solo dice que alguien respondió.
+#     Se buscan los sockets que escuchan en PORT (/proc/net/tcp y tcp6) y sus dueños
+#     (/proc/<pid>/fd), sin instalar nada.
 #
 # Procesos de la app:
 #   pm2      los que tienen su directorio (el que registró pm2 o el del proceso vivo) o su script,
@@ -29,12 +32,18 @@
 #   systemd  el MainPID de la unidad <name>.
 #
 # Salida:
-#   PROC:<nombre>\t<pid>\t<release>\t<script>\t<arranque>
+#   PROC:<nombre>\t<pid>\t<release>\t<script>\t<arranque>\t<modo>
 #       release: la carpeta bajo releases/ de su directorio de trabajo; script: la de su
 #       script. En los dos, '-' si no está corriendo, '?' si no se pudo leer y '!<ruta>' si
 #       está fuera de releases/.
 #       arranque: '-' si su código sale de un archivo, '?' si no se pudo leer, o la opción con
 #       que no (--eval, '- (stdin)').
+#       modo: fork | cluster con pm2; '-' con systemd.
+#   LISTEN:<pid>\t<rol>\t<comando>    uno por proceso dueño de un socket que escucha en PORT;
+#       rol: app (un proceso de la app), child (un descendiente de uno), pm2 (el daemon de pm2,
+#       que en modo cluster tiene el socket) u other.
+#   LISTEN:?                          un socket en PORT cuyo dueño no se puede ver (otro usuario)
+#   LISTEN:none                       nadie escucha en PORT
 #   PM:unavailable                    no se encontró pm2 ni systemctl
 #   PM:unreadable                     pm2 no devolvió una lista que se pueda leer
 #   PM:ecosystem                      el ecosystem de current no se pudo leer
@@ -46,6 +55,7 @@
 #   __APP_DIR__         : carpeta de la app (ej: /opt/app/<name>)
 #   __NAME__            : nombre de la app (la unidad de systemd)
 #   __PROCESS_MANAGER__ : systemd | pm2
+#   __PORT__            : el puerto del healthcheck
 
 # Igual que Manage-NodeProcess.sh: pm2 y node pueden venir de nvm.
 export NVM_DIR="$HOME/.nvm"
@@ -57,9 +67,12 @@ trap 'rc=$?; [ "$rc" -eq 0 ] && echo "PROBE:end"; exit "$rc"' EXIT
 APP_DIR="__APP_DIR__"
 NAME="__NAME__"
 PROCESS_MANAGER="__PROCESS_MANAGER__"
+PORT="__PORT__"
 
 REL_ROOT="$(readlink -f "$APP_DIR/releases" 2>/dev/null || echo "$APP_DIR/releases")"
 APP_REAL="$(readlink -f "$APP_DIR" 2>/dev/null || echo "$APP_DIR")"
+APP_PIDS=' '
+GOD_PID=''
 
 # Opciones de node que llevan su valor en el argumento siguiente (si no se escriben --opción=valor),
 # para encontrar el script en la línea de comando de systemd. Con una que no esté aquí, su valor
@@ -93,16 +106,17 @@ eval_option() {
     esac
 }
 
-# print_proc <nombre> <pid> <ruta del script> <arranque>: la línea del proceso.
+# print_proc <nombre> <pid> <ruta del script> <arranque> <modo>: la línea del proceso.
 print_proc() {
-    local name="$1" pid="$2" script="$3" start="$4"
+    local name="$1" pid="$2" script="$3" start="$4" mode="$5"
     if [ -z "$pid" ] || [ "$pid" = "0" ]; then
-        printf 'PROC:%s\t0\t-\t-\t-\n' "$name"
+        printf 'PROC:%s\t0\t-\t-\t-\t%s\n' "$name" "$mode"
         return
     fi
-    printf 'PROC:%s\t%s\t%s\t%s\t%s\n' "$name" "$pid" \
+    APP_PIDS+="$pid "
+    printf 'PROC:%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$pid" \
         "$(release_of_path "$(readlink -f "/proc/$pid/cwd" 2>/dev/null)")" \
-        "$(release_of_path "$(readlink -f "$script" 2>/dev/null)")" "${start//$'\t'/ }"
+        "$(release_of_path "$(readlink -f "$script" 2>/dev/null)")" "${start//$'\t'/ }" "$mode"
 }
 
 # systemd_proc <pid>: el MainPID, leído de su línea de comando (ver arriba).
@@ -138,14 +152,49 @@ systemd_proc() {
             [ -e "$script" ] || script=''
         fi
     fi
-    print_proc "$NAME" "$pid" "$script" "$start"
+    print_proc "$NAME" "$pid" "$script" "$start" '-'
+}
+
+# role_of <pid>: app, pm2 (el daemon), child (un descendiente de un proceso de la app) u other.
+role_of() {
+    local p="$1" depth=0
+    case "$APP_PIDS" in *" $p "*) echo app; return ;; esac
+    if [ -n "$GOD_PID" ] && [ "$p" = "$GOD_PID" ]; then echo pm2; return; fi
+    while [ "$depth" -lt 64 ]; do
+        p="$(awk '/^PPid:/ { print $2; exit }' "/proc/$p/status" 2>/dev/null)"
+        case "$p" in ''|0|1) break ;; esac
+        case "$APP_PIDS" in *" $p "*) echo child; return ;; esac
+        depth=$((depth + 1))
+    done
+    echo other
+}
+
+# port_listeners: quién tiene los sockets que escuchan en PORT, en cualquier dirección.
+port_listeners() {
+    local inodes inode owners p seen=' ' comm
+    case "$PORT" in ''|*[!0-9]*) echo 'LISTEN:?'; return ;; esac
+    inodes="$(awk -v h="$(printf '%04X' "$PORT")" \
+        'FNR > 1 && $4 == "0A" { n = split($2, a, ":"); if (a[n] == h) print $10 }' \
+        /proc/net/tcp /proc/net/tcp6 2>/dev/null | sort -u)"
+    if [ -z "$inodes" ]; then echo 'LISTEN:none'; return; fi
+    for inode in $inodes; do
+        owners="$(find /proc/[0-9]*/fd -lname "socket:\[$inode\]" 2>/dev/null | cut -d/ -f3 | sort -u)"
+        if [ -z "$owners" ]; then echo 'LISTEN:?'; continue; fi
+        for p in $owners; do
+            case "$seen" in *" $p "*) continue ;; esac
+            seen+="$p "
+            comm="$(cat "/proc/$p/comm" 2>/dev/null)"
+            printf 'LISTEN:%s\t%s\t%s\n' "$p" "$(role_of "$p")" "${comm//$'\t'/ }"
+        done
+    done
 }
 
 if [ "$PROCESS_MANAGER" = "systemd" ]; then
     if ! command -v systemctl >/dev/null 2>&1; then echo "PM:unavailable"; exit 0; fi
     pid="$(systemctl show -p MainPID --value "$NAME" 2>/dev/null)"
     pid="${pid:-0}"
-    if [ "$pid" = "0" ]; then print_proc "$NAME" 0 '' '-'; else systemd_proc "$pid"; fi
+    if [ "$pid" = "0" ]; then print_proc "$NAME" 0 '' '-' '-'; else systemd_proc "$pid"; fi
+    port_listeners
     exit 0
 fi
 
@@ -153,8 +202,9 @@ if ! command -v pm2 >/dev/null 2>&1 || ! command -v node >/dev/null 2>&1; then
     echo "PM:unavailable"
     exit 0
 fi
+GOD_PID="$(cat "${PM2_HOME:-$HOME/.pm2}/pm2.pid" 2>/dev/null)"
 
-# Por cada proceso de la app: P<TAB>nombre<TAB>pid<TAB>pm_exec_path (al final: puede
+# Por cada proceso de la app: P<TAB>nombre<TAB>pid<TAB>modo<TAB>pm_exec_path (al final: puede
 # estar vacío), una línea O por opción del intérprete, y E. Un nombre declarado que no corre: P
 # con pid 0.
 pm2_out="$(pm2 jlist 2>/dev/null | node -e '
@@ -188,22 +238,24 @@ pm2_out="$(pm2 jlist 2>/dev/null | node -e '
             const paths = [e.pm_cwd, e.pm_exec_path, p.pid ? "/proc/" + p.pid + "/cwd" : ""].map(real);
             if (!paths.some(x => x && under(x)) && !names.includes(String(p.name))) continue;
             seen.add(String(p.name));
-            console.log(["P", one(p.name || "?"), p.pid || 0, one(e.pm_exec_path || "")].join("\t"));
+            const mode = e.exec_mode === "cluster_mode" ? "cluster" : "fork";
+            console.log(["P", one(p.name || "?"), p.pid || 0, mode, one(e.pm_exec_path || "")].join("\t"));
             for (const a of list(e.node_args).concat(list(e.interpreter_args))) console.log("O\t" + a);
             console.log("E");
         }
-        for (const n of names) if (!seen.has(n)) { console.log(["P", one(n), 0, ""].join("\t")); console.log("E"); }
+        for (const n of names) if (!seen.has(n)) { console.log(["P", one(n), 0, "-", ""].join("\t")); console.log("E"); }
     });' "$APP_DIR" "$NAME")"
 
-n=''; pid=0; script=''; start='-'
-while IFS=$'\t' read -r kind a b c; do
+n=''; pid=0; mode='-'; script=''; start='-'
+while IFS=$'\t' read -r kind a b c d; do
     case "$kind" in
         PM:*) echo "$kind"; exit 0 ;;
-        P) n="$a"; pid="$b"; script="$c"; start='-' ;;
+        P) n="$a"; pid="$b"; mode="$c"; script="$d"; start='-' ;;
         O) if [ "$start" = '-' ]; then
                if [ "$a" = '-' ]; then start='- (stdin)'; else o="$(eval_option "$a")"; [ -n "$o" ] && start="$o"; fi
            fi ;;
-        E) print_proc "$n" "$pid" "$script" "$start" ;;
+        E) print_proc "$n" "$pid" "$script" "$start" "$mode" ;;
     esac
 done <<< "$pm2_out"
+port_listeners
 exit 0
