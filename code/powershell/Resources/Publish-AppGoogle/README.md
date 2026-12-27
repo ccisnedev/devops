@@ -16,7 +16,7 @@ Publish-AppGoogle -Apply -EnvFile .env.production -Bundle dist/app-release.aab -
 
 | Modo | Qué hace | Parámetros propios |
 |---|---|---|
-| `-Plan` | Muestra versión local, nombre de la versión en Play Console, paquete (ruta, tamaño, SHA-256), contenido de cada pista, notas y qué haría `-Apply`. Es el modo por omisión. | |
+| `-Plan` | Muestra versión local, nombre de la versión en Play Console, paquete (ruta, tamaño, SHA-256), contenido de cada pista, notas, si Google Play ya tiene el paquete y qué haría `-Apply`. Es el modo por omisión. | |
 | `-Apply` | Sube el paquete, asigna la pista, confirma y lee la pista de nuevo. | `-AutoApprove` |
 
 `-Bundle` es obligatorio y `-EnvFile` vale en los dos modos (por omisión `.env`). Sin terminal
@@ -80,7 +80,9 @@ no es UTF-8 hace fallar `-Plan` y `-Apply` antes de llamar a Google. Los archivo
 
 1. Comprueba env file, `pubspec.yaml`, paquete y notas. Lee las pistas y muestra el plan.
 2. Si la pista ya tiene ese código de versión, termina con éxito sin subir. Si está en otra
-   pista, dice en cuál y falla: no promueve entre pistas.
+   pista, dice en cuál y falla: no promueve entre pistas. Si la pista de destino tiene un código
+   mayor que el local, en cualquier estado, falla: Google aceptaría el cambio y reemplazaría la
+   versión por una anterior. Un código mayor en otra pista no lo impide.
 3. Pide confirmación (salvo `-AutoApprove`).
 4. Abre una edición y vuelve a comprobar las pistas.
 5. Sube el paquete. Un corte se reanuda desde lo que Google ya guardó.
@@ -89,6 +91,10 @@ no es UTF-8 hace fallar `-Plan` y `-Apply` antes de llamar a Google. Los archivo
 7. Asigna la pista con su estado y sus notas, y confirma la edición. La versión se llama
    `37 (1.4.2)` en Play Console: código de versión y nombre, como las que se crean a mano.
 8. Lee la pista de nuevo y comprueba código de versión y estado.
+
+Si Google Play ya tiene un paquete con ese código y no está en ninguna pista, el plan lo dice y la
+publicación sigue: un archivo idéntico se reutiliza. Si el SHA-256 es otro, avisa que Google
+probablemente lo rechace.
 
 Si algo falla antes de confirmar, descarta la edición y la app queda como estaba. Si la
 confirmación queda sin respuesta, lee la pista para saber si se aplicó.
@@ -110,6 +116,7 @@ que se lanza desde Play Console.
 | Google Play no encuentra la app | Revisar `PLAY_PACKAGE_NAME`; si es nueva, subir el primer paquete desde Play Console. |
 | La app nunca se ha publicado | Usar `PLAY_RELEASE_STATUS=draft` y completar la primera publicación en Play Console. |
 | Ya hay cambios en revisión | Esperar a que termine la revisión o cancelarla en Play Console. |
+| La pista ya tiene un código de versión mayor | Subir el número de compilación en `pubspec.yaml` y compilar de nuevo. Si el mayor es un borrador que sobra, descartarlo en Play Console. |
 | Ese código de versión ya se usó | Subir el número de compilación en `pubspec.yaml` y compilar de nuevo. |
 
 ## En un workflow

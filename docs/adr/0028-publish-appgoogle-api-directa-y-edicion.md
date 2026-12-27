@@ -47,7 +47,7 @@ servidor, y aquí no hay servidor. Siguen el criterio de los otros destinos de G
 
 - El plan se lee en una edición propia que se descarta. Mientras se espera la confirmación de la
   persona no hay ninguna abierta, porque cualquier cambio en Play Console la invalidaría.
-- La transacción abre otra edición y repite la decisión: si las pistas cambiaron, no sube nada.
+- La transacción abre otra edición y repite la decisión: si ya no corresponde publicar, no sube nada.
 - Antes de confirmar se compara el código de versión que leyó Google con el número de compilación
   de `pubspec.yaml`, y el SHA-256 que calculó con el del archivo local.
 - La versión lleva un nombre explícito, `<código> (<nombre>)`, por ejemplo `37 (1.4.2)`: el que
@@ -56,7 +56,26 @@ servidor, y aquí no hay servidor. Siguen el criterio de los otros destinos de G
 - Si la confirmación queda sin respuesta (corte o 5xx) no se sabe si se aplicó. Se lee la pista: si
   muestra la versión, terminó bien; si no, el error lo dice y pide ejecutar `-Plan` antes de repetir.
 
-### 5. La subida es reanudable y por partes
+### 5. Un código de versión menor no reemplaza a uno mayor
+
+La API acepta asignar a una pista un código menor que el que ya tiene: se reprodujo en una pista de
+prueba, y la edición se confirmó sin error. En producción habría cambiado la versión actual por una
+anterior. Si la pista de destino tiene un código mayor que el local, en cualquier estado, `-Plan`
+informa que `-Apply` se detendría y `-Apply` falla antes de abrir la transacción. Un borrador también
+cuenta: si sobra, se descarta en Play Console.
+
+Solo se compara con la pista de destino. Que producción tenga un código menor que una pista de
+prueba es lo normal, y comparar con todas impediría publicar una corrección.
+
+### 6. El plan dice si Google Play ya tiene el paquete
+
+`-Plan` lee también `edits.bundles.list`. Un código que ya se subió y no está en ninguna pista (por
+ejemplo, porque se quitó de una) no detiene la publicación: Google acepta subir de nuevo un archivo
+idéntico y devuelve el mismo código y el mismo SHA-256. Por eso el error de código ya usado no sirve
+como protección. El plan compara el SHA-256 y avisa si el archivo es otro. Si la lista no se puede
+leer, lo dice y sigue: es informativa.
+
+### 7. La subida es reanudable y por partes
 
 Un paquete pesa entre 60 y 150 MB. Google recomienda la subida reanudable para archivos grandes y
 la simple solo hasta unos 5 MB. Dentro de la reanudable, su guía prefiere un solo envío y reserva
@@ -69,14 +88,14 @@ de 150 MB son 19 peticiones. Un corte o un 5xx espera (1, 2, 4, 8 y 16 segundos)
 se guardó y sigue desde ahí; se rinde tras varios fallos seguidos sin avanzar. Un 4xx no se
 reintenta. La referencia de `edits.bundles.upload` recomienda al menos dos minutos de tiempo límite.
 
-### 6. Una revisión en curso no se cancela
+### 8. Una revisión en curso no se cancela
 
 `edits.commit` cancela por omisión los cambios que estén en revisión y envía todo de nuevo. El
 cmdlet confirma con `changesInReviewBehavior=ERROR_IF_IN_REVIEW`: si hay una revisión en curso,
 falla y lo decide una persona. No usa `changesNotSentForReview`: cuando Google lo exige (por
 ejemplo, tras un rechazo), el cmdlet falla y remite a Play Console.
 
-### 7. Termina cuando Google recibe los cambios
+### 9. Termina cuando Google recibe los cambios
 
 Liberar a los usuarios es una decisión humana. El cmdlet no promueve entre pistas, no detiene
 versiones ni cambia porcentajes. Pero esa decisión solo existe si la app tiene activada la
@@ -113,10 +132,21 @@ y el plan lo advierte.
   estable, y el segundo está documentado. La app nunca publicada, el código de versión ya usado, el
   paquete inexistente y el envío manual a revisión se reconocen por el texto del mensaje, que no
   está documentado. Si cambia, el error sigue mostrando lo que respondió Google.
-- **Lectura tras confirmar.** Una edición nueva copia el estado "desplegado" de la app; no se
-  documenta si incluye una versión que aún está en revisión. Si no la incluyera, la verificación
+- **Lectura tras confirmar.** Una edición nueva copia el estado "desplegado" de la app. Un borrador
+  recién confirmado sí aparece (comprobado); falta comprobar una versión `completed` que aún está en
+  revisión, y no está documentado. Si no apareciera, la verificación
   fallaría diciendo que Google sí aceptó los cambios. La alternativa es
   `applications.tracks.releases.list`, que informa el estado de revisión de cada versión.
+
+## Comprobado con la API real
+
+- El token suplantado funciona, y el acceso de una cuenta recién invitada en Play Console se hizo
+  efectivo en minutos.
+- `-Plan`, la repetición sin cambios, y las paradas por código en otra pista y por pista desconocida
+  se comportan como se diseñaron. Un paquete desconocido responde 404.
+- Un borrador confirmado en una pista de prueba aparece al leerla de nuevo, y la verificación pasa.
+- Subir de nuevo un paquete idéntico no da error, y asignar un código menor a una pista tampoco
+  (secciones 5 y 6).
 
 ## Fuentes
 
@@ -127,6 +157,7 @@ Consultadas el 2026-12-27:
 - Subida de archivos: <https://developers.google.com/android-publisher/upload>
 - `edits.bundles.upload`: <https://developers.google.com/android-publisher/api-ref/rest/v3/edits.bundles/upload>
 - `edits.bundles`: <https://developers.google.com/android-publisher/api-ref/rest/v3/edits.bundles>
+- `edits.bundles.list`: <https://developers.google.com/android-publisher/api-ref/rest/v3/edits.bundles/list>
 - `edits.tracks`: <https://developers.google.com/android-publisher/api-ref/rest/v3/edits.tracks>
 - `edits.commit`: <https://developers.google.com/android-publisher/api-ref/rest/v3/edits/commit>
 - `applications.tracks.releases`: <https://developers.google.com/android-publisher/api-ref/rest/v3/applications.tracks.releases>
@@ -141,7 +172,6 @@ Consultadas el 2026-12-27:
 
 - La misma orden publica a mano y en CI, y su salida registra paquete, SHA-256, pista y notas.
 - Repetir `-Apply` con la misma versión no sube nada.
-- No hay camino de vuelta desde el cmdlet: Google Play no admite volver a un código de versión
-  menor. Corregir es publicar una versión nueva o detener la actual en Play Console.
+- No hay camino de vuelta desde el cmdlet: no publica un código menor que el de la pista. Corregir es publicar una versión nueva o detener la actual en Play Console.
 - Fuera de alcance: compilar y firmar, mapping y símbolos nativos, lanzamientos graduales, promoción
   entre pistas, ficha de la tienda y `Publish-AppApple`.

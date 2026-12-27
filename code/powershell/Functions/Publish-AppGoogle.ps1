@@ -16,7 +16,10 @@
         carpeta de notas (PLAY_RELEASE_NOTES_DIR, un archivo <idioma>.txt por idioma).
 
         -Plan muestra la versión local, el paquete, lo que tiene cada pista y las notas. Para
-        leer las pistas abre una edición y la descarta.
+        leer las pistas y los paquetes abre una edición y la descarta.
+
+        No publica un código de versión menor que el que ya tiene la pista de destino: Google lo
+        aceptaría y reemplazaría la versión actual por una anterior.
 
         -Apply es una transacción: abre una edición, sube el paquete, comprueba que Google lee
         el código de versión de pubspec.yaml, asigna la pista y confirma. Si algo falla antes de
