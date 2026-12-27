@@ -265,9 +265,29 @@ Describe 'Format-BashArgument' {
         Format-BashArgument 'a*' | Should -BeExactly "'a*'"
         Format-BashArgument '' | Should -BeExactly "''"
     }
+
+    It 'con una comilla doble, $''...'' con \x22, \x27 y \x5c: nunca escribe una comilla doble (V3-F1)' {
+        Format-BashArgument '/opt/app/api/releases/v1 "blue"' | Should -BeExactly "`$'/opt/app/api/releases/v1 \x22blue\x22'"
+        Format-BashArgument "a`"b's\c" | Should -BeExactly "`$'a\x22b\x27s\x5cc'"
+        Format-BashArgument 'a"$HOME;`x' | Should -BeExactly "`$'a\x22`$HOME;``x'"
+        Format-BashArgument '"cafe' | Should -BeExactly "`$'\x22cafe'"
+    }
 }
 
 Describe 'Format-SshCommand' {
+    It 'ningún valor deja una comilla doble en el comando: PowerShell 5.1 no la escapa al pasársela a ssh (V3-F1)' {
+        foreach ($v in 'v1 blue', "v1 blue's", 'v1$HOME', 'v1"q', 'v1`b', 'v1;rm', "v1 `"a`" b's `$x ``y; z") {
+            $cmd = "ln -sfn $(Format-BashArgument "/opt/app/api/releases/$v") /opt/app/api/current.tmp"
+            $text = Format-SshCommand -Server 'srv-deploy' -Command $cmd
+            $text | Should -Not -Match '"'
+            $tokens = $null; $errors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
+            $errors.Count | Should -Be 0
+            @($ast.EndBlock.Statements[0].PipelineElements[0].CommandElements | ForEach-Object { $_.SafeGetValue() }) |
+                Should -Be @('ssh', 'srv-deploy', $cmd)
+        }
+    }
+
     It 'el comando remoto va como un solo argumento de PowerShell, sin comillas dobles' {
         $cmd = "ln -sfn '/opt/app/api/releases/v1.0.2 blue'\''s' /opt/app/api/current.tmp"
         $text = Format-SshCommand -Server 'srv-deploy' -Command $cmd
@@ -433,8 +453,8 @@ Describe 'Invoke-ReleaseCommand' {
         $err | Should -Match 'reiniciar v1\.0\.2\+ccc3333'
     }
 
-    It 'el comando manual del symlink se puede pegar aunque el release tenga un espacio o una comilla (V2-F5)' {
-        foreach ($from in "v1.0.2 blue's", 'v1.0.2 blue') {
+    It 'el comando manual del symlink se puede pegar aunque el release tenga un espacio o una comilla (V2-F5, V3-F1)' {
+        foreach ($from in "v1.0.2 blue's", 'v1.0.2 blue', 'v1.0.2 "blue"', "v1 `"a`" b's `$x ``y; z") {
             $script:probe = New-Probe -Current $from -Rel @(
                 "REL:v1.0.1+bbb2222`t2026-12-21T10:00:00Z`thistory`t2048`t1.0.1`tok"
                 "REL:$from`t2026-12-22T10:00:00Z`thistory`t2048`t1.0.2`tok"
@@ -447,6 +467,7 @@ Describe 'Invoke-ReleaseCommand' {
             } catch { $err = $_.Exception.Message }
             $m = [regex]::Match($err, 'a mano: (ssh .*)$')
             $m.Success | Should -BeTrue
+            $m.Groups[1].Value | Should -Not -Match '"'
             $tokens = $null; $errors = $null
             $ast = [System.Management.Automation.Language.Parser]::ParseInput($m.Groups[1].Value, [ref]$tokens, [ref]$errors)
             $errors.Count | Should -Be 0

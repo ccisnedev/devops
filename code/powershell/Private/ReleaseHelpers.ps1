@@ -189,14 +189,21 @@ function Format-BashArgument {
     servidor.
     .DESCRIPTION
     Tal cual si bash lo lee como una sola palabra sin expandir nada (/opt/app/api/releases/v1.0.2);
-    si no, entre comillas simples, con cada comilla simple escrita como '\''. Solo comillas simples:
-    el comando remoto viaja dentro de un argumento de PowerShell y una comilla doble ahí cambia
-    según la versión de PowerShell.
+    si no, entre comillas simples, con cada comilla simple escrita como '\''.
+
+    Nunca escribe una comilla doble: el comando remoto se pega en PowerShell como un argumento de
+    ssh.exe, y Windows PowerShell 5.1 no escapa la comilla doble de un argumento al pasárselo a un
+    programa (pwsh 7 sí), así que bash lo recibiría partido. Un valor que la tiene va en la forma
+    $'...' de bash con \x22 (y \x27 para ', \x5c para \): sin comillas dobles, 5.1 y 7 le pasan a
+    ssh.exe el mismo texto. Exige que el shell del usuario en el servidor sea bash.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param([AllowEmptyString()][string]$Value)
     if ($Value -cmatch '^[A-Za-z0-9_./:@%+,-]+$') { return $Value }
+    if ($Value.Contains('"')) {
+        return "`$'" + $Value.Replace('\', '\x5c').Replace("'", '\x27').Replace('"', '\x22') + "'"
+    }
     return "'" + $Value.Replace("'", "'\''") + "'"
 }
 
@@ -206,7 +213,8 @@ function Format-SshCommand {
     El comando 'ssh <alias> <comando remoto>' que se puede copiar y pegar en PowerShell.
     .DESCRIPTION
     El comando remoto ya viene escrito para bash (con Format-BashArgument en cada valor); aquí va
-    como un solo argumento de PowerShell, para que llegue entero al servidor.
+    como un solo argumento de PowerShell, para que llegue entero al servidor. Sin comillas dobles
+    (Format-BashArgument no las escribe), se pega igual en pwsh 7 y en Windows PowerShell 5.1.
     #>
     [CmdletBinding()]
     [OutputType([string])]

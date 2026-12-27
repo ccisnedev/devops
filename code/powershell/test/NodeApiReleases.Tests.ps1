@@ -269,6 +269,15 @@ Describe 'Get-NodeApiManualRestart' {
             Should -BeExactly "cd '/opt/app/my api/current' && pm2 delete ecosystem.config.json; pm2 start ecosystem.config.json --update-env && pm2 save"
     }
 
+    It 'una comilla doble en el ecosystem o el entrypoint no deja ninguna en el comando (V3-F1)' {
+        $cfg = [pscustomobject]@{ Name = 'api'; Entrypoint = 'dist/"main".js'; ProcessManager = 'pm2' }
+        foreach ($eco in '', 'eco "blue".json') {
+            $text = Get-NodeApiManualRestart -Config $cfg -AppDir '/opt/app/api' -Server 'srv-deploy' -Ecosystem $eco
+            $text | Should -Not -Match '"'
+            $text | Should -Match ([regex]::Escape($(if ($eco) { "`$''eco \x22blue\x22.json''" } else { "`$''/opt/app/api/current/dist/\x22main\x22.js''" })))
+        }
+    }
+
     It 'systemd: reiniciar la unidad' {
         $c = Get-NodeApiManualRestart -Config ([pscustomobject]@{ Name = 'api'; ProcessManager = 'systemd' }) -AppDir '/opt/app/api' -Server 'srv-deploy'
         $c | Should -Be "ssh srv-deploy 'sudo systemctl restart api'"
