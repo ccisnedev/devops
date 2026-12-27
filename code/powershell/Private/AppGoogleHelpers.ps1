@@ -366,6 +366,10 @@ function Get-AppGoogleDecision {
     .DESCRIPTION
         edits.tracks.list devuelve todas las pistas, también las vacías: una pista que no está
         en la lista no existe en la app.
+
+        Google acepta asignar a una pista un código menor que el que ya tiene, así que el
+        retroceso se detiene aquí. Solo cuenta la pista de destino, con cualquier estado: que
+        producción tenga un código menor que una pista de prueba es lo normal.
     .OUTPUTS
         @{ Action = 'publicar' | 'nada' | 'detener'; Reason = string }
     #>
@@ -387,6 +391,13 @@ function Get-AppGoogleDecision {
         $reason = "la pista '$Track' ya tiene el código de versión $VersionCode, en estado $($here.Status)"
         if ($here.Status -cne $Status) { $reason += ". PLAY_RELEASE_STATUS pide '$Status': ese cambio se hace en Play Console" }
         return @{ Action = 'nada'; Reason = $reason }
+    }
+    $highest = $null
+    foreach ($r in $target.Releases) {
+        foreach ($c in $r.Codes) { if (-not $highest -or $c -gt $highest.Code) { $highest = @{ Code = $c; Status = $r.Status } } }
+    }
+    if ($highest -and $highest.Code -gt $VersionCode) {
+        return @{ Action = 'detener'; Reason = "la pista '$Track' ya tiene el código de versión $($highest.Code) ($($highest.Status)), mayor que el local, $VersionCode, y publicar lo reemplazaría por una versión anterior. Suba el número de compilación en pubspec.yaml y compile de nuevo" }
     }
     $elsewhere = @(foreach ($t in $Tracks) {
             foreach ($r in $t.Releases) { if ($r.Codes -contains $VersionCode) { "'$($t.Name)' ($($r.Status))" } }
