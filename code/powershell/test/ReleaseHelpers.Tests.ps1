@@ -343,6 +343,17 @@ Describe 'Get-ReleaseScript' {
         $s.IndexOf('macss_release_check()') | Should -BeLessThan $s.IndexOf('macss_release_check "$TARGET_DIR"')
     }
 
+    It "Switch-Release.sh dice qué es 'current' en toda salida con error: el trap va antes del bloqueo (V3-F2)" {
+        $s = Get-ReleaseScript -ScriptName 'Switch-Release.sh' -Kind 'StaticWeb' -Placeholders @{
+            '__APP_DIR__' = '/var/www/web'; '__MANIFEST__' = 'macss-release.json'
+            '__TARGET__' = 'v1'; '__EXPECTED_CURRENT__' = 'v2'; '__ACTION__' = 'rollback'; '__ACTOR__' = 'a@b'
+        }
+        $s | Should -Match 'macss_current_state\(\)'
+        $trap = [regex]::Match($s, '(?m)^trap .*CURRENT:\$\(macss_current_state "\$APP_DIR"\).* EXIT$')
+        $trap.Success | Should -BeTrue
+        $trap.Index | Should -BeLessThan $s.IndexOf('macss_lock "$APP_DIR"')
+    }
+
     It 'sin -Kind no antepone ningún chequeo (scripts de instalación)' {
         $s = Get-ReleaseScript -ScriptName 'Install-NodeApi.sh' -Placeholders @{ '__NAME__' = 'api' }
         $s | Should -Match 'macss_lock\(\)'
@@ -522,6 +533,42 @@ Describe 'Invoke-ReleaseCommand' {
         try { Invoke-Rollback -AfterSwitch { [pscustomobject]@{ Level = 'error'; Text = 'healthcheck' } } } catch { $err = $_.Exception.Message }
         $err | Should -Match "'current' ya no es un symlink, según el servidor"
         $err | Should -Not -Match 'puede estar en v1\.0\.1\+bbb2222'
+    }
+
+    It "si la vuelta falla con 4 o 75, el error dice a qué apunta 'current' según el servidor, no que 'puede estar' (V3-F2)" {
+        foreach ($code in 4, 75) {
+            $script:switchCodes = @(0, $code)
+            $script:switchSaysPerCall = @(@(), @('ERROR: algo', 'CURRENT:v1.0.1+bbb2222'))
+            $err = $null
+            try { Invoke-Rollback -AfterSwitch { [pscustomobject]@{ Level = 'error'; Text = 'healthcheck' } } } catch { $err = $_.Exception.Message }
+            $err | Should -Match "también falló \(código $code"
+            $err | Should -Match "'current' apunta a v1\.0\.1\+bbb2222, según el servidor"
+            $err | Should -Not -Match 'puede estar'
+        }
+    }
+
+    It "un 'current' que no existe, o que el servidor no pudo leer, también se dice: al ir y al volver (V3-F2)" {
+        $cases = @(
+            @{ Says = 'CURRENT:none'; Want = "'current' no existe, según el servidor" }
+            @{ Says = 'CURRENT:unreadable'; Want = "El servidor no pudo leer a qué apunta 'current'" }
+        )
+        foreach ($c in $cases) {
+            $script:switchCodes = @(1)
+            $script:switchSays = @($c.Says)
+            $script:switchSaysPerCall = @()
+            $err = $null
+            try { Invoke-Rollback -AfterSwitch { [pscustomobject]@{ Level = 'ok'; Text = '' } } } catch { $err = $_.Exception.Message }
+            $err | Should -Match ([regex]::Escape($c.Want))
+            $err | Should -Not -Match 'sigue siendo'
+
+            $script:switchCodes = @(0, 1)
+            $script:switchSays = @()
+            $script:switchSaysPerCall = @(@(), @($c.Says))
+            $err = $null
+            try { Invoke-Rollback -AfterSwitch { [pscustomobject]@{ Level = 'error'; Text = 'healthcheck' } } } catch { $err = $_.Exception.Message }
+            $err | Should -Match ([regex]::Escape($c.Want))
+            $err | Should -Not -Match 'puede estar'
+        }
     }
 
     It 'con el bloqueo tomado no verifica ni vuelve' {

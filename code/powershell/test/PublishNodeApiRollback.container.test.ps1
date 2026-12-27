@@ -12,7 +12,7 @@ contra un contenedor con sshd, node y pm2, desplegando como un usuario sin sudo.
   D. Repetir -RollbackTo previous deshace el rollback.
   E. El release activo como destino no hace nada.
   F. Un destino inexistente o incompleto falla sin mover current.
-  G. Con otra operación en curso (bloqueo) falla sin mover current.
+  G. Con otra operación en curso (bloqueo) falla sin mover current y dice a qué apunta.
   H. Un destino que no arranca: vuelta automática al release en que estaba, reiniciado y verificado.
   I. Un proceso que sigue corriendo desde otro release es un fallo aunque el healthcheck esté en
      verde: vuelta automática.
@@ -30,9 +30,11 @@ contra un contenedor con sshd, node y pm2, desplegando como un usuario sin sudo.
   P. Con un espacio o una comilla en el nombre del release de origen, los comandos manuales del
      error se pegan tal cual en PowerShell y dejan ese release sirviendo.
   Q. Si otra operación mueve current antes de la vuelta automática, el error dice a qué apunta.
+  R. Si la vuelta automática no puede mover current (el release de origen quedó incompleto u
+     otra operación tiene el bloqueo), el error dice a qué apunta, según el servidor.
   N. Con systemd, el sondeo de procesos lee el directorio y el script del MainPID por separado.
 
-Los casos K, L y Q ocurren dentro de un mismo -Apply: Invoke-RemoteScript del módulo se envuelve
+Los casos K, L, Q y R ocurren dentro de un mismo -Apply: Invoke-RemoteScript del módulo se envuelve
 para correr un paso en el servidor justo antes de Switch-Release.sh, como lo haría otra persona.
 
 El empaquetado (build:false) corre en WSL, como en un despliegue real desde Windows.
@@ -267,7 +269,9 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP
         Write-Host "==> G. Otra operación en curso" -ForegroundColor Cyan
         docker exec -d -u deploy $CONTAINER flock /opt/app/$APP/.macss/lock sleep 30
         Start-Sleep -Seconds 1
-        Check ((Invoke-Rollback $r1) -match 'otra operación') 'falla con el bloqueo tomado'
+        $err = Invoke-Rollback $r1
+        Check ($err -match 'otra operación') 'falla con el bloqueo tomado'
+        Check ($err -match "'current' apunta a $([regex]::Escape($r2)), según el servidor") 'y dice a qué apunta current, según el servidor'
         Check ((Current) -eq $r2) 'current no se movió'
         # Patrón anclado: ni el bash de este exec ni el 'sleep infinity' del contenedor.
         Invoke-InContainer 'pkill -f "^sleep 30$" || true' | Out-Null
@@ -334,6 +338,7 @@ node -e 'const fs = require("fs"), [p, s] = process.argv.slice(1); const e = JSO
         $err = Invoke-RollbackRacing $r2 { Invoke-InContainer -AsDeploy "sed -i '/^PORT=/d' $envR2" | Out-Null }
         Write-Host "    $err" -ForegroundColor DarkGray
         Check ($err -match "No se movió 'current'") 'sin PORT, el servidor no mueve current'
+        Check ($err -match "'current' apunta a $([regex]::Escape($r1)), según el servidor") 'y dice a qué apunta current, según el servidor'
         Check ((Current) -eq $r1) 'current sigue en r1'
         Check ((Get-ServerHistory).Count -eq $before) 'nada quedó en el historial'
         Check ((Get-LiveRelease) -eq $r1) 'el proceso no se tocó'
@@ -507,6 +512,39 @@ ln -sfn "$APPDIR/releases/$R1" "$APPDIR/current"
 rm -rf -- "${APPDIR:?}/releases/${OTHER:?}"
 '@ | Out-Null
         Check ($null -eq (Invoke-Rollback $r2)) 'arreglado, el rollback a r2 verifica'
+
+        # ── R. La vuelta automática no puede mover current (4 y 75) ─────────
+        Write-Host "==> R. La vuelta automática falla con 4 o 75: el error dice en qué quedó current" -ForegroundColor Cyan
+        # El destino no arranca y, justo antes de la vuelta, el release de origen pierde su RELEASE
+        # (código 4) u otra operación toma el bloqueo (código 75): 'current' queda en el destino.
+        $names = @{ APPDIR = "/opt/app/$APP"; R1 = $r1; R2 = $r2 }
+        $cases = @(
+            @{
+                Code = 4; Why = 'ya no existe o está incompleto'
+                Before = { Invoke-InContainer -AsDeploy "mv $rel/$r1/RELEASE /tmp/RELEASE.r1" | Out-Null }
+                After = { Invoke-InContainer -AsDeploy "mv /tmp/RELEASE.r1 $rel/$r1/RELEASE" | Out-Null }
+            }
+            @{
+                Code = 75; Why = 'otra operación \(despliegue o rollback\) está en curso'
+                Before = { docker exec -d -u deploy $CONTAINER flock /opt/app/$APP/.macss/lock sleep 30 | Out-Null; Start-Sleep -Seconds 1 }
+                After = { Invoke-InContainer 'pkill -f "^sleep 30$" || true' | Out-Null; Start-Sleep -Seconds 1 }
+            }
+        )
+        foreach ($c in $cases) {
+            Reset-ToR1
+            Invoke-InContainer -AsDeploy -Vars $names 'cp "$APPDIR/releases/$R2/server.js" /tmp/server.r2 && echo "process.exit(1);" > "$APPDIR/releases/$R2/server.js"' | Out-Null
+            # El paso corre antes del primer cambio y deja el del caso para antes de la vuelta.
+            $err = Invoke-RollbackRacing $r2 { $global:MacssBeforeSwitch = $c.Before }
+            Write-Host "    $err" -ForegroundColor DarkGray
+            Check ($err -match "la vuelta a $([regex]::Escape($r1)) también falló \(código $($c.Code): [^)]*$($c.Why)") "[$($c.Code)] la vuelta se niega y dice por qué"
+            Check ($err -match "'current' apunta a $([regex]::Escape($r2)), según el servidor") "[$($c.Code)] el error dice a qué apunta current, según el servidor"
+            Check ($err -notmatch 'puede estar en') "[$($c.Code)] no supone dónde quedó"
+            Check ((Current) -eq $r2) "[$($c.Code)] y es a donde apunta"
+            & $c.After
+            Invoke-InContainer -AsDeploy -Vars $names 'cp /tmp/server.r2 "$APPDIR/releases/$R2/server.js"' | Out-Null
+        }
+        Reset-ToR1
+        Check (((Current) -eq $r1) -and ((Get-LiveRelease) -eq $r1)) 'arreglado, vuelve a r1 y verifica'
 
         # ── N. systemd: el MainPID ──────────────────────────────────────────
         Write-Host "==> N. El sondeo de procesos con systemd" -ForegroundColor Cyan

@@ -41,6 +41,21 @@ macss_current_release() {
     fi
 }
 
+# Qué es 'current' ahora: el release al que apunta, notlink (existe y no es un symlink), none (no
+# existe) o unreadable (no se puede saber: la carpeta de la app no existe o no se puede leer).
+# Leer el symlink no necesita el bloqueo.
+macss_current_state() {
+    if [ -L "$1/current" ]; then
+        macss_current_release "$1"
+    elif [ -e "$1/current" ]; then
+        echo "notlink"
+    elif [ -d "$1" ] && [ -x "$1" ]; then
+        echo "none"
+    else
+        echo "unreadable"
+    fi
+}
+
 # Agrega una línea al historial. Si no se puede escribir, avisa y sigue: el cambio de 'current'
 # ya está hecho y deshacerlo por no poder registrarlo sería peor.
 macss_history_append() {

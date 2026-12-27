@@ -14,8 +14,14 @@
 #      exige el chequeo del tipo de app: el PORT de una API, por ejemplo)
 #   75 otra operación está en curso (bloqueo)
 #
-# Con 1 y 3 imprime CURRENT:<release> (o CURRENT:notlink): a qué apunta 'current' ahora, para
-# que el mensaje final no repita lo que vio el plan.
+# Con cualquier código distinto de 0 (también el 75 del bloqueo, un 1 por falta de flock o un
+# fallo de set -e) la última línea es CURRENT:<estado>, lo que es 'current' al salir, leído sin el
+# bloqueo (macss_current_state): para que el mensaje final diga en qué estado quedó y no repita
+# lo que vio el plan ni lo suponga.
+#   CURRENT:<release>    el release al que apunta
+#   CURRENT:notlink      existe y no es un symlink
+#   CURRENT:none         no existe
+#   CURRENT:unreadable   no se pudo leer (la carpeta de la app no existe o no se puede leer)
 #
 # Variables reemplazadas por PowerShell:
 #   __APP_DIR__          : carpeta de la app (ej: /var/www/<name> o /opt/app/<name>)
@@ -40,18 +46,18 @@ if [ "$USE_SUDO" = "1" ]; then SUDO="sudo"; LOCK_MODE="sudo"; else SUDO=""; LOCK
 CURRENT_LINK="$APP_DIR/current"
 TARGET_DIR="$APP_DIR/releases/$TARGET"
 
+trap 'rc=$?; [ "$rc" -eq 0 ] || echo "CURRENT:$(macss_current_state "$APP_DIR")"; exit "$rc"' EXIT
+
 macss_lock "$APP_DIR" $LOCK_MODE
 
 if [ ! -L "$CURRENT_LINK" ]; then
     echo "ERROR: $CURRENT_LINK no es un symlink; no hay un release activo del que volver." >&2
-    echo "CURRENT:notlink"
     exit 1
 fi
 
 CUR="$(macss_current_release "$APP_DIR")"
 if [ "$CUR" != "$EXPECTED_CURRENT" ]; then
     echo "ERROR: 'current' cambió desde el plan: ahora es $CUR (el plan vio $EXPECTED_CURRENT). Repita -Plan." >&2
-    echo "CURRENT:$CUR"
     exit 3
 fi
 

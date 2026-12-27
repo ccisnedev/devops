@@ -509,8 +509,8 @@ function Invoke-ReleaseCommand {
     # Lo que el plan vio del destino y el servidor confirma antes de mover 'current' (el PORT de
     # una API): solo para ir al destino; la vuelta automática no se condiciona.
     $planSwitch = if ($details -and $details.SwitchPlaceholders) { $details.SwitchPlaceholders } else { @{} }
-    # -> @{ Code; Current }: Current es a qué release apunta 'current' según el servidor, cuando
-    # se negó porque ya no era el que vio el plan ('notlink' si dejó de ser un symlink).
+    # -> @{ Code; Current }: Current es lo que el servidor dice de 'current' al salir con un código
+    # distinto de 0 (el release, notlink, none o unreadable); vacío si no llegó a decirlo.
     $invokeSwitch = {
         param([string]$To, [string]$Expected, [string]$Action, [hashtable]$Confirm = @{})
         $p = $switchBase + $Confirm
@@ -523,13 +523,16 @@ function Invoke-ReleaseCommand {
         $now = @($said | ForEach-Object { "$($_.MessageData)" } | Where-Object { $_ -match '^CURRENT:' }) | Select-Object -Last 1
         [pscustomobject]@{ Code = $code; Current = if ($now) { $now.Substring('CURRENT:'.Length) } else { '' } }
     }
-    # Lo que dijo el servidor de 'current' al negarse a moverlo; $Unknown si no lo dijo.
+    # Lo que dijo el servidor de 'current' al negarse a moverlo; $Unknown si no lo dijo (ssh no
+    # llegó a correr el script).
     $describeCurrent = {
         param([string]$Current, [string]$Unknown)
         switch ($Current) {
-            ''        { $Unknown }
-            'notlink' { "'current' ya no es un symlink, según el servidor." }
-            default   { "'current' apunta a $Current, según el servidor." }
+            ''           { $Unknown }
+            'notlink'    { "'current' ya no es un symlink, según el servidor." }
+            'none'       { "'current' no existe, según el servidor." }
+            'unreadable' { "El servidor no pudo leer a qué apunta 'current'." }
+            default      { "'current' apunta a $Current, según el servidor." }
         }
     }
     # El paso del tipo de app, con su resultado normalizado: una excepción o un bloque que no

@@ -31,13 +31,8 @@ if [ ! -d "$APP_DIR/releases" ]; then
     exit 0
 fi
 
-if [ -L "$APP_DIR/current" ]; then
-    echo "CURRENT:$(macss_current_release "$APP_DIR")"
-elif [ -e "$APP_DIR/current" ]; then
-    echo "CURRENT:notlink"
-else
-    echo "CURRENT:none"
-fi
+# Con <app>/releases legible, la carpeta de la app también lo es: nunca unreadable.
+echo "CURRENT:$(macss_current_state "$APP_DIR")"
 echo "PREVIOUS:$(macss_history_previous "$APP_DIR")"
 if [ -f "$HISTORY" ]; then
     echo "HISTORY:$(wc -l < "$HISTORY" | tr -d ' ')"
