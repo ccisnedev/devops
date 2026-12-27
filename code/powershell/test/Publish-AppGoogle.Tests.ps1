@@ -52,6 +52,7 @@ BeforeAll {
                 beta       = @()
                 internal   = @(New-AgRelease 35 'completed' '1.4.0')
             }
+            Bundles = @(@{ versionCode = 35; sha256 = 'aa' * 32 }, @{ versionCode = 36; sha256 = 'bb' * 32 })
             Edits = @{}; Opened = 0; Calls = @(); Tokens = @(); Uploads = 0; Commits = 0; Track = $null
             Faults = @{}; UploadCode = 37; UploadSha = $null; IgnoreCommit = $false; OnInsert = $null
             Output = (New-Object System.Collections.Generic.List[string]); TokenCount = 0; Interactive = $Interactive; Answer = 'n'
@@ -96,6 +97,7 @@ BeforeAll {
                 '^GET .*/tracks$' {
                     return New-AgReply 200 @{ tracks = @(foreach ($t in $edit.Keys) { if ($edit[$t].Count) { @{ track = $t; releases = @($edit[$t]) } } else { @{ track = $t } } }) }
                 }
+                '^GET .*/bundles$' { return New-AgReply 200 @{ bundles = @($p.Bundles) } }
                 '^PUT .*/tracks/(.+)$' {
                     $name = [uri]::UnescapeDataString($Matches[1])
                     $p.Track = [Text.Encoding]::UTF8.GetString($Body) | ConvertFrom-Json
@@ -152,7 +154,7 @@ Describe 'Publish-AppGoogle -Plan' {
         $text | Should -BeLike '*beta*(vacía)*'
         $text | Should -BeLike '*es-419 (22/500)*Corrección de errores.*'
         $text | Should -BeLike '*Hay cambios por publicar*'
-        $script:play.Calls | Should -Be @('POST :edits', 'GET :edits/e1/tracks', 'DELETE :edits/e1')
+        $script:play.Calls | Should -Be @('POST :edits', 'GET :edits/e1/tracks', 'GET :edits/e1/bundles', 'DELETE :edits/e1')
         Test-AgUntouched
     }
 
@@ -196,6 +198,31 @@ Describe 'Publish-AppGoogle -Plan' {
         { Invoke-Ag (New-AgProject) 'Plan' } | Should -Not -Throw
         Get-AgText | Should -BeLike "*-Apply se detendría*'production'*39 ($Status)*37*"
         Get-AgText | Should -Not -BeLike '*Hay cambios por publicar*'
+    }
+
+    It 'si Google Play no tiene el código, no habla de reutilizar' {
+        Invoke-Ag (New-AgProject) 'Plan'
+        Get-AgText | Should -Not -BeLike '*Google Play ya tiene*'
+    }
+
+    It 'si Google Play ya tiene el paquete y no está en ninguna pista, sigue y lo dice (<Case>)' -ForEach @(
+        @{ Case = 'mismo archivo'; Sha = 'local'; Text = '*Google Play ya tiene este mismo paquete*37*se reutiliza*' }
+        @{ Case = 'otro archivo'; Sha = 'cc' * 32; Text = '*Google Play ya tiene otro archivo*37*pubspec.yaml*' }
+        @{ Case = 'sin SHA-256'; Sha = ''; Text = '*Google Play ya tiene un paquete*37*se reutiliza si el archivo es idéntico*' }
+    ) {
+        $dir = New-AgProject
+        $script:play.Bundles += @{ versionCode = 37; sha256 = $(if ($Sha -eq 'local') { $script:sha } else { $Sha }) }
+        Invoke-Ag $dir 'Plan'
+        Get-AgText | Should -BeLike $Text
+        Get-AgText | Should -BeLike '*Hay cambios por publicar*'
+    }
+
+    It 'si no puede listar los paquetes, lo dice y el plan sigue' {
+        $script:play.Faults['^GET .*/bundles$'] = New-AgErrorReply 500 'Backend Error'
+        { Invoke-Ag (New-AgProject) 'Plan' } | Should -Not -Throw
+        Get-AgText | Should -BeLike '*No se pudo leer qué paquetes tiene Google Play*Backend Error*'
+        Get-AgText | Should -BeLike '*Hay cambios por publicar*'
+        $script:play.Edits.Count | Should -Be 0
     }
 
     It 'si la pista no existe, informa las que hay' {
@@ -243,7 +270,7 @@ Describe 'Publish-AppGoogle -Apply' {
     It 'sube, asigna la pista, confirma y verifica, en ese orden' {
         Invoke-Ag (New-AgProject) 'Apply'
         $script:play.Calls | Should -Be @(
-            'POST :edits', 'GET :edits/e1/tracks', 'DELETE :edits/e1'
+            'POST :edits', 'GET :edits/e1/tracks', 'GET :edits/e1/bundles', 'DELETE :edits/e1'
             'POST :edits', 'GET :edits/e2/tracks', 'POST /upload:edits/e2/bundles?uploadType=resumable', 'PUT https://upload.test/session'
             'PUT :edits/e2/tracks/production', 'POST :edits/e2:commit?changesInReviewBehavior=ERROR_IF_IN_REVIEW'
             'POST :edits', 'GET :edits/e3/tracks', 'DELETE :edits/e3')
@@ -359,6 +386,14 @@ Describe 'Publish-AppGoogle -Apply' {
         $script:play.Faults['^DELETE :edits/e2'] = New-AgErrorReply 500 'Backend Error'
         { Invoke-Ag (New-AgProject) 'Apply' } | Should -Throw '*código de versión*'
         Get-AgText | Should -BeLike '*No se pudo descartar la edición*'
+    }
+
+    It 'reutiliza un paquete que Google Play ya tenía y lo publica' {
+        $dir = New-AgProject
+        $script:play.Bundles += @{ versionCode = 37; sha256 = $script:sha }
+        Invoke-Ag $dir 'Apply'
+        $script:play.Commits | Should -Be 1
+        Get-AgText | Should -BeLike '*se reutiliza*Enviado y verificado*'
     }
 
     It 'si las pistas cambian entre el plan y la transacción, no sube' {
