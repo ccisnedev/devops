@@ -19,6 +19,7 @@
         , 'Publish-DartApi'
         , 'Publish-CloudRun'
         , 'Publish-FirebaseHosting'
+        , 'Publish-AppGoogle'
         , 'Publish-EnvSecret'
         , 'Publish-DockerStack'
         , 'Publish-FlutterWeb'
