@@ -24,9 +24,10 @@ contra un contenedor con sshd, node y pm2, desplegando como un usuario sin sudo.
   M. Un .env enlazado: a un archivo del propio release es su .env (se comparan claves), a
      shared/.env es el compartido y a otro sitio se nombra con su ruta, como aviso, también si
      los dos releases enlazan al mismo archivo.
-  O. Un arranque que corre otro código: el ecosystem del destino con --eval en interpreter_args,
-     o con un argumento que apunta a otro release, es un fallo aunque el directorio, el script
-     y el healthcheck estén bien: vuelta automática.
+  O. Un arranque con código en línea: el ecosystem del destino con --eval en interpreter_args es
+     un fallo aunque el directorio, el script y el healthcheck estén bien.
+  W. Arranques legítimos (--max-old-space-size, --enable-source-maps, --inspect, -r de un archivo
+     propio, modo cluster con node_args): el rollback verifica.
   P. Con un espacio o una comilla en el nombre del release de origen, los comandos manuales del
      error se pegan tal cual en PowerShell y dejan ese release sirviendo.
   Q. Si otra operación mueve current antes de la vuelta automática, el error dice a qué apunta.
@@ -118,7 +119,7 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP
             & $script:MacssRealInvokeRemoteScript @PSBoundParameters
         }
         # Igual con el sondeo de procesos: si hay líneas en $global:MacssProbeTail, el siguiente
-        # Test-NodeProcessRelease.sh las corre al final, una vez.
+        # Test-NodeProcessRelease.sh las corre al final (antes de su 'exit 0'), una vez.
         $script:MacssRealInvokeRemoteScriptCapture = ${function:Invoke-RemoteScriptCapture}
         Set-Item -Path function:script:Invoke-RemoteScriptCapture -Value {
             [CmdletBinding()]
@@ -127,7 +128,7 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP
             $tail = $global:MacssProbeTail
             if ($tail -and $ScriptPrefix -like 'psdevops_procs_*') {
                 $global:MacssProbeTail = $null
-                $PSBoundParameters['ScriptContent'] = $ScriptContent + "`n" + $tail + "`n"
+                $PSBoundParameters['ScriptContent'] = ($ScriptContent -replace '(?s)\nexit 0\s*$', "`n$tail`nexit 0`n")
             }
             & $script:MacssRealInvokeRemoteScriptCapture @PSBoundParameters
         }
@@ -414,10 +415,9 @@ node -e 'const fs = require("fs"), [p, s] = process.argv.slice(1); const e = JSO
         Check (($null -eq (Invoke-Rollback $r2)) -and ((Get-LiveRelease) -eq $r2)) 'con los .env de vuelta, el rollback a r2 verifica'
 
         # ── O. Un arranque que corre otro código ────────────────────────────
-        Write-Host "==> O. El ecosystem del destino arranca con --eval, o con un argumento de otro release" -ForegroundColor Cyan
+        Write-Host "==> O. El ecosystem del destino arranca con --eval" -ForegroundColor Cyan
         # El directorio y el script del proceso son los del destino y el healthcheck responde, pero
-        # con --eval el código que corre es el de r1, y con el argumento el arranque usa un archivo
-        # de r1.
+        # con --eval el código que corre es el de r1 y no sale de un archivo.
         $patchEco = {
             param([hashtable]$Fields)
             $json = $Fields | ConvertTo-Json -Compress
@@ -436,13 +436,23 @@ node -e 'const fs = require("fs"), p = process.env.ECO; const e = JSON.parse(fs.
         Check ((Served) -match [regex]::Escape("`"release`":`"$r1`"")) 'y responde r1'
         Invoke-InContainer -AsDeploy "cp /tmp/eco.bak $eco" | Out-Null
 
-        & $patchEco @{ args = @('--config', "$rel/$r1/RELEASE") }
-        $err = Invoke-Rollback $r2
-        Write-Host "    $err" -ForegroundColor DarkGray
-        Check ($err -match "$APP \(pid \d+\) corre desde releases/$([regex]::Escape($r2)), pero un argumento de su arranque apunta a releases/$([regex]::Escape($r1))/RELEASE") 'con un argumento de r1: nombra el proceso y la ruta'
-        Check ($err -match "Se volvió a $([regex]::Escape($r1)).*reiniciado y verificado") 'y vuelve al release en que estaba, verificado'
-        Check ((Current) -eq $r1) 'current quedó en r1'
-        Invoke-InContainer -AsDeploy "cp /tmp/eco.bak $eco" | Out-Null
+        # ── W. Arranques legítimos ──────────────────────────────────────────
+        Write-Host "==> W. Arranques legítimos: el rollback verifica" -ForegroundColor Cyan
+        Invoke-InContainer -AsDeploy "echo '// precarga propia' > $rel/$r2/hook.js" | Out-Null
+        $legit = [ordered]@{
+            'opciones de node y -r propio' = @{ node_args = @('--max-old-space-size=128', '--enable-source-maps', '--inspect=127.0.0.1:0', '-r', './hook.js') }
+            'cluster con node_args'        = @{ exec_mode = 'cluster'; instances = 2; node_args = '--max-old-space-size=128' }
+        }
+        foreach ($case in $legit.GetEnumerator()) {
+            Reset-ToR1
+            & $patchEco $case.Value
+            $err = Invoke-Rollback $r2
+            if ($err) { Write-Host "    $err" -ForegroundColor DarkGray }
+            Check (($null -eq $err) -and ((Current) -eq $r2)) "[$($case.Key)] el rollback a r2 verifica"
+            Check ((Served) -match [regex]::Escape("`"release`":`"$r2`"")) "[$($case.Key)] y responde r2"
+            Invoke-InContainer -AsDeploy "cp /tmp/eco.bak $eco" | Out-Null
+        }
+        Reset-ToR1
         Check (($null -eq (Invoke-Rollback $r2)) -and ((Get-LiveRelease) -eq $r2)) 'con el ecosystem de vuelta, el rollback a r2 verifica'
 
         # ── P. Un espacio o una comilla en el nombre del release ────────────

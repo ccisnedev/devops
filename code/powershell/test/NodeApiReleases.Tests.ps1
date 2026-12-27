@@ -155,11 +155,11 @@ Describe 'Get-NodeApiRollbackDetails' {
 }
 
 Describe 'ConvertTo-NodeProcessCheck' {
-    # PROC:<nombre>\t<pid>\t<release de su directorio>\t<release de su script>\t<arranque>[\t<ruta>...]
+    # PROC:<nombre>\t<pid>\t<release de su directorio>\t<release de su script>\t<arranque>
     It 'verifica si todos los procesos corren desde el release, directorio y script' {
         $r = Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv1`t-", "PROC:api-worker`t102`tv1`tv1`t-") -Release 'v1' -ProcessManager 'pm2'
         $r.Level | Should -Be 'ok'
-        $r.Text | Should -Match '2 proceso\(s\) corriendo desde releases/v1 \(api, api-worker\)'
+        $r.Text | Should -Be '2 proceso(s) corriendo desde releases/v1 (api, api-worker)'
     }
 
     It 'un proceso que sigue en otro release es un fallo, aunque el resto esté bien' {
@@ -189,22 +189,12 @@ Describe 'ConvertTo-NodeProcessCheck' {
         (Invoke-ProcCheck -Lines @('PM:unavailable') -Release 'v1' -ProcessManager 'pm2').Level | Should -Be 'error'
     }
 
-    It 'un arranque con --eval, --print o un módulo que no es un archivo no se puede verificar: fallo que nombra la opción (V2-F1)' {
-        foreach ($flag in '--eval', '-p', '--import data:') {
+    It 'un arranque con código en línea no se puede verificar: fallo que nombra la opción (V2-F1)' {
+        foreach ($flag in '--eval', '-p', '--run', '- (stdin)') {
             $r = Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv1`t$flag") -Release 'v1' -ProcessManager 'pm2'
             $r.Level | Should -Be 'error'
-            $r.Text | Should -Match ("api \(pid 101\) arranca con " + [regex]::Escape($flag) + ':.*no se puede verificar')
+            $r.Text | Should -Match ("api \(pid 101\) arranca con " + [regex]::Escape($flag) + ':.*no sale de un archivo')
         }
-    }
-
-    It 'un argumento del arranque que resuelve a otro release es un fallo que nombra la ruta (V2-F1)' {
-        $r = Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv1`t-`tv2/dist/server.js") -Release 'v1' -ProcessManager 'pm2'
-        $r.Level | Should -Be 'error'
-        $r.Text | Should -Match 'api \(pid 101\) corre desde releases/v1, pero un argumento de su arranque apunta a releases/v2/dist/server\.js'
-    }
-
-    It 'las rutas del propio release no son un fallo' {
-        (Invoke-ProcCheck -Lines @("PROC:api`t101`tv1`tv1`t-`tv1/instrument.js") -Release 'v1' -ProcessManager 'pm2').Level | Should -Be 'ok'
     }
 
     It 'un arranque que no se pudo leer, o una línea sin ese campo, es un fallo (V2-F1)' {

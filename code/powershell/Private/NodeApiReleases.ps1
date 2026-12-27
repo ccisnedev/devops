@@ -8,9 +8,9 @@
 #   - el plan compara el .env (solo nombres de claves) y el puerto del release activo con los
 #     del destino, y dice lo que no vuelve atrás: la base de datos, shared/ y la versión de Node;
 #   - después de mover 'current' se reinicia por el mismo camino del despliegue
-#     (Manage-NodeProcess.sh), se hace el healthcheck en el puerto del destino y se comprueba
-#     que los procesos vivos corren desde releases/<destino>: su directorio, su script y las
-#     opciones y argumentos con que arrancaron (Test-NodeProcessRelease.sh).
+#     (Manage-NodeProcess.sh), se hace el healthcheck en el puerto del destino y se buscan las
+#     fallas operativas: un proceso que no se reinició o corre desde otro release (directorio y
+#     script) y un arranque con código en línea (Test-NodeProcessRelease.sh).
 
 function Resolve-NodeApiReleaseConfig {
     <#
@@ -222,7 +222,8 @@ function Get-NodeApiRollbackDetails {
     $actions = @(
         $restart
         "Healthcheck en $hc ($($Config.HealthRetries) intentos cada $($Config.HealthInterval)s)"
-        "Comprobar que los procesos de $($Config.Name) corren desde releases/${Target}: directorio, script y opciones de arranque"
+        ("Comprobar que los procesos de $($Config.Name) corren desde releases/${Target} (directorio y script) " +
+            "y que ninguno arranca con código en línea (--eval y parecidos)")
     )
     return @{ Notes = $notes; Actions = $actions; SwitchPlaceholders = @{ '__EXPECTED_PORT__' = $tPort } }
 }
@@ -230,20 +231,18 @@ function Get-NodeApiRollbackDetails {
 function ConvertTo-NodeProcessCheck {
     <#
     .SYNOPSIS
-    Puro: interpreta Test-NodeProcessRelease.sh. Verifica solo si todos los procesos de la app
-    corren desde releases/<Release>: su directorio de trabajo, el script que ejecutan y las
-    opciones y argumentos con que arrancaron.
+    Puro: interpreta Test-NodeProcessRelease.sh. Busca las fallas operativas después de reiniciar:
+    un proceso de la app que no corre desde releases/<Release> (su directorio de trabajo o el
+    script que ejecuta) y uno que arrancó con código en línea.
     .DESCRIPTION
-    Un proceso que corre desde otro release es un fallo aunque el healthcheck esté en verde: el
-    healthcheck no dice qué release responde. Tampoco basta el directorio: un ecosystem con cwd
-    en current y el script fijado a otro release corre el código de ese otro release. Ni el
-    script: con --eval el código no está en ningún archivo, y un --require o un argumento puede
-    cargar uno de otro release. Lo que no se puede verificar es un fallo: se rechaza, no se
-    interpreta.
+    No prueba qué código responde (ADR 0027 §6). La configuración de arranque del operador
+    (opciones de node, módulos que se precargan) se toma como confiable y no se analiza; solo se
+    rechazan los arranques cuyo código no sale de un archivo (--eval y parecidos), porque ahí no
+    hay script que comparar.
 
-    Tampoco se interpreta una salida que no está completa: si el sondeo terminó con un código
-    distinto de 0 (255 es ssh que no conectó o se cortó) o falta su marca de fin PROBE:end,
-    podría faltar justo el proceso que corre desde otro release. ExitCode es el de ssh.
+    No se interpreta una salida que no está completa: si el sondeo terminó con un código distinto
+    de 0 (255 es ssh que no conectó o se cortó) o falta su marca de fin PROBE:end, podría faltar
+    justo el proceso que corre desde otro release. ExitCode es el de ssh.
     #>
     [CmdletBinding()]
     param(
@@ -253,43 +252,30 @@ function ConvertTo-NodeProcessCheck {
         [Parameter(Mandatory)][string]$ProcessManager
     )
 
+    $fail = { param($t) [pscustomobject]@{ Level = 'error'; Text = $t } }
     # Lo que respondió un sondeo que falló no se repite: puede traer datos del servidor.
-    if ($ExitCode -eq 255) {
-        return [pscustomobject]@{ Level = 'error'; Text = "ssh no pudo conectar para el sondeo de procesos, o la conexión se cortó (código 255)" }
-    }
-    if ($ExitCode -ne 0) {
-        return [pscustomobject]@{ Level = 'error'; Text = "el sondeo de procesos terminó con código ${ExitCode}: su salida no está completa" }
-    }
+    if ($ExitCode -eq 255) { return & $fail "ssh no pudo conectar para el sondeo de procesos, o la conexión se cortó (código 255)" }
+    if ($ExitCode -ne 0) { return & $fail "el sondeo de procesos terminó con código ${ExitCode}: su salida no está completa" }
     $all = @($Lines | ForEach-Object { "$_".TrimEnd("`r") })
-    if ($all -notcontains 'PROBE:end') {
-        return [pscustomobject]@{ Level = 'error'; Text = "la salida del sondeo de procesos llegó incompleta: le falta su marca de fin" }
-    }
-    if ($all -contains 'PM:unavailable') {
-        return [pscustomobject]@{ Level = 'error'; Text = "no se encontró $ProcessManager en el servidor para comprobar desde qué release corren los procesos" }
-    }
-    if ($all -contains 'PM:unreadable') {
-        return [pscustomobject]@{ Level = 'error'; Text = "no se pudo leer la lista de procesos de $ProcessManager" }
-    }
+    if ($all -notcontains 'PROBE:end') { return & $fail "la salida del sondeo de procesos llegó incompleta: le falta su marca de fin" }
+    if ($all -contains 'PM:unavailable') { return & $fail "no se encontró $ProcessManager en el servidor para comprobar desde qué release corren los procesos" }
+    if ($all -contains 'PM:unreadable') { return & $fail "no se pudo leer la lista de procesos de $ProcessManager" }
 
     # Sin el campo del arranque, la línea no dice si se pudo leer: cuenta como ilegible.
-    $procs = foreach ($l in $all) {
+    $procs = @(foreach ($l in $all) {
         if ($l -match '^PROC:(.*)$') {
             $f = $Matches[1] -split "`t"
             if ($f.Count -ge 4) {
                 [pscustomobject]@{
                     Name = $f[0]; Pid = $f[1]; Release = $f[2]; Code = $f[3]
                     Start = if ($f.Count -ge 5) { $f[4] } else { '?' }
-                    Foreign = @(if ($f.Count -ge 6) { $f[5..($f.Count - 1)] })
                 }
             }
         }
-    }
-    $procs = @($procs)
-    if ($procs.Count -eq 0) {
-        return [pscustomobject]@{ Level = 'error'; Text = "no hay procesos de la app en $ProcessManager" }
-    }
+    })
+    if ($procs.Count -eq 0) { return & $fail "no hay procesos de la app en $ProcessManager" }
 
-    $bad = foreach ($p in $procs) {
+    $bad = @(foreach ($p in $procs) {
         $who = "$($p.Name) (pid $($p.Pid))"
         if ($p.Release -cne $Release) {
             switch -Regex ($p.Release) {
@@ -312,16 +298,13 @@ function ConvertTo-NodeProcessCheck {
                 '^!'     { "$who corre desde releases/$Release, pero su script está fuera de releases/: $($p.Code.Substring(1))"; break }
                 default  { "$who corre desde releases/$Release, pero su script viene de releases/$($p.Code)" }
             }
-            continue
         }
-        $other = @($p.Foreign | Where-Object { ($_ -split '/', 2)[0] -cne $Release }) | Select-Object -First 1
-        if ($other) { "$who corre desde releases/$Release, pero un argumento de su arranque apunta a releases/$other" }
-    }
-    $bad = @($bad)
+    })
     if ($bad.Count -gt 0) {
-        return [pscustomobject]@{ Level = 'error'; Text = ("no todos los procesos corren desde releases/${Release}: " + ($bad -join '; ')) }
+        return & $fail ("no todos los procesos corren desde releases/${Release}: " + ($bad -join '; '))
     }
-    $names = ($procs | ForEach-Object { $_.Name }) -join ', '
+
+    $names = @($procs | ForEach-Object { $_.Name } | Select-Object -Unique) -join ', '
     return [pscustomobject]@{ Level = 'ok'; Text = "$($procs.Count) proceso(s) corriendo desde releases/${Release} ($names)" }
 }
 
