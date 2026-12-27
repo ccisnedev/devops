@@ -570,7 +570,10 @@ function Test-AppGoogleRelease {
 function Format-AppGoogleReleases {
     <#
     .SYNOPSIS
-        Versiones de una pista en una línea: `1.4.1 (36) completed, 1.4.2 (37) inProgress 10 %`.
+        Versiones de una pista en una línea: `37 (1.4.2) completed, 1.5.0 (38) inProgress 10 %`.
+    .DESCRIPTION
+        Los códigos van entre paréntesis solo si el nombre no los contiene todos. Un número que es
+        parte de otro, como el 39 de 1.39.0, no cuenta.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -578,7 +581,10 @@ function Format-AppGoogleReleases {
 
     if ($Releases.Count -eq 0) { return '(vacía)' }
     return (@($Releases | ForEach-Object {
-                $text = "$($_.Name) ($($_.Codes -join ', ')) $($_.Status)".Trim()
+                $name = $_.Name
+                $missing = @($_.Codes | Where-Object { $name -notmatch "(?<![\w.])$_(?![\w.])" })
+                $codes = if ($missing.Count -gt 0) { "($($_.Codes -join ', '))" }
+                $text = @($name, $codes, $_.Status | Where-Object { $_ }) -join ' '
                 if ($_.Fraction) { $text += " $([Math]::Round(100 * [double]$_.Fraction, 2)) %" }
                 $text
             }) -join ', ')
