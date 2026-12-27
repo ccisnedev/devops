@@ -188,3 +188,272 @@ Describe 'Read-AppGoogleReleaseNotes' {
         { Read-AgNotes $dir } | Should -Throw '*es-419.txt*UTF-8*'
     }
 }
+
+Describe 'Get-AppGoogleAccessToken' {
+
+    BeforeAll {
+        function Get-AgToken {
+            InModuleScope macss-devops { Get-AppGoogleAccessToken -ServiceAccount 'deploy@my-project.iam.gserviceaccount.com' }
+        }
+    }
+
+    It 'pide el token suplantando la cuenta, solo con el alcance androidpublisher' {
+        Mock -ModuleName macss-devops Invoke-CloudRunGcloud { [pscustomobject]@{ Output = @('tok-123 '); ExitCode = 0; Error = '' } }
+        Get-AgToken | Should -Be 'tok-123'
+        Should -Invoke -ModuleName macss-devops Invoke-CloudRunGcloud -Times 1 -Exactly -ParameterFilter {
+            $Target.ServiceAccount -eq 'deploy@my-project.iam.gserviceaccount.com' -and $NoProject -and
+            ($Arguments -join ' ') -eq 'auth print-access-token --scopes=https://www.googleapis.com/auth/androidpublisher'
+        }
+    }
+
+    It 'si gcloud falla, dice qué permiso revisar y conserva el detalle' {
+        Mock -ModuleName macss-devops Invoke-CloudRunGcloud { [pscustomobject]@{ Output = @(); ExitCode = 1; Error = 'PERMISSION_DENIED: getAccessToken' } }
+        { Get-AgToken } | Should -Throw '*DEPLOY_SERVICE_ACCOUNT*roles/iam.serviceAccountTokenCreator*getAccessToken*'
+    }
+}
+
+Describe 'Invoke-AppGoogleApi' {
+
+    BeforeAll {
+        $script:edit = @{ Package = 'com.example.app'; Token = 'tok-que-no-se-imprime' }
+        function Invoke-AgApi([hashtable]$Params) {
+            InModuleScope macss-devops -Parameters @{ S = $script:edit; P = $Params } { param($S, $P) Invoke-AppGoogleApi -Session $S @P }
+        }
+        function New-AgError([int]$Code, [string]$Status, [string]$Message, $Details) {
+            $e = @{ error = @{ code = $Code; message = $Message; status = $Status } }
+            if ($Details) { $e.error.details = @($Details) }
+            return ($e | ConvertTo-Json -Depth 8)
+        }
+        function Get-AgFailure([int]$Code, [string]$Content) {
+            $script:reply = @{ StatusCode = $Code; Content = $Content; Headers = @{} }
+            Mock -ModuleName macss-devops Invoke-AppGoogleHttp { $script:reply }
+            try { Invoke-AgApi @{ Method = 'POST'; Path = 'edits'; Action = 'abrir una edición' } }
+            catch { return $_.Exception.Message }
+            throw 'No falló.'
+        }
+    }
+
+    It 'llama a la app del env file, con el token en la cabecera y el cuerpo en JSON UTF-8' {
+        Mock -ModuleName macss-devops Invoke-AppGoogleHttp { @{ StatusCode = 200; Content = '{"id":"e1"}'; Headers = @{} } }
+        (Invoke-AgApi @{ Method = 'PUT'; Path = 'edits/e1/tracks/beta'; Body = @{ text = 'más' }; Action = 'x' }).id | Should -Be 'e1'
+        Should -Invoke -ModuleName macss-devops Invoke-AppGoogleHttp -Times 1 -Exactly -ParameterFilter {
+            $Method -eq 'PUT' -and
+            $Uri -eq 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.example.app/edits/e1/tracks/beta' -and
+            $Headers.Authorization -eq 'Bearer tok-que-no-se-imprime' -and $ContentType -like 'application/json*' -and
+            ([Text.Encoding]::UTF8.GetString($Body) | ConvertFrom-Json).text -eq 'más'
+        }
+    }
+
+    It 'API deshabilitada: dice qué habilitar y en qué proyecto' {
+        $m = Get-AgFailure 403 (New-AgError 403 'PERMISSION_DENIED' 'Google Play Android Developer API has not been used in project 123456789012 before or it is disabled.' @{
+                '@type' = 'type.googleapis.com/google.rpc.ErrorInfo'; reason = 'SERVICE_DISABLED'; domain = 'googleapis.com'
+                metadata = @{ service = 'androidpublisher.googleapis.com'; consumer = 'projects/123456789012' } })
+        $m | Should -BeLike '*no está habilitada*gcloud services enable androidpublisher.googleapis.com --project=123456789012*'
+        $m | Should -BeLike '*abrir una edición*HTTP 403*'
+    }
+
+    It 'cuenta sin acceso a la app: dice dónde invitarla' {
+        Get-AgFailure 403 (New-AgError 403 'PERMISSION_DENIED' 'The caller does not have permission') |
+            Should -BeLike '*DEPLOY_SERVICE_ACCOUNT*com.example.app*Play Console*Usuarios y permisos*The caller does not have permission*'
+    }
+
+    It 'paquete inexistente: revisa PLAY_PACKAGE_NAME y recuerda la primera subida manual' {
+        Get-AgFailure 404 (New-AgError 404 'NOT_FOUND' 'Package not found: com.example.app.') |
+            Should -BeLike '*com.example.app*PLAY_PACKAGE_NAME*primer paquete*Play Console*'
+    }
+
+    It 'app nunca publicada con estado completed: pide draft' {
+        Get-AgFailure 400 (New-AgError 400 'INVALID_ARGUMENT' 'Only releases with status draft may be created on draft app.') |
+            Should -BeLike '*nunca se ha publicado*PLAY_RELEASE_STATUS=draft*'
+    }
+
+    It 'cambios en revisión: no los cancela y dice qué hacer' {
+        Get-AgFailure 400 (New-AgError 400 'FAILED_PRECONDITION' 'You already have changes in review.' @{
+                '@type' = 'type.googleapis.com/google.rpc.ErrorInfo'; reason = 'CHANGES_ALREADY_IN_REVIEW'; domain = 'googleapis.com' }) |
+            Should -BeLike '*cambios en revisión*no la cancela*'
+    }
+
+    It 'cambios que Google no envía solos a revisión: remite a Play Console' {
+        Get-AgFailure 400 (New-AgError 400 'INVALID_ARGUMENT' 'Changes cannot be sent for review automatically. Please set the query parameter changesNotSentForReview to true.') |
+            Should -BeLike '*Play Console*a mano*'
+    }
+
+    It 'código de versión ya usado: pide subir el número de compilación' {
+        Get-AgFailure 403 (New-AgError 403 'PERMISSION_DENIED' 'Version code 37 has already been used.') |
+            Should -BeLike '*código de versión*pubspec.yaml*'
+    }
+
+    It 'token rechazado, sin respuesta y otro error: conserva lo que dijo Google' {
+        Get-AgFailure 401 (New-AgError 401 'UNAUTHENTICATED' 'Invalid credentials') | Should -BeLike '*token*HTTP 401*'
+        Get-AgFailure 0 'No such host is known' | Should -BeLike '*No hubo respuesta*No such host is known*'
+        Get-AgFailure 500 '<html>Backend Error</html>' | Should -BeLike '*abrir una edición*HTTP 500*Backend Error*'
+    }
+
+    It 'ningún error incluye el token' {
+        Get-AgFailure 403 (New-AgError 403 'PERMISSION_DENIED' 'x') | Should -Not -BeLike '*tok-que-no-se-imprime*'
+    }
+}
+
+Describe 'ConvertFrom-AppGoogleTracks y Get-AppGoogleDecision' {
+
+    BeforeAll {
+        $script:json = '{"kind":"androidpublisher#tracksListResponse","tracks":[
+            {"track":"production","releases":[{"name":"1.4.1","versionCodes":["36"],"status":"completed"},{"name":"1.4.0","versionCodes":["35"],"status":"halted"}]},
+            {"track":"beta","releases":[{"versionCodes":["37"],"status":"inProgress","userFraction":0.1}]},
+            {"track":"internal"}]}'
+        function Read-AgTracks {
+            InModuleScope macss-devops -Parameters @{ J = $script:json } { param($J) ConvertFrom-AppGoogleTracks -Response ($J | ConvertFrom-Json) }
+        }
+        function Get-AgDecision([string]$Track, [int]$Code, [string]$Status = 'completed') {
+            InModuleScope macss-devops -Parameters @{ L = @(Read-AgTracks); T = $Track; C = $Code; S = $Status } { param($L, $T, $C, $S)
+                Get-AppGoogleDecision -Tracks $L -Track $T -VersionCode $C -Status $S }
+        }
+    }
+
+    It 'lee las pistas, también las vacías' {
+        $t = @(Read-AgTracks)
+        @($t | ForEach-Object { $_.Name }) | Should -Be @('production', 'beta', 'internal')
+        @($t[0].Releases).Count | Should -Be 2
+        $t[0].Releases[0].Codes | Should -Be @(36)
+        @($t[2].Releases).Count | Should -Be 0
+    }
+
+    It 'una respuesta sin pistas no falla' {
+        @(InModuleScope macss-devops { ConvertFrom-AppGoogleTracks -Response ('{}' | ConvertFrom-Json) }).Count | Should -Be 0
+    }
+
+    It 'versión nueva: publicar' {
+        (Get-AgDecision 'production' 38).Action | Should -Be 'publicar'
+        (Get-AgDecision 'internal' 38).Action | Should -Be 'publicar'
+    }
+
+    It 'la pista ya tiene el código: nada' {
+        $d = Get-AgDecision 'production' 36
+        $d.Action | Should -Be 'nada'
+        $d.Reason | Should -BeLike "*'production'*36*completed*"
+        $d.Reason | Should -Not -BeLike '*PLAY_RELEASE_STATUS*'
+    }
+
+    It 'la pista tiene el código con otro estado: nada, y lo dice' {
+        $d = Get-AgDecision 'production' 35
+        $d.Action | Should -Be 'nada'
+        $d.Reason | Should -BeLike '*halted*PLAY_RELEASE_STATUS*completed*Play Console*'
+    }
+
+    It 'el código está en otra pista: detener y decir en cuál' {
+        $d = Get-AgDecision 'production' 37
+        $d.Action | Should -Be 'detener'
+        $d.Reason | Should -BeLike "*37*'beta'*inProgress*"
+    }
+
+    It 'la pista no existe en la app: detener y listar las que hay' {
+        $d = Get-AgDecision 'qa' 38
+        $d.Action | Should -Be 'detener'
+        $d.Reason | Should -BeLike "*'qa'*production, beta, internal*"
+    }
+}
+
+Describe 'Send-AppGoogleBundle' {
+
+    BeforeAll {
+        # Servidor simulado del protocolo de subida reanudable. $script:faults da respuestas
+        # forzadas por número de petición; el resto acepta los bytes en orden.
+        function Set-AgUpload([hashtable]$Faults = @{}) {
+            $script:up = @{ Requests = @(); Stored = (New-Object System.IO.MemoryStream); Faults = $Faults; Count = 0; Store = $null }
+            Mock -ModuleName macss-devops Start-Sleep {}
+            Mock -ModuleName macss-devops Write-Host {}
+            Mock -ModuleName macss-devops Invoke-AppGoogleHttp {
+                $script:up.Requests += , @{ Method = $Method; Uri = $Uri; Headers = $Headers; Length = $(if ($Body) { $Body.Length } else { 0 }); ContentType = $ContentType }
+                if ($Method -eq 'POST') { return @{ StatusCode = 200; Content = ''; Headers = @{ Location = 'https://upload.test/session?upload_id=abc' } } }
+                $script:up.Count++
+                $fault = $script:up.Faults[$script:up.Count]
+                if ($fault -and -not $fault.StoreFirst) { return @{ StatusCode = $fault.Code; Content = "$($fault.Content)"; Headers = @{} } }
+                $m = [regex]::Match($Headers['Content-Range'], '^bytes (\d+)-(\d+)/(\d+)$')
+                if ($m.Success) {
+                    [long]$m.Groups[1].Value | Should -Be $script:up.Stored.Length
+                    $n = if ($fault) { $fault.StoreFirst } else { $Body.Length }
+                    $script:up.Stored.Write($Body, 0, $n)
+                    if ($fault -and $fault.Code) { return @{ StatusCode = $fault.Code; Content = ''; Headers = @{} } }
+                    $total = [long]$m.Groups[3].Value
+                }
+                else { $total = [long]($Headers['Content-Range'] -replace '^bytes \*/', '') }
+                if ($script:up.Stored.Length -eq $total) { return @{ StatusCode = 200; Content = '{"versionCode":37,"sha256":"aa"}'; Headers = @{} } }
+                $h = @{}
+                if ($script:up.Stored.Length) { $h['Range'] = "bytes=0-$($script:up.Stored.Length - 1)" }
+                return @{ StatusCode = 308; Content = ''; Headers = $h }
+            }
+        }
+        function Send-Ag {
+            InModuleScope macss-devops -Parameters @{ F = $script:file } { param($F)
+                Send-AppGoogleBundle -Session @{ Package = 'com.example.app'; Token = 'tok' } -EditId 'e1' -ChunkSize 262144 `
+                    -Bundle @{ Path = $F; Size = (Get-Item -LiteralPath $F).Length; Sha256 = 'aa' }
+            }
+        }
+        function Test-AgStored {
+            $sha = [Security.Cryptography.SHA256]::Create()
+            $hash = [BitConverter]::ToString($sha.ComputeHash($script:up.Stored.ToArray())) -replace '-', ''
+            $hash | Should -Be (Get-FileHash -LiteralPath $script:file -Algorithm SHA256).Hash
+        }
+        $script:file = Join-Path (New-AgDirectory) 'app.aab'
+        $bytes = New-Object byte[] 600000
+        (New-Object System.Random 7).NextBytes($bytes)
+        [IO.File]::WriteAllBytes($script:file, $bytes)
+    }
+
+    It 'abre una sesión reanudable en el URI de subida y envía el archivo por partes' {
+        Set-AgUpload
+        (Send-Ag).versionCode | Should -Be 37
+        $first = $script:up.Requests[0]
+        $first.Uri | Should -Be 'https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications/com.example.app/edits/e1/bundles?uploadType=resumable'
+        $first.Headers['X-Upload-Content-Type'] | Should -Be 'application/octet-stream'
+        $first.Headers['X-Upload-Content-Length'] | Should -Be '600000'
+        $first.Length | Should -Be 0
+        @($script:up.Requests | Select-Object -Skip 1 | ForEach-Object { $_.Headers['Content-Range'] }) | Should -Be @(
+            'bytes 0-262143/600000', 'bytes 262144-524287/600000', 'bytes 524288-599999/600000')
+        @($script:up.Requests | Select-Object -Skip 1 | ForEach-Object { $_.Uri }) | Should -Not -Contain $first.Uri
+        Test-AgStored
+    }
+
+    It 'si se corta (<Name>), pregunta cuánto llegó y sigue desde ahí' -ForEach @(
+        @{ Name = 'sin respuesta'; Fault = @{ Code = 0 } }
+        @{ Name = 'HTTP 503'; Fault = @{ Code = 503 } }
+        @{ Name = 'corte con parte guardada'; Fault = @{ Code = 503; StoreFirst = 262144 } }
+    ) {
+        Set-AgUpload @{ 2 = $Fault }
+        (Send-Ag).versionCode | Should -Be 37
+        $script:up.Requests[3].Headers['Content-Range'] | Should -Be 'bytes */600000'
+        $script:up.Requests[3].Length | Should -Be 0
+        Test-AgStored
+    }
+
+    It 'si el servidor guardó menos de lo enviado, continúa desde lo que guardó' {
+        Set-AgUpload @{ 1 = @{ StoreFirst = 100000 } }
+        (Send-Ag).versionCode | Should -Be 37
+        $script:up.Requests[2].Headers['Content-Range'] | Should -BeLike 'bytes 100000-*'
+        Test-AgStored
+    }
+
+    It 'si la última respuesta se pierde, la consulta de estado devuelve el paquete' {
+        Set-AgUpload @{ 3 = @{ Code = 0; StoreFirst = 75712 } }
+        (Send-Ag).versionCode | Should -Be 37
+        Test-AgStored
+    }
+
+    It 'se rinde tras varios cortes seguidos, sin reintentar para siempre' {
+        $faults = @{}; 1..50 | ForEach-Object { $faults[$_] = @{ Code = 503 } }
+        Set-AgUpload $faults
+        { Send-Ag } | Should -Throw '*subir el paquete*503*'
+        $script:up.Count | Should -BeLessThan 15
+    }
+
+    It 'un rechazo (4xx) no se reintenta y explica la causa' {
+        Set-AgUpload @{ 1 = @{ Code = 403; Content = '{"error":{"code":403,"message":"Version code 37 has already been used."}}' } }
+        { Send-Ag } | Should -Throw '*código de versión*pubspec.yaml*'
+        $script:up.Count | Should -Be 1
+    }
+
+    It 'sin cabecera Location falla en vez de seguir' {
+        Mock -ModuleName macss-devops Invoke-AppGoogleHttp { @{ StatusCode = 200; Content = ''; Headers = @{} } }
+        { Send-Ag } | Should -Throw '*sesión de subida*'
+    }
+}
