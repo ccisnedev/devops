@@ -132,11 +132,11 @@ y el plan lo advierte.
   estable, y el segundo está documentado. La app nunca publicada, el código de versión ya usado, el
   paquete inexistente y el envío manual a revisión se reconocen por el texto del mensaje, que no
   está documentado. Si cambia, el error sigue mostrando lo que respondió Google.
-- **Lectura tras confirmar.** Una edición nueva copia el estado "desplegado" de la app. Un borrador
-  recién confirmado sí aparece (comprobado); falta comprobar una versión `completed` que aún está en
-  revisión, y no está documentado. Si no apareciera, la verificación
-  fallaría diciendo que Google sí aceptó los cambios. La alternativa es
-  `applications.tracks.releases.list`, que informa el estado de revisión de cada versión.
+- **Lectura tras confirmar.** No está documentado qué estado copia una edición nueva. Comprobado: un
+  borrador recién confirmado aparece, y una versión `completed` enviada a producción aparece también
+  mientras Google la revisa, antes de publicarse. La pista leída describe entonces lo enviado, no lo
+  que ya reciben los usuarios; para distinguirlos está `applications.tracks.releases.list`, que
+  informa el estado de revisión de cada versión.
 
 ## Comprobado con la API real
 
@@ -145,6 +145,8 @@ y el plan lo advierte.
 - `-Plan`, la repetición sin cambios, y las paradas por código en otra pista y por pista desconocida
   se comportan como se diseñaron. Un paquete desconocido responde 404.
 - Un borrador confirmado en una pista de prueba aparece al leerla de nuevo, y la verificación pasa.
+- Una versión `completed` enviada a la pista de producción aparece al leerla de nuevo mientras está
+  en revisión; la verificación pasa y la repetición responde sin cambios.
 - Subir de nuevo un paquete idéntico no da error, y asignar un código menor a una pista tampoco
   (secciones 5 y 6).
 
