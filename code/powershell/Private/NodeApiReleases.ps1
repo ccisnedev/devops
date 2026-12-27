@@ -412,6 +412,7 @@ function ConvertTo-NodeProcessCheck {
     if ($all -notcontains 'PROBE:end') { return & $fail "la salida del sondeo de procesos llegó incompleta: le falta su marca de fin" }
     if ($all -contains 'PM:unavailable') { return & $fail "no se encontró $ProcessManager en el servidor para comprobar desde qué release corren los procesos" }
     if ($all -contains 'PM:unreadable') { return & $fail "no se pudo leer la lista de procesos de $ProcessManager" }
+    if ($all -contains 'PM:ecosystem') { return & $fail "no se pudo leer el ecosystem de current para saber qué procesos son de la app" }
 
     # Sin el campo del arranque, la línea no dice si se pudo leer: cuenta como ilegible.
     $procs = @(foreach ($l in $all) {

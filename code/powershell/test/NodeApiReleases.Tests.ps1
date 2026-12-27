@@ -320,6 +320,7 @@ Describe 'ConvertTo-NodeProcessCheck' {
         (Invoke-ProcCheck -Lines @("PROC:api`t5`t!/srv/old`t!/srv/old/server.js`t-") -Release 'v1' -ProcessManager 'pm2').Text | Should -Match 'corre desde /srv/old'
         (Invoke-ProcCheck -Lines @("PROC:api`t5`t?`t?`t-") -Release 'v1' -ProcessManager 'systemd').Text | Should -Match 'no se pudo leer'
         (Invoke-ProcCheck -Lines @('PM:unavailable') -Release 'v1' -ProcessManager 'pm2').Level | Should -Be 'error'
+        (Invoke-ProcCheck -Lines @('PM:ecosystem') -Release 'v1' -ProcessManager 'pm2').Text | Should -Match 'no se pudo leer el ecosystem'
     }
 
     It 'un arranque con código en línea no se puede verificar: fallo que nombra la opción (V2-F1)' {

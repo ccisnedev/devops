@@ -2,9 +2,9 @@
 # Test-NodeProcessRelease.sh
 # Sondeo de solo lectura, después de reiniciar una API: las fallas operativas comunes (ADR 0027 §6).
 #
-# No prueba qué código responde. Aquí se busca lo que suele salir mal al reiniciar, y la
-# configuración de arranque del operador (opciones de node, módulos que se precargan, el
-# entorno) se toma como confiable:
+# No prueba qué código responde: eso lo prueba health.releaseField, en el healthcheck. Aquí se
+# busca lo que suele salir mal al reiniciar, y la configuración de arranque del operador
+# (opciones de node, módulos que se precargan, el entorno) se toma como confiable:
 #   - un proceso de la app que no se reinició o corre desde otro release. pm2 puede seguir
 #     corriendo un release viejo después de mover 'current' (guarda rutas resueltas, #110), y un
 #     proceso que el ecosystem nuevo ya no declara no se reinicia nunca. Se lee el directorio de
@@ -21,8 +21,11 @@
 #     de comando del MainPID.
 #
 # Procesos de la app:
-#   pm2      los que tienen su directorio o su script, como los registró pm2, bajo la carpeta de
-#            la app.
+#   pm2      los que tienen su directorio (el que registró pm2 o el del proceso vivo) o su script,
+#            resueltos, bajo la carpeta de la app: un alias como /srv/x -> releases/<id> cuenta.
+#            También los que llevan un nombre que declara el ecosystem de current (el .cjs o .js
+#            se carga como lo carga pm2 al arrancar), o <name> sin ecosystem: corran desde donde
+#            corran. Un nombre declarado que no corre se informa.
 #   systemd  el MainPID de la unidad <name>.
 #
 # Salida:
@@ -34,6 +37,7 @@
 #       que no (--eval, '- (stdin)').
 #   PM:unavailable                    no se encontró pm2 ni systemctl
 #   PM:unreadable                     pm2 no devolvió una lista que se pueda leer
+#   PM:ecosystem                      el ecosystem de current no se pudo leer
 #   PROBE:end                         la última línea, solo si el sondeo terminó con 0
 # Sin PROBE:end, o con un código distinto de 0, la salida no está completa: PowerShell no la
 # interpreta, la verificación falla (ConvertTo-NodeProcessCheck).
@@ -151,23 +155,45 @@ if ! command -v pm2 >/dev/null 2>&1 || ! command -v node >/dev/null 2>&1; then
 fi
 
 # Por cada proceso de la app: P<TAB>nombre<TAB>pid<TAB>pm_exec_path (al final: puede
-# estar vacío), una línea O por opción del intérprete, y E.
+# estar vacío), una línea O por opción del intérprete, y E. Un nombre declarado que no corre: P
+# con pid 0.
 pm2_out="$(pm2 jlist 2>/dev/null | node -e '
+    const fs = require("fs"), path = require("path");
     let raw = ""; process.stdin.on("data", d => raw += d).on("end", () => {
         let apps;
         try { apps = JSON.parse(raw.slice(raw.indexOf("["))); } catch (e) { console.log("PM:unreadable"); return; }
-        const roots = process.argv.slice(1).map(r => r.replace(/\/+$/, "") + "/");
+        const [appDir, name] = process.argv.slice(1);
+        const real = p => { try { return p ? fs.realpathSync(p) : ""; } catch (e) { return ""; } };
+        const root = (real(appDir) || appDir).replace(/\/+$/, "");
+        const under = p => p === root || p.startsWith(root + "/");
         const one = v => String(v).replace(/[\t\r\n]/g, " ");
         const list = v => (Array.isArray(v) ? v : typeof v === "string" ? v.split(/\s+/) : []).map(one).filter(x => x !== "");
+
+        let names = null;
+        for (const f of ["ecosystem.config.json", "ecosystem.config.cjs", "ecosystem.config.js"]) {
+            const file = path.join(appDir, "current", f);
+            if (!fs.existsSync(file)) continue;
+            try {
+                const cfg = f.endsWith(".json") ? JSON.parse(fs.readFileSync(file, "utf8")) : require(file);
+                names = [].concat((cfg && cfg.apps) || cfg || []).map(a => a && (a.name ||
+                    (a.script ? path.basename(String(a.script), path.extname(String(a.script))) : ""))).filter(Boolean).map(String);
+            } catch (e) { console.log("PM:ecosystem"); return; }
+            break;
+        }
+        if (!names) names = [name];
+
+        const seen = new Set();
         for (const p of apps) {
             const e = p.pm2_env || {};
-            const paths = [e.pm_cwd || "", e.pm_exec_path || ""];
-            if (!paths.some(x => roots.some(r => x.startsWith(r)))) continue;
+            const paths = [e.pm_cwd, e.pm_exec_path, p.pid ? "/proc/" + p.pid + "/cwd" : ""].map(real);
+            if (!paths.some(x => x && under(x)) && !names.includes(String(p.name))) continue;
+            seen.add(String(p.name));
             console.log(["P", one(p.name || "?"), p.pid || 0, one(e.pm_exec_path || "")].join("\t"));
             for (const a of list(e.node_args).concat(list(e.interpreter_args))) console.log("O\t" + a);
             console.log("E");
         }
-    });' "$APP_DIR" "$APP_REAL")"
+        for (const n of names) if (!seen.has(n)) { console.log(["P", one(n), 0, ""].join("\t")); console.log("E"); }
+    });' "$APP_DIR" "$NAME")"
 
 n=''; pid=0; script=''; start='-'
 while IFS=$'\t' read -r kind a b c; do

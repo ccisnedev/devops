@@ -36,6 +36,8 @@ se dice, la verificación prueba qué código responde.
      current/.., URL file: con %2B, --env-file con NODE_OPTIONS, NODE_OPTIONS en env, un
      intérprete bash): con health.releaseField responde el otro release, y es un fallo con el
      esperado y el recibido; una marca en /dev/shm prueba aparte que ese código corrió.
+  U. Un proceso por un alias fuera de la app (-> releases/<origen>) es un fallo, con y sin
+     health.releaseField (H5).
   W. Arranques legítimos (--max-old-space-size, --enable-source-maps, --inspect, -r de un archivo
      propio, modo cluster con node_args): el rollback verifica.
   X. Un despliegue cuyo código responde otro release falla y lo dice.
@@ -515,6 +517,22 @@ printf '#!/bin/bash\necho $$ > %s\nexec node %s/server.js\n' "$MARK" "$R1DIR" > 
             Invoke-InContainer -AsDeploy "cp /tmp/eco.bak $eco" | Out-Null
         }
         Invoke-InContainer -AsDeploy "rm -f $mark $rel/$r1/inject.js $rel/$r2/node.env $rel/$r2/start.sh" | Out-Null
+
+        # ── U. Un proceso por un alias fuera de la app (H5) ─────────────────
+        Write-Host "==> U. Un proceso que corre por un alias de releases/<r1> fuera de la app" -ForegroundColor Cyan
+        # /tmp/demo-alias -> releases/<r1>: sus rutas no empiezan por la carpeta de la app, pero
+        # resueltas sí. El healthcheck lo atiende el destino; el proceso del alias sigue en r1.
+        foreach ($identity in $true, $false) {
+            Reset-ToR1
+            Set-Identity $identity
+            Invoke-InContainer -AsDeploy "ln -sfn $rel/$r1 /tmp/demo-alias && cd /tmp/demo-alias && PORT=3199 pm2 start /tmp/demo-alias/server.js --name $APP-legacy --cwd /tmp/demo-alias >/dev/null" | Out-Null
+            $err = Invoke-Rollback $r2
+            Set-Identity $true
+            Write-Host "    $err" -ForegroundColor DarkGray
+            Check ($err -match "$APP-legacy \(pid \d+\) corre desde releases/$([regex]::Escape($r1))") "[releaseField: $identity] nombra el proceso del alias y su release"
+            Check ($err -match "Se volvió a $([regex]::Escape($r1)).*reiniciado y verificado") "[releaseField: $identity] y vuelve a r1, verificado"
+            Invoke-InContainer -AsDeploy "pm2 delete $APP-legacy >/dev/null; rm -f /tmp/demo-alias" | Out-Null
+        }
 
         # ── W. Arranques legítimos ──────────────────────────────────────────
         Write-Host "==> W. Arranques legítimos: el rollback verifica" -ForegroundColor Cyan

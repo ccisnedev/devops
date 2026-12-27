@@ -3,8 +3,9 @@
 # cada proceso de la app, su directorio, su script y si arrancó con código en línea.
 #
 # Lo que se comprueba son fallas operativas. La configuración de arranque del operador (opciones
-# de node, módulos que se precargan) no se analiza (ADR 0027 §6). Cada caso arranca procesos con
-# cwd en el release r1 y mira lo que devuelve el sondeo:
+# de node, módulos que se precargan) no se analiza: lo que prueba qué código responde es
+# health.releaseField, en el healthcheck. Cada caso arranca procesos con cwd en el release r1 y
+# mira lo que devuelve el sondeo:
 #   PROC:<nombre>\t<pid>\t<release del directorio>\t<release del script>\t<arranque>
 #
 # pm2:
@@ -12,8 +13,12 @@
 #   2. interpreter_args --eval, node_args -p y --eval=: el arranque dice la opción
 #   3. arranques legítimos (--max-old-space-size, --enable-source-maps, --inspect, -r de un
 #      archivo propio): nada que señalar
-#   4. un -r de otro release ya no se analiza
+#   4. un -r de otro release ya no se analiza: lo prueba health.releaseField
 #   5. modo cluster con node_args: los workers
+#   6. un alias fuera de la app (/tmp/demo-alias -> releases/r2) con el nombre del ecosystem y un
+#      señuelo bajo current: el proceso del alias aparece, con cwd y script de r2 (H5)
+#   7. un proceso por ese alias que el ecosystem no nombra también aparece (H5)
+#   8. un nombre que declara el ecosystem y no corre se informa
 # systemd (sin systemd en el contenedor: un systemctl que solo responde el MainPID):
 #  12. node <script>: nada que señalar
 #  13. node --eval <código>: el arranque dice --eval
@@ -40,6 +45,7 @@ for R in r1 r2; do
     mkdir -p "$REL/$R"
     echo 'require("http").createServer((q, s) => s.end("ok")).listen(+process.env.PORT || 3990, "127.0.0.1");' > "$REL/$R/server.js"
     echo '// precarga sin efectos' > "$REL/$R/hook.js"
+    echo 'setInterval(() => {}, 1 << 30);' > "$REL/$R/worker.js"
 done
 ln -sfn "$REL/r1" "$APP/current"
 
@@ -124,6 +130,21 @@ out="$(probe pm2)"
 check "5. cluster: un worker" "$out" "^PROC:demo${T}${PID}${T}r1${T}r1${T}-\$"
 n="$(grep -c "^PROC:demo${T}" <<< "$out" || true)"
 check "5. cluster: los dos workers" "$n" '^2$'
+
+ln -sfn "$REL/r2" /tmp/demo-alias
+start_pm2 '[{"script":"/tmp/demo-alias/server.js","cwd":"/tmp/demo-alias"},{"name":"demo-worker","script":"worker.js"}]'
+out="$(probe pm2)"
+check "6. el proceso del alias, con su nombre, aparece desde r2 (H5)" "$out" "^PROC:demo${T}${PID}${T}r2${T}r2${T}-\$"
+check "6. y el señuelo bajo current, también" "$out" "^PROC:demo-worker${T}${PID}${T}r1${T}r1${T}-\$"
+
+start_pm2 '{}'
+(cd /tmp/demo-alias && PORT=3992 pm2 start /tmp/demo-alias/server.js --name legacy --cwd /tmp/demo-alias >/dev/null 2>&1); sleep 1
+check "7. un proceso por el alias que el ecosystem no nombra aparece (H5)" "$(probe pm2)" "^PROC:legacy${T}${PID}${T}r2${T}r2${T}-\$"
+pm2 delete legacy >/dev/null 2>&1 || true
+
+start_pm2 '[{},{"name":"demo-jobs","script":"worker.js"}]'
+pm2 delete demo-jobs >/dev/null 2>&1; sleep 1
+check "8. un nombre del ecosystem que no corre se informa" "$(probe pm2)" "^PROC:demo-jobs${T}0${T}-${T}-${T}-\$"
 
 pm2 delete all >/dev/null 2>&1 || true
 pm2 kill >/dev/null 2>&1 || true
