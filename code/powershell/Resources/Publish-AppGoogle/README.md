@@ -16,7 +16,7 @@ Publish-AppGoogle -Apply -EnvFile .env.production -Bundle dist/app-release.aab -
 
 | Modo | Qué hace | Parámetros propios |
 |---|---|---|
-| `-Plan` | Muestra versión local, paquete (ruta, tamaño, SHA-256), contenido de cada pista, notas y qué haría `-Apply`. Es el modo por omisión. | |
+| `-Plan` | Muestra versión local, nombre de la versión en Play Console, paquete (ruta, tamaño, SHA-256), contenido de cada pista, notas y qué haría `-Apply`. Es el modo por omisión. | |
 | `-Apply` | Sube el paquete, asigna la pista, confirma y lee la pista de nuevo. | `-AutoApprove` |
 
 `-Bundle` es obligatorio y `-EnvFile` vale en los dos modos (por omisión `.env`). Sin terminal
@@ -86,7 +86,8 @@ no es UTF-8 hace fallar `-Plan` y `-Apply` antes de llamar a Google. Los archivo
 5. Sube el paquete. Un corte se reanuda desde lo que Google ya guardó.
 6. Comprueba que el código de versión que leyó Google es el de `pubspec.yaml` (`version: 1.4.2+37`
    es el 37) y que el SHA-256 es el del archivo local.
-7. Asigna la pista con su estado y sus notas, y confirma la edición.
+7. Asigna la pista con su estado y sus notas, y confirma la edición. La versión se llama
+   `37 (1.4.2)` en Play Console: código de versión y nombre, como las que se crean a mano.
 8. Lee la pista de nuevo y comprueba código de versión y estado.
 
 Si algo falla antes de confirmar, descarta la edición y la app queda como estaba. Si la

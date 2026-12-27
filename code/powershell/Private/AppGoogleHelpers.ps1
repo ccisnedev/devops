@@ -453,7 +453,7 @@ function Read-AppGoogleTracks {
 function Set-AppGoogleTrackRelease {
     <#
     .SYNOPSIS
-        Asigna el código de versión a la pista, con su estado y sus notas, dentro de la edición.
+        Asigna el código de versión a la pista, con su nombre, estado y notas, dentro de la edición.
     #>
     [CmdletBinding()]
     param(
@@ -462,11 +462,12 @@ function Set-AppGoogleTrackRelease {
         [Parameter(Mandatory)][string]$Track,
         [Parameter(Mandatory)][long]$VersionCode,
         [Parameter(Mandatory)][string]$Status,
+        [Parameter(Mandatory)][string]$Name,
         [AllowEmptyCollection()][object[]]$Notes = @()
     )
 
     # Los códigos de versión son int64, que en el JSON de Google van como texto.
-    $release = @{ versionCodes = @("$VersionCode"); status = $Status }
+    $release = @{ name = $Name; versionCodes = @("$VersionCode"); status = $Status }
     if ($Notes.Count -gt 0) {
         $release.releaseNotes = @($Notes | ForEach-Object { @{ language = $_.Language; text = $_.Text } })
     }

@@ -50,6 +50,8 @@ servidor, y aquí no hay servidor. Siguen el criterio de los otros destinos de G
 - La transacción abre otra edición y repite la decisión: si las pistas cambiaron, no sube nada.
 - Antes de confirmar se compara el código de versión que leyó Google con el número de compilación
   de `pubspec.yaml`, y el SHA-256 que calculó con el del archivo local.
+- La versión lleva un nombre explícito, `<código> (<nombre>)`, por ejemplo `37 (1.4.2)`: el que
+  tienen las creadas a mano en Play Console. Sin él, la API usaría solo el nombre de la versión.
 - Cualquier fallo previo a la confirmación descarta la edición.
 - Si la confirmación queda sin respuesta (corte o 5xx) no se sabe si se aplicó. Se lee la pista: si
   muestra la versión, terminó bien; si no, el error lo dice y pide ejecutar `-Plan` antes de repetir.
@@ -97,9 +99,13 @@ y el plan lo advierte.
   El cmdlet no traduce: compara `PLAY_TRACK` con los nombres que devuelve `edits.tracks.list`, que
   incluye las pistas vacías, y si no está se detiene y los muestra.
 - **Versiones que la actualización de la pista no cita.** La referencia dice que `releases` son
-  "los cambios deseados", sin precisar qué pasa con un borrador o un lanzamiento gradual previos.
+  "los cambios deseados" y que `versionCodes` debe incluir los códigos que se quieran conservar de
+  versiones anteriores, sin precisar qué pasa con un borrador o un lanzamiento gradual previos.
   El cmdlet envía solo la versión nueva, como los ejemplos de Google, y el plan avisa si había una
   sin completar.
+- **Largo máximo del nombre de la versión.** Ni la referencia de `edits.tracks` ni la ayuda de Play
+  Console lo indican, así que el cmdlet no comprueba ninguno. Si Google rechazara el nombre, el
+  error llegaría al asignar la pista, antes de confirmar, y la edición se descartaría.
 - **URI de la subida reanudable.** El documento de descubrimiento la declara en
   `/resumable/upload/...`; la guía de subida usa `/upload/...?uploadType=resumable`. Se sigue la
   guía, que es también lo que usa el cliente oficial de Go.

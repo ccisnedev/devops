@@ -103,6 +103,8 @@
         throw 'Falta en el PATH: gcloud. Publish-AppGoogle lo usa para obtener el token de la cuenta de despliegue.'
     }
     $label = "$($version.Name) ($($version.Code))"
+    # Como se llaman las versiones creadas a mano en Play Console: "37 (1.4.2)".
+    $releaseName = "$($version.Code) ($($version.Name))"
 
     # ── Lo publicado hoy ─────────────────────────────────────────────────────────
     $session = @{ Package = $target.PackageName; Token = (Get-AppGoogleAccessToken -ServiceAccount $target.ServiceAccount) }
@@ -116,6 +118,7 @@
     Write-Host "  Modo:       $($mode.ToUpper())" -ForegroundColor $(if ($mode -eq 'Plan') { 'Cyan' } else { 'Yellow' })
     Write-Host ''
     Write-Host "  Local:      $label" -ForegroundColor Cyan
+    Write-Host "  Nombre:     $releaseName  (el de la versión en Play Console)" -ForegroundColor Cyan
     Write-Host "  Paquete:    $($package.Path)" -ForegroundColor Cyan
     Write-Host "              $([Math]::Round($package.Size / 1MB, 1)) MB, SHA-256 $($package.Sha256)" -ForegroundColor DarkGray
     Write-Host ''
@@ -188,7 +191,7 @@
 
         # La subida puede tardar: el token se renueva para el resto de la transacción.
         $session.Token = Get-AppGoogleAccessToken -ServiceAccount $target.ServiceAccount
-        Set-AppGoogleTrackRelease -Session $session -EditId $editId -Notes $notes @intent
+        Set-AppGoogleTrackRelease -Session $session -EditId $editId -Name $releaseName -Notes $notes @intent
         $unknown = Submit-AppGoogleEdit -Session $session -EditId $editId
         $discard = $false
     }
