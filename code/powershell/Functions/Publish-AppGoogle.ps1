@@ -108,7 +108,8 @@
 
     # ── Lo publicado hoy ─────────────────────────────────────────────────────────
     $session = @{ Package = $target.PackageName; Token = (Get-AppGoogleAccessToken -ServiceAccount $target.ServiceAccount) }
-    $tracks = @(Read-AppGoogleTracks -Session $session)
+    $state = Read-AppGoogleState -Session $session
+    $tracks = $state.Tracks
     $intent = @{ Track = $target.Track; VersionCode = $version.Code; Status = $target.Status }
     $decision = Get-AppGoogleDecision -Tracks $tracks @intent
 
@@ -153,6 +154,19 @@
     }
     else {
         Write-Host '  Google revisa los cambios y los publica al aprobarlos. Para decidir cuándo salen, active antes la publicación administrada en Play Console.' -ForegroundColor Yellow
+    }
+    $known = $state.Bundles | Where-Object { $_.Code -eq $version.Code } | Select-Object -First 1
+    if ($state.BundlesError) {
+        Write-Host "  No se pudo leer qué paquetes tiene Google Play: $($state.BundlesError)" -ForegroundColor Yellow
+    }
+    elseif ($known -and -not $known.Sha256) {
+        Write-Host "  Google Play ya tiene un paquete con el código $($version.Code); se reutiliza si el archivo es idéntico." -ForegroundColor Yellow
+    }
+    elseif ($known -and $known.Sha256 -eq $package.Sha256) {
+        Write-Host "  Google Play ya tiene este mismo paquete con el código $($version.Code) (SHA-256 idéntico); se reutiliza." -ForegroundColor Yellow
+    }
+    elseif ($known) {
+        Write-Warning "Google Play ya tiene otro archivo con el código $($version.Code) (SHA-256 $($known.Sha256)). Es probable que rechace el local: suba el número de compilación en pubspec.yaml y compile de nuevo."
     }
     # Google no documenta si una actualización de la pista conserva las versiones que no se citan.
     $pending = @(($tracks | Where-Object { $_.Name -ceq $target.Track }).Releases | Where-Object { $_.Status -ne 'completed' })

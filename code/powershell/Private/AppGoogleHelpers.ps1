@@ -461,6 +461,31 @@ function Read-AppGoogleTracks {
     finally { Remove-AppGoogleEdit -Session $Session -EditId $editId }
 }
 
+function Read-AppGoogleState {
+    <#
+    .SYNOPSIS
+        Pistas y paquetes de la app para el plan, leídos en una edición que se descarta.
+    .DESCRIPTION
+        Los paquetes solo informan: si no se pueden leer, el plan sigue y dice por qué.
+    .OUTPUTS
+        @{ Tracks; Bundles = @{ Code; Sha256 }[]; BundlesError = '' o el motivo }
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Session)
+
+    $editId = New-AppGoogleEdit -Session $Session
+    try {
+        $state = @{ Tracks = @(Get-AppGoogleTracks -Session $Session -EditId $editId); Bundles = @(); BundlesError = '' }
+        try {
+            $response = Invoke-AppGoogleApi -Session $Session -Method 'GET' -Path "edits/$editId/bundles" -Action 'leer los paquetes'
+            $state.Bundles = @($response.bundles | Where-Object { $_ } | ForEach-Object { @{ Code = [long]$_.versionCode; Sha256 = [string]$_.sha256 } })
+        }
+        catch { $state.BundlesError = $_.Exception.Message }
+        return $state
+    }
+    finally { Remove-AppGoogleEdit -Session $Session -EditId $editId }
+}
+
 function Set-AppGoogleTrackRelease {
     <#
     .SYNOPSIS
