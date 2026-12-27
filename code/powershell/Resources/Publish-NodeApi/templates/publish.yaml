@@ -28,3 +28,7 @@ api:
 health:
   retries: 6
   interval: 3
+  # releaseField: release     # Campo del JSON de {basePath}/health que dice qué release responde.
+                              # La app lo lee del RELEASE junto a su propio código (no del cwd ni
+                              # del entorno). Con él, el despliegue y el rollback prueban qué
+                              # código responde; sin él, el plan lo avisa (ADR 0027 §6).

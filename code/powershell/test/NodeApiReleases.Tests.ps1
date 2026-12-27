@@ -37,6 +37,122 @@ BeforeAll {
     function Invoke-ProcCheck([string[]]$Lines, [string]$Release, [string]$ProcessManager) {
         ConvertTo-NodeProcessCheck -Lines (@($Lines) + 'PROBE:end') -ExitCode 0 -Release $Release -ProcessManager $ProcessManager
     }
+    # Lo que devuelve Healthcheck.sh con el cuerpo de la respuesta (health.releaseField).
+    function New-HealthLines([string]$Body) {
+        @('Verificando health endpoint: http://127.0.0.1:3000/health', 'OK - Servidor respondiendo correctamente',
+          "HEALTH:body:$([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Body)))")
+    }
+    function Invoke-HealthCheck([string]$Body, [string]$Field = 'release', [string]$Release = 'v1', [int]$ExitCode = 0) {
+        ConvertTo-NodeHealthCheck -Lines (New-HealthLines $Body) -ExitCode $ExitCode -Url 'http://127.0.0.1:3000/health' `
+            -ReleaseField $Field -Release $Release
+    }
+}
+
+Describe 'Resolve-NodeHealthReleaseField' {
+    It 'sin la clave, o sin health, no hay campo: vacío' {
+        Resolve-NodeHealthReleaseField -PublishConfig @{ runtime = @{ processManager = 'pm2' } } | Should -BeExactly ''
+        Resolve-NodeHealthReleaseField -PublishConfig @{ health = @{ retries = 3 } } | Should -BeExactly ''
+        Resolve-NodeHealthReleaseField -PublishConfig $null | Should -BeExactly ''
+    }
+
+    It 'devuelve el nombre del campo declarado' {
+        foreach ($f in 'release', 'app_release', 'releaseId', 'release-id') {
+            Resolve-NodeHealthReleaseField -PublishConfig @{ health = @{ releaseField = $f } } | Should -BeExactly $f
+        }
+    }
+
+    It 'un valor vacío, con puntos o espacios, o que no es un texto falla y dice qué espera' {
+        foreach ($v in @('', '   ', 'build.release', 'my release', '$release', 7, $true, @('release'), @{ name = 'release' })) {
+            { Resolve-NodeHealthReleaseField -PublishConfig @{ health = @{ releaseField = $v } } } |
+                Should -Throw -ExpectedMessage '*health.releaseField*nombre de un campo*'
+        }
+        # Declarada sin valor ('releaseField:' en el YAML) no es lo mismo que no declararla.
+        { Resolve-NodeHealthReleaseField -PublishConfig @{ health = @{ releaseField = $null } } } |
+            Should -Throw -ExpectedMessage '*health.releaseField*'
+    }
+
+    It 'Resolve-NodeApiReleaseConfig lo lee de publish.yaml' {
+        $root = Join-Path ([IO.Path]::GetTempPath()) "rf-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+        New-Item -ItemType Directory -Path $root | Out-Null
+        try {
+            Set-Content (Join-Path $root 'package.json') '{"name":"api","version":"1.0.0"}'
+            Set-Content (Join-Path $root 'publish.yaml') @('runtime:', '  processManager: pm2', 'health:', '  releaseField: release')
+            (Resolve-NodeApiReleaseConfig -ProjectRoot $root).ReleaseField | Should -BeExactly 'release'
+            Set-Content (Join-Path $root 'publish.yaml') @('runtime:', '  processManager: pm2')
+            (Resolve-NodeApiReleaseConfig -ProjectRoot $root).ReleaseField | Should -BeExactly ''
+            Set-Content (Join-Path $root 'publish.yaml') @('health:', '  releaseField: a.b')
+            { Resolve-NodeApiReleaseConfig -ProjectRoot $root } | Should -Throw -ExpectedMessage '*health.releaseField*'
+        } finally { Remove-Item -Recurse -Force $root }
+    }
+}
+
+Describe 'ConvertTo-NodeHealthCheck' {
+    It 'sin campo de release: responde es verde, sin leer el cuerpo' {
+        $r = ConvertTo-NodeHealthCheck -Lines @('OK - Servidor respondiendo correctamente') -ExitCode 0 -Url 'http://127.0.0.1:3000/health' -Release 'v1'
+        $r.Level | Should -Be 'ok'
+        $r.Text | Should -Be 'http://127.0.0.1:3000/health responde'
+    }
+
+    It 'un healthcheck que no respondió es un fallo, con o sin campo' {
+        foreach ($f in '', 'release') {
+            $r = ConvertTo-NodeHealthCheck -Lines @('ERROR: Healthcheck falló después de 6 intentos') -ExitCode 1 -Url 'http://127.0.0.1:3000/health' -ReleaseField $f -Release 'v1'
+            $r.Level | Should -Be 'error'
+            $r.Text | Should -Be 'el healthcheck falló en http://127.0.0.1:3000/health'
+        }
+    }
+
+    It 'el campo con el release esperado es verde y lo dice' {
+        $r = Invoke-HealthCheck '{"status":"ok","release":"v1.0.1+aaa1111"}' -Release 'v1.0.1+aaa1111'
+        $r.Level | Should -Be 'ok'
+        $r.Text | Should -Be 'http://127.0.0.1:3000/health responde con release=v1.0.1+aaa1111'
+    }
+
+    It 'otro release es un fallo que dice el esperado y el recibido' {
+        $r = Invoke-HealthCheck '{"status":"ok","release":"v1.0.2+bbb2222"}' -Release 'v1.0.1+aaa1111'
+        $r.Level | Should -Be 'error'
+        $r.Text | Should -Be ('http://127.0.0.1:3000/health responde con release=v1.0.2+bbb2222, pero se esperaba release=v1.0.1+aaa1111: ' +
+            'el código que responde no es el de releases/v1.0.1+aaa1111')
+    }
+
+    It 'sin el campo, o con otro nombre en mayúsculas, es un fallo: no dice qué release responde' {
+        foreach ($body in '{"status":"ok"}', '{"Release":"v1"}') {
+            $r = Invoke-HealthCheck $body
+            $r.Level | Should -Be 'error'
+            $r.Text | Should -Match "no tiene el campo 'release' \(health\.releaseField\).*se esperaba release=v1"
+        }
+    }
+
+    It 'un cuerpo que no es un objeto JSON es un fallo' {
+        foreach ($body in 'ok', '', '["v1"]', '"v1"', '{"release":') {
+            $r = Invoke-HealthCheck $body
+            $r.Level | Should -Be 'error'
+            $r.Text | Should -Match "no con un objeto JSON.*'release'.*se esperaba release=v1"
+        }
+    }
+
+    It 'un campo que no es un texto es un fallo' {
+        foreach ($body in '{"release":1}', '{"release":null}', '{"release":{"id":"v1"}}', '{"release":["v1"]}') {
+            $r = Invoke-HealthCheck $body
+            $r.Level | Should -Be 'error'
+            $r.Text | Should -Match "el campo 'release' no es un texto.*se esperaba release=v1"
+        }
+    }
+
+    It 'sin el cuerpo, o ilegible, es un fallo' {
+        $r = ConvertTo-NodeHealthCheck -Lines @('OK - Servidor respondiendo correctamente') -ExitCode 0 -Url 'http://127.0.0.1:3000/health' -ReleaseField 'release' -Release 'v1'
+        $r.Level | Should -Be 'error'
+        $r.Text | Should -Match 'no devolvió su respuesta'
+        $r = ConvertTo-NodeHealthCheck -Lines @('HEALTH:body:%%%') -ExitCode 0 -Url 'http://127.0.0.1:3000/health' -ReleaseField 'release' -Release 'v1'
+        $r.Level | Should -Be 'error'
+    }
+
+    It 'del cuerpo solo sale el valor del campo, limpio y acotado; nunca el resto' {
+        $r = Invoke-HealthCheck ('{"token":"s3cr3t","release":"v2' + "`t`n" + ('x' * 300) + '"}')
+        $r.Level | Should -Be 'error'
+        $r.Text | Should -Not -Match 's3cr3t'
+        $r.Text | Should -Not -Match "[`t`n]"
+        $r.Text.Length | Should -BeLessThan 400
+    }
 }
 
 Describe 'Get-NodeApiRollbackDetails' {
@@ -147,6 +263,23 @@ Describe 'Get-NodeApiRollbackDetails' {
         $sys.Actions[0] | Should -Match 'systemctl restart api'
     }
 
+    It 'sin health.releaseField: una fila de aviso que dice que no prueba qué código responde, sin bloquear' {
+        $d = Rows (New-NodeList)
+        $d.Notes['Identidad'].Level | Should -Be 'warn'
+        $d.Notes['Identidad'].Text | Should -Be 'sin health.releaseField, la verificación solo detecta fallas operativas comunes y no prueba qué código responde'
+        ($d.Actions -join "`n") | Should -Not -Match 'tiene que responder'
+        @(Get-DeployPlanBlocker -Plan ([pscustomobject]@{ Sections = [ordered]@{ C = $d.Notes } })).Count | Should -Be 0
+    }
+
+    It 'con health.releaseField: el healthcheck tiene que responder el release destino' {
+        $cfg = $script:Cfg.PSObject.Copy()
+        $cfg | Add-Member -NotePropertyName ReleaseField -NotePropertyValue 'release'
+        $d = Get-NodeApiRollbackDetails -List (New-NodeList) -Target 'v1.0.1+aaa1111' -Config $cfg
+        $d.Notes['Identidad'].Level | Should -Be 'ok'
+        $d.Notes['Identidad'].Text | Should -Be 'el healthcheck tiene que responder release=v1.0.1+aaa1111 (health.releaseField)'
+        $d.Actions[1] | Should -Match ([regex]::Escape('que tiene que responder release=v1.0.1+aaa1111'))
+    }
+
     It 'ningún valor del .env llega al plan: solo nombres y PORT' {
         $d = Rows (New-NodeList)
         $text = ($d.Notes.Values | ForEach-Object Text) -join ' '
@@ -231,23 +364,46 @@ Describe 'ConvertTo-NodeProcessCheck' {
             $r.Text | Should -Match 'incompleta'
         }
     }
+}
 
-    It 'Invoke-NodeApiActivation le pasa el código del sondeo: si el sondeo falla, la activación falla' {
-        Mock Invoke-RemoteScript { 0 }
-        # Sin -WithExitCode solo llegarían las líneas: sin el código, todo parece bien.
-        Mock Invoke-RemoteScriptCapture { @("PROC:api`t101`tv1`tv1`t-", 'PROBE:end') }
-        $ctx = @{
+Describe 'Invoke-NodeApiActivation' {
+    BeforeAll {
+        $script:Ctx = @{
             Config = $script:Cfg; AppDir = '/opt/app/api'
             Ssh = [pscustomobject]@{ User = 'deploy'; HostName = '192.0.2.10'; Port = 22; IdentityFile = 'k' }
         }
-        $info = [pscustomobject]@{ Details = @{ port = '3000' } }
+        $script:Info = [pscustomobject]@{ Details = @{ port = '3000' } }
+    }
+
+    It 'le pasa el código del sondeo: si el sondeo falla, la activación falla' {
+        Mock Invoke-RemoteScript { 0 }
+        Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = @('OK - Servidor respondiendo correctamente'); ExitCode = 0 } } -ParameterFilter { $ScriptPrefix -eq 'psdevops_health_nodeapi_' }
         foreach ($case in @(@{ Code = 255; Level = 'error' }, @{ Code = 0; Level = 'ok' })) {
             $script:probeCode = $case.Code
-            Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = @("PROC:api`t101`tv1`tv1`t-", 'PROBE:end'); ExitCode = $script:probeCode } } -ParameterFilter { $WithExitCode }
-            $r = Invoke-NodeApiActivation -Release 'v1' -Info $info -Context $ctx 6>$null
+            Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = @("PROC:api`t101`tv1`tv1`t-", 'PROBE:end'); ExitCode = $script:probeCode } } -ParameterFilter { $WithExitCode -and $ScriptPrefix -eq 'psdevops_procs_nodeapi_' }
+            $r = Invoke-NodeApiActivation -Release 'v1' -Info $script:Info -Context $script:Ctx 6>$null
             $r.Level | Should -Be $case.Level
         }
         Should -Invoke Invoke-RemoteScriptCapture -ParameterFilter { $WithExitCode -and $ScriptPrefix -eq 'psdevops_procs_nodeapi_' } -Times 2 -Exactly
+    }
+
+    It 'con health.releaseField, un healthcheck que responde otro release es un fallo, antes de sondear los procesos' {
+        $cfg = $script:Cfg.PSObject.Copy()
+        $cfg | Add-Member -NotePropertyName ReleaseField -NotePropertyValue 'release'
+        $ctx = @{ Config = $cfg; AppDir = $script:Ctx.AppDir; Ssh = $script:Ctx.Ssh }
+        Mock Invoke-RemoteScript { 0 }
+        Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = (New-HealthLines '{"release":"v0"}'); ExitCode = 0 } } -ParameterFilter { $ScriptPrefix -eq 'psdevops_health_nodeapi_' }
+        Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = @("PROC:api`t101`tv1`tv1`t-", 'PROBE:end'); ExitCode = 0 } } -ParameterFilter { $ScriptPrefix -eq 'psdevops_procs_nodeapi_' }
+        $r = Invoke-NodeApiActivation -Release 'v1' -Info $script:Info -Context $ctx 6>$null
+        $r.Level | Should -Be 'error'
+        $r.Text | Should -Match 'responde con release=v0, pero se esperaba release=v1'
+        Should -Invoke Invoke-RemoteScriptCapture -ParameterFilter { $ScriptPrefix -eq 'psdevops_health_nodeapi_' -and $ScriptContent -match 'RETURN_BODY="1"' } -Times 1 -Exactly
+        Should -Invoke Invoke-RemoteScriptCapture -ParameterFilter { $ScriptPrefix -eq 'psdevops_procs_nodeapi_' } -Times 0 -Exactly
+
+        Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = (New-HealthLines '{"release":"v1"}'); ExitCode = 0 } } -ParameterFilter { $ScriptPrefix -eq 'psdevops_health_nodeapi_' }
+        $r = Invoke-NodeApiActivation -Release 'v1' -Info $script:Info -Context $ctx 6>$null
+        $r.Level | Should -Be 'ok'
+        $r.Text | Should -Match '^http://127\.0\.0\.1:3000/api/v1/health responde con release=v1 y 1 proceso\(s\)'
     }
 }
 
@@ -261,18 +417,48 @@ Describe 'Reinicio y healthcheck: los mismos del despliegue' {
         $s | Should -Match 'pm2 delete'
     }
 
-    It 'New-NodeHealthcheck usa basePath, retries e interval' {
+    It 'New-NodeHealthcheck usa basePath, retries e interval, y pide el cuerpo solo con health.releaseField' {
         $h = New-NodeHealthcheck -Port '3000' -BasePath '/api/v1' -Retries 9 -Interval 4
         $h.Url | Should -Be 'http://127.0.0.1:3000/api/v1/health'
         $h.Script | Should -Match 'max_tries="9"'
         $h.Script | Should -Match 'sleep_time="4"'
+        $h.Script | Should -Match 'RETURN_BODY="0"'
+        (New-NodeHealthcheck -Port '3000' -ReleaseField 'release').Script | Should -Match 'RETURN_BODY="1"'
     }
 
-    It 'Publish-NodeApi -Apply usa los mismos dos helpers' {
+    It 'Invoke-NodeHealthcheck: el mismo healthcheck, con su código y sin imprimir el cuerpo' {
+        Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = (New-HealthLines '{"release":"v1"}'); ExitCode = 0 } }
+        $ssh = @{ User = 'deploy'; IP = '192.0.2.10'; Port = 22; KeyPath = 'k' }
+        $out = Invoke-NodeHealthcheck -Port '3000' -Retries 2 -Interval 1 -ReleaseField 'release' -Release 'v1' -Ssh $ssh 6>&1
+        $printed = ($out | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { "$($_.MessageData)" }) -join "`n"
+        $result = $out | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] } | Select-Object -Last 1
+        $result.Level | Should -Be 'ok'
+        $result.Url | Should -Be 'http://127.0.0.1:3000/health'
+        $printed | Should -Match 'OK - Servidor respondiendo correctamente'
+        $printed | Should -Not -Match 'HEALTH:body'
+        Should -Invoke Invoke-RemoteScriptCapture -ParameterFilter { $WithExitCode -and $ScriptPrefix -eq 'psdevops_health_nodeapi_' } -Times 1 -Exactly
+    }
+
+    It 'Publish-NodeApi -Apply usa el mismo reinicio y el mismo healthcheck que el rollback' {
         $src = Get-Content "$PSScriptRoot/../Functions/Publish-NodeApi.ps1" -Raw
+        $rel = Get-Content "$PSScriptRoot/../Private/NodeApiReleases.ps1" -Raw
         $src | Should -Match 'New-NodeProcessScript'
-        $src | Should -Match 'New-NodeHealthcheck'
+        $src | Should -Match 'Invoke-NodeHealthcheck'
+        $rel | Should -Match '(?s)function Invoke-NodeApiActivation.*Invoke-NodeHealthcheck'
+        # Nadie más arma el healthcheck por su cuenta.
+        $src | Should -Not -Match 'New-NodeHealthcheck'
+        $src | Should -Match 'Resolve-NodeHealthReleaseField'
         $src | Should -Match "Get-ReleaseScript -ScriptName `"Install-NodeApi\.sh`""
+    }
+
+    It 'el plan y el resumen de -Apply del despliegue muestran la fila de identidad' {
+        $src = Get-Content "$PSScriptRoot/../Functions/Publish-NodeApi.ps1" -Raw
+        ([regex]::Matches($src, 'Get-NodeReleaseIdentityRow')).Count | Should -BeGreaterOrEqual 2
+        $row = Get-NodeReleaseIdentityRow -ReleaseField '' -Release 'v1'
+        $row.Level | Should -Be 'warn'
+        $row = Get-NodeReleaseIdentityRow -ReleaseField 'release' -Release 'v1'
+        $row.Level | Should -Be 'ok'
+        $row.Text | Should -Be 'el healthcheck tiene que responder release=v1 (health.releaseField)'
     }
 }
 

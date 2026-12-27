@@ -8,9 +8,11 @@
 #   - el plan compara el .env (solo nombres de claves) y el puerto del release activo con los
 #     del destino, y dice lo que no vuelve atrás: la base de datos, shared/ y la versión de Node;
 #   - después de mover 'current' se reinicia por el mismo camino del despliegue
-#     (Manage-NodeProcess.sh), se hace el healthcheck en el puerto del destino y se buscan las
-#     fallas operativas: un proceso que no se reinició o corre desde otro release (directorio y
-#     script) y un arranque con código en línea (Test-NodeProcessRelease.sh).
+#     (Manage-NodeProcess.sh) y se hace el healthcheck en el puerto del destino. Con
+#     health.releaseField la respuesta tiene que decir el release destino: es lo que prueba qué
+#     código responde (ADR 0027 §6). Después se buscan las fallas operativas: un proceso que no
+#     se reinició o corre desde otro release (directorio y script) y un arranque con código en
+#     línea (Test-NodeProcessRelease.sh).
 
 function Resolve-NodeApiReleaseConfig {
     <#
@@ -53,8 +55,60 @@ function Resolve-NodeApiReleaseConfig {
         UseSudo        = [bool]($rt -and ($null -ne $rt.useSudo) -and [bool]$rt.useSudo)
         HealthRetries  = if ($deployConfig.health -and $deployConfig.health.retries) { [int]$deployConfig.health.retries } else { 6 }
         HealthInterval = if ($deployConfig.health -and $deployConfig.health.interval) { [int]$deployConfig.health.interval } else { 3 }
+        ReleaseField   = Resolve-NodeHealthReleaseField -PublishConfig $deployConfig
         BasePath       = Resolve-ApiBasePath -PackageJson $pkg -PublishConfig $deployConfig
     }
+}
+
+function Resolve-NodeHealthReleaseField {
+    <#
+    .SYNOPSIS
+    health.releaseField de publish.yaml: el campo del JSON del healthcheck que dice qué release
+    responde. Vacío si no se declara.
+    .DESCRIPTION
+    La app lo lee del archivo RELEASE de su propio directorio de código (relativo a su fuente,
+    nunca al cwd ni a una variable de entorno): si corre otro código, responde otro release. Es
+    lo que prueba qué código atiende HTTP (ADR 0027 §6). Un valor que no es un nombre de campo
+    simple falla aquí, antes de tocar el servidor; declararlo sin valor no es lo mismo que no
+    declararlo.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowNull()]$PublishConfig)
+
+    $health = if ($PublishConfig) { $PublishConfig.health } else { $null }
+    if (-not $health) { return '' }
+    $declared = if ($health -is [System.Collections.IDictionary]) { $health.Contains('releaseField') }
+                else { [bool]$health.PSObject.Properties['releaseField'] }
+    if (-not $declared) { return '' }
+
+    $v = $health.releaseField
+    if ($v -is [string] -and $v -cmatch '^[A-Za-z_][A-Za-z0-9_-]*$') { return $v }
+    $found = if ($null -eq $v) { 'nada' }
+             elseif ($v -is [string]) { "'$v'" }
+             else { "un valor de tipo $($v.GetType().Name)" }
+    throw ("health.releaseField en publish.yaml tiene que ser el nombre de un campo del JSON del healthcheck " +
+        "(letras, números, '_' o '-'; sin puntos ni espacios), por ejemplo 'release'. Se encontró: $found.")
+}
+
+function Get-NodeReleaseIdentityRow {
+    <#
+    .SYNOPSIS
+    Puro: la fila del plan que dice si la verificación prueba qué código responde.
+    .DESCRIPTION
+    Sin health.releaseField es un aviso, no un bloqueo: la verificación detecta fallas operativas
+    comunes, pero no prueba qué código responde (ADR 0027 §6).
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowEmptyString()][string]$ReleaseField = '',
+        [Parameter(Mandatory)][string]$Release
+    )
+
+    if (-not $ReleaseField) {
+        return New-DeployPlanRow 'sin health.releaseField, la verificación solo detecta fallas operativas comunes y no prueba qué código responde' 'warn'
+    }
+    return New-DeployPlanRow "el healthcheck tiene que responder $ReleaseField=$Release (health.releaseField)" 'ok'
 }
 
 function New-NodeProcessScript {
@@ -93,22 +147,116 @@ function New-NodeHealthcheck {
     <#
     .SYNOPSIS
     La URL del healthcheck de una API y el Healthcheck.sh que la sondea con health.retries/interval.
+    .DESCRIPTION
+    Con -ReleaseField, Healthcheck.sh devuelve además el cuerpo de la respuesta (una línea
+    HEALTH:body:<base64>), para que ConvertTo-NodeHealthCheck lea el release que responde.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$Port,
         [AllowEmptyString()][string]$BasePath = '',
         [int]$Retries = 6,
-        [int]$Interval = 3
+        [int]$Interval = 3,
+        [AllowEmptyString()][string]$ReleaseField = ''
     )
 
     $url = "http://127.0.0.1:$Port$BasePath/health"
     $script = Get-BashScript -ScriptName 'Healthcheck.sh' -Placeholders @{
-        '__HEALTHURL__' = $url
-        '__RETRIES__'   = "$Retries"
-        '__INTERVAL__'  = "$Interval"
+        '__HEALTHURL__'   = $url
+        '__RETRIES__'     = "$Retries"
+        '__INTERVAL__'    = "$Interval"
+        '__RETURN_BODY__' = $(if ($ReleaseField) { '1' } else { '0' })
     }
-    return [pscustomobject]@{ Url = $url; Script = $script; Retries = $Retries; Interval = $Interval }
+    return [pscustomobject]@{ Url = $url; Script = $script; Retries = $Retries; Interval = $Interval; ReleaseField = $ReleaseField }
+}
+
+function ConvertTo-NodeHealthCheck {
+    <#
+    .SYNOPSIS
+    Puro: interpreta Healthcheck.sh. Sin -ReleaseField basta con que responda; con él, la
+    respuesta tiene que ser un objeto JSON con ese campo igual a -Release.
+    .DESCRIPTION
+    El campo es la prueba de qué código responde (ADR 0027 §6): la app lo lee del RELEASE de su
+    propio directorio de código. Un release distinto, un campo que falta o un cuerpo que no es un
+    objeto JSON son un fallo. Del cuerpo solo se muestra el valor del campo, sin caracteres de
+    control y acotado: el resto puede traer datos de la app. El nombre del campo se compara
+    respetando mayúsculas, como JSON.
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowNull()][AllowEmptyCollection()][string[]]$Lines,
+        [Parameter(Mandatory)][int]$ExitCode,
+        [Parameter(Mandatory)][string]$Url,
+        [AllowEmptyString()][string]$ReleaseField = '',
+        [Parameter(Mandatory)][string]$Release
+    )
+
+    $fail = { param($t) [pscustomobject]@{ Level = 'error'; Text = $t } }
+    if ($ExitCode -ne 0) { return & $fail "el healthcheck falló en $Url" }
+    if (-not $ReleaseField) { return [pscustomobject]@{ Level = 'ok'; Text = "$Url responde" } }
+
+    $want = "$ReleaseField=$Release"
+    $b64 = @($Lines | ForEach-Object { "$_".TrimEnd("`r") } | Where-Object { $_ -like 'HEALTH:body:*' }) | Select-Object -Last 1
+    if ($null -eq $b64) {
+        return & $fail "$Url responde, pero el healthcheck no devolvió su respuesta para leer el campo '$ReleaseField'; se esperaba $want"
+    }
+    try {
+        $body = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64.Substring('HEALTH:body:'.Length)))
+    } catch {
+        return & $fail "$Url responde, pero su respuesta no se pudo leer; se esperaba $want"
+    }
+
+    $obj = $null
+    if ($body.TrimStart().StartsWith('{')) {
+        try { $obj = ConvertFrom-Json -InputObject $body -ErrorAction Stop } catch { $obj = $null }
+    }
+    if ($obj -isnot [System.Management.Automation.PSCustomObject]) {
+        return & $fail "$Url responde, pero no con un objeto JSON que tenga el campo '$ReleaseField' (health.releaseField); se esperaba $want"
+    }
+    $prop = @($obj.PSObject.Properties | Where-Object { $_.Name -ceq $ReleaseField }) | Select-Object -First 1
+    if (-not $prop) {
+        return & $fail "$Url responde, pero su respuesta no tiene el campo '$ReleaseField' (health.releaseField): no dice qué release responde; se esperaba $want"
+    }
+    if ($prop.Value -isnot [string]) {
+        return & $fail "$Url responde, pero el campo '$ReleaseField' no es un texto; se esperaba $want"
+    }
+    if ($prop.Value -cne $Release) {
+        $got = $prop.Value -replace '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', ' '
+        if ($got.Length -gt 80) { $got = $got.Substring(0, 80) + '...' }
+        return & $fail ("$Url responde con $ReleaseField=$got, pero se esperaba ${want}: " +
+            "el código que responde no es el de releases/$Release")
+    }
+    return [pscustomobject]@{ Level = 'ok'; Text = "$Url responde con $want" }
+}
+
+function Invoke-NodeHealthcheck {
+    <#
+    .SYNOPSIS
+    El healthcheck del despliegue y del rollback: Healthcheck.sh en el servidor, su salida en
+    pantalla (sin el cuerpo) y ConvertTo-NodeHealthCheck. Devuelve @{ Level; Text; Url }.
+    .PARAMETER Ssh
+    @{ User; IP; Port; KeyPath }, como Invoke-RemoteScriptCapture.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Port,
+        [AllowEmptyString()][string]$BasePath = '',
+        [int]$Retries = 6,
+        [int]$Interval = 3,
+        [AllowEmptyString()][string]$ReleaseField = '',
+        [Parameter(Mandatory)][string]$Release,
+        [Parameter(Mandatory)][hashtable]$Ssh
+    )
+
+    $hc = New-NodeHealthcheck -Port $Port -BasePath $BasePath -Retries $Retries -Interval $Interval -ReleaseField $ReleaseField
+    $run = Invoke-RemoteScriptCapture -ScriptContent $hc.Script @Ssh -ScriptPrefix 'psdevops_health_nodeapi_' -WithExitCode
+    foreach ($line in @($run.Lines)) {
+        $l = "$line"
+        if ($l -like 'HEALTH:body:*') { continue }
+        if ($l -match '^ERROR') { Write-Host $l -ForegroundColor Red } else { Write-Host $l }
+    }
+    $r = ConvertTo-NodeHealthCheck -Lines $run.Lines -ExitCode $run.ExitCode -Url $hc.Url -ReleaseField $ReleaseField -Release $Release
+    return [pscustomobject]@{ Level = $r.Level; Text = $r.Text; Url = $hc.Url }
 }
 
 function Get-NodeApiRollbackDetails {
@@ -211,6 +359,8 @@ function Get-NodeApiRollbackDetails {
 
     $notes['Base de datos'] = New-DeployPlanRow 'no vuelve atrás: si el release activo aplicó migraciones, el destino tiene que funcionar con ese esquema' 'warn'
     $notes['No vuelve'] = New-DeployPlanRow 'shared/ (incluido un .env compartido) y la versión de Node del servidor' 'muted'
+    $field = "$($Config.ReleaseField)"
+    $notes['Identidad'] = Get-NodeReleaseIdentityRow -ReleaseField $field -Release $Target
 
     $portText = if ($tPort) { $tPort } else { '?' }
     $hc = "http://127.0.0.1:$portText$($Config.BasePath)/health"
@@ -219,9 +369,11 @@ function Get-NodeApiRollbackDetails {
     } else {
         "Reiniciar por el mismo camino del despliegue: systemctl restart $($Config.Name)"
     }
+    $health = "Healthcheck en $hc ($($Config.HealthRetries) intentos cada $($Config.HealthInterval)s)"
+    if ($field) { $health += ", que tiene que responder $field=$Target (health.releaseField)" }
     $actions = @(
         $restart
-        "Healthcheck en $hc ($($Config.HealthRetries) intentos cada $($Config.HealthInterval)s)"
+        $health
         ("Comprobar que los procesos de $($Config.Name) corren desde releases/${Target} (directorio y script) " +
             "y que ninguno arranca con código en línea (--eval y parecidos)")
     )
@@ -340,7 +492,8 @@ function Invoke-NodeApiActivation {
     <#
     .SYNOPSIS
     Después de mover 'current': reiniciar como el despliegue, healthcheck en el puerto del release
-    y comprobar desde qué release corren los procesos. Devuelve @{ Level; Text }.
+    (con health.releaseField, la respuesta tiene que decir ese release) y buscar las fallas
+    operativas de los procesos. Devuelve @{ Level; Text }.
     #>
     [CmdletBinding()]
     param(
@@ -365,12 +518,10 @@ function Invoke-NodeApiActivation {
         return [pscustomobject]@{ Level = 'error'; Text = "el reinicio con $($cfg.ProcessManager) falló (código $code)" }
     }
 
-    $hc = New-NodeHealthcheck -Port $port -BasePath $cfg.BasePath -Retries $cfg.HealthRetries -Interval $cfg.HealthInterval
-    Write-Host "  Verificando: $($hc.Url)" -ForegroundColor Cyan
-    $code = Invoke-RemoteScript -ScriptContent $hc.Script @sshArgs -ScriptPrefix 'psdevops_health_nodeapi_'
-    if ($code -ne 0) {
-        return [pscustomobject]@{ Level = 'error'; Text = "el healthcheck falló en $($hc.Url)" }
-    }
+    Write-Host "  Verificando: http://127.0.0.1:$port$($cfg.BasePath)/health" -ForegroundColor Cyan
+    $health = Invoke-NodeHealthcheck -Port $port -BasePath "$($cfg.BasePath)" -Retries $cfg.HealthRetries `
+        -Interval $cfg.HealthInterval -ReleaseField "$($cfg.ReleaseField)" -Release $Release -Ssh $sshArgs
+    if ($health.Level -ne 'ok') { return [pscustomobject]@{ Level = 'error'; Text = $health.Text } }
 
     Write-Host "  Comprobando desde qué release corren los procesos..." -ForegroundColor Cyan
     $probe = Get-BashScript -ScriptName 'Test-NodeProcessRelease.sh' -Placeholders @{
@@ -379,10 +530,11 @@ function Invoke-NodeApiActivation {
         '__PROCESS_MANAGER__' = $cfg.ProcessManager
     }
     $run = Invoke-RemoteScriptCapture -ScriptContent $probe @sshArgs -ScriptPrefix 'psdevops_procs_nodeapi_' -WithExitCode
-    $procs = ConvertTo-NodeProcessCheck -Lines $run.Lines -ExitCode $run.ExitCode -Release $Release -ProcessManager $cfg.ProcessManager
+    $procs = ConvertTo-NodeProcessCheck -Lines $run.Lines -ExitCode $run.ExitCode -Release $Release `
+        -ProcessManager $cfg.ProcessManager
     if ($procs.Level -ne 'ok') { return $procs }
 
-    return [pscustomobject]@{ Level = 'ok'; Text = "$($hc.Url) responde y $($procs.Text)" }
+    return [pscustomobject]@{ Level = 'ok'; Text = "$($health.Text) y $($procs.Text)" }
 }
 
 function Invoke-NodeApiReleaseCommand {

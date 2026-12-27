@@ -4,9 +4,14 @@ Publish-NodeApi -ShowReleases y -RollbackTo de punta a punta (ADR 0026, ADR 0027
 contra un contenedor con sshd, node y pm2, desplegando como un usuario sin sudo.
 
 .DESCRIPTION
-  A. Dos despliegues dejan el historial y -ShowReleases marca current y previous, con la ayuda.
+La API declara health.releaseField (release, leído del RELEASE junto a su server.js): salvo donde
+se dice, la verificación prueba qué código responde.
+
+  A. Dos despliegues dejan el historial y -ShowReleases marca current y previous, con la ayuda;
+     cada despliegue verifica que responde su release.
   B. -RollbackTo sin -Plan ni -Apply solo muestra el plan: claves del .env por nombre (nunca
-     valores), puerto y lo que no vuelve.
+     valores), puerto, lo que no vuelve y la identidad que se exige; sin health.releaseField, un
+     aviso de que no prueba qué código responde (también en el plan del despliegue).
   C. -RollbackTo previous -Apply: healthcheck en verde, el proceso vivo corre desde el release
      destino y el historial lo registra.
   D. Repetir -RollbackTo previous deshace el rollback.
@@ -17,7 +22,8 @@ contra un contenedor con sshd, node y pm2, desplegando como un usuario sin sudo.
   I. Un proceso que sigue corriendo desde otro release es un fallo aunque el healthcheck esté en
      verde: vuelta automática.
   J. Un proceso cuyo directorio es el del destino pero cuyo script es de otro release también es
-     un fallo: vuelta automática.
+     un fallo, con health.releaseField (responde otro release) y sin él (el script): vuelta
+     automática.
   K. Si el destino pierde PORT, o lo cambia, entre el plan y el cambio, el servidor se niega a
      mover current y no escribe el historial.
   L. Si current cambia entre el plan y el cambio, el error dice a qué apunta ahora.
@@ -25,9 +31,14 @@ contra un contenedor con sshd, node y pm2, desplegando como un usuario sin sudo.
      shared/.env es el compartido y a otro sitio se nombra con su ruta, como aviso, también si
      los dos releases enlazan al mismo archivo.
   O. Un arranque con código en línea: el ecosystem del destino con --eval en interpreter_args es
-     un fallo aunque el directorio, el script y el healthcheck estén bien.
+     un fallo aunque el directorio, el script y el healthcheck (con su release) estén bien.
+  T. Arranques que cargan el código de otro release y que antes daban un verde (ruta léxica
+     current/.., URL file: con %2B, --env-file con NODE_OPTIONS, NODE_OPTIONS en env, un
+     intérprete bash): con health.releaseField responde el otro release, y es un fallo con el
+     esperado y el recibido; una marca en /dev/shm prueba aparte que ese código corrió.
   W. Arranques legítimos (--max-old-space-size, --enable-source-maps, --inspect, -r de un archivo
      propio, modo cluster con node_args): el rollback verifica.
+  X. Un despliegue cuyo código responde otro release falla y lo dice.
   P. Con un espacio o una comilla en el nombre del release de origen, los comandos manuales del
      error se pegan tal cual en PowerShell y dejan ese release sirviendo.
   Q. Si otra operación mueve current antes de la vuelta automática, el error dice a qué apunta.
@@ -156,17 +167,21 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP
     try { & npm install --package-lock-only --silent 2>&1 | Out-Null } finally { Pop-Location }
     if (-not (Test-Path (Join-Path $project 'package-lock.json'))) { throw 'No se generó package-lock.json.' }
     Set-Content (Join-Path $project '.gitignore') @('.env', '.env.*', 'node_modules/', '.macss/')
-    Set-Content (Join-Path $project 'publish.yaml') @(
-        'runtime:'
-        '  processManager: pm2'
-        '  build: false'
-        '  entrypoint: server.js'
-        '  env:'
-        '    NODE_ENV: production'
-        'health:'
-        '  retries: 4'
-        '  interval: 1'
-    )
+    # Con health.releaseField, o sin él: el rollback lee publish.yaml del proyecto, no del servidor.
+    function Set-Identity([bool]$On) {
+        Set-Content (Join-Path $project 'publish.yaml') (@(
+            'runtime:'
+            '  processManager: pm2'
+            '  build: false'
+            '  entrypoint: server.js'
+            '  env:'
+            '    NODE_ENV: production'
+            'health:'
+            '  retries: 4'
+            '  interval: 1'
+        ) + @(if ($On) { '  releaseField: release' }))
+    }
+    Set-Identity $true
     Set-Content (Join-Path $project '.env') @('MACSS_DEPLOY_SSH_ALIAS=contenedor', "PORT=$PORT", 'DB_HOST=db.example.test')
     git -C $project init -q
     git -C $project add -A
@@ -215,8 +230,10 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP
         # ── A. Dos despliegues, historial y listado ─────────────────────────
         Write-Host "==> A. Dos despliegues y -ShowReleases" -ForegroundColor Cyan
         $r1 = "v1.0.0+$((git -C $project rev-parse --short HEAD).Trim())"
-        Publish-NodeApi -Apply -AutoApprove 6>$null | Out-Null
+        $deployOut = (Publish-NodeApi -Apply -AutoApprove 6>&1 | Out-String)
         Check ((Current) -eq $r1) "primer despliegue: current -> $r1"
+        Check ($deployOut -match "Identidad:\s+el healthcheck tiene que responder release=$([regex]::Escape($r1)) \(health\.releaseField\)") 'el resumen del despliegue dice la identidad que exige'
+        Check ($deployOut -match "/health responde con release=$([regex]::Escape($r1))") 'el despliegue verifica que responde su release'
         # El segundo release trae una clave más en su .env (el archivo no se versiona).
         Add-Content (Join-Path $project '.env') 'FEATURE_X=on'
         $r2 = Commit 'segundo'
@@ -247,7 +264,23 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP
         Check ($planOut -match 'Base de datos:.*no vuelve') 'el plan avisa que la base de datos no vuelve'
         Check ($planOut -match 'Vuelve:.*su \.env y su ecosystem\.config\.json') 'el plan dice qué vuelve'
         Check ($planOut -notmatch 'db\.example\.test|=on') 'el plan no muestra ningún valor del .env'
+        Check ($planOut -match "Identidad:.*el healthcheck tiene que responder release=$([regex]::Escape($r1)) \(health\.releaseField\)") 'el plan dice el release que tiene que responder'
+        Check ($planOut -match "Healthcheck en http://127\.0\.0\.1:$PORT/health .*que tiene que responder release=$([regex]::Escape($r1))") 'y el paso del healthcheck también'
         Check ((Current) -eq $r2) 'el plan no movió current'
+
+        # Sin health.releaseField: un aviso, sin bloquear, en el plan del rollback y en el del despliegue.
+        Set-Identity $false
+        $planRecs = @(Publish-NodeApi -RollbackTo previous 6>&1)
+        $idRow = $planRecs | Where-Object { "$($_.MessageData)" -match '^\s*Identidad:' } | Select-Object -First 1
+        Write-Host "    $($idRow.MessageData)" -ForegroundColor DarkGray
+        Check ("$($idRow.MessageData)" -match 'sin health\.releaseField, la verificación solo detecta fallas operativas comunes y no prueba qué código responde') 'sin la clave, el plan lo avisa'
+        Check ("$($idRow.MessageData.ForegroundColor)" -eq 'Yellow') 'como aviso'
+        Check (($planRecs | Out-String) -match 'Para hacerlo:') 'sin bloquear'
+        $deployPlan = (Publish-NodeApi -Plan 6>&1 | Out-String)
+        Check ($deployPlan -match 'Identidad:\s+sin health\.releaseField') 'y el plan del despliegue también'
+        Set-Identity $true
+        $deployPlan = (Publish-NodeApi -Plan 6>&1 | Out-String)
+        Check ($deployPlan -match "Healthcheck en .*que tiene que responder release=$([regex]::Escape($r2))") 'con la clave, el plan del despliegue exige el release que instala'
 
         # ── C. Rollback a previous ──────────────────────────────────────────
         Write-Host "==> C. -RollbackTo previous -Apply" -ForegroundColor Cyan
@@ -340,11 +373,18 @@ node -e 'const fs = require("fs"), [p, s] = process.argv.slice(1); const e = JSO
         $err = Invoke-Rollback $r2
         Write-Host "    $err" -ForegroundColor DarkGray
         Write-Host "    current: $(Current); sirve: $(Served)" -ForegroundColor DarkGray
-        Check ($err -match "$APP \(pid \d+\) corre desde releases/$([regex]::Escape($r2)), pero su script viene de releases/$([regex]::Escape($r1))") 'nombra el proceso y el release del que viene su script'
+        Check ($err -match "/health responde con release=$([regex]::Escape($r1)), pero se esperaba release=$([regex]::Escape($r2)): el código que responde no es el de releases/$([regex]::Escape($r2))") 'con health.releaseField: responde el otro release, y lo dice'
         Check ($err -match "Se volvió a $([regex]::Escape($r1)).*reiniciado y verificado") 'vuelve al release en que estaba, verificado'
         Check ((Current) -eq $r1) 'current quedó en r1'
         Check ((Get-LiveRelease) -eq $r1) 'el proceso vivo corre desde r1'
         Check ((Get-ServerHistory)[-1] -match "`trevert`t$([regex]::Escape($r2))`t$([regex]::Escape($r1))`t") 'el historial registra la vuelta como revert'
+        # Sin health.releaseField, el sondeo de procesos lo encuentra por el script.
+        Set-Identity $false
+        $err = Invoke-Rollback $r2
+        Set-Identity $true
+        Write-Host "    $err" -ForegroundColor DarkGray
+        Check ($err -match "$APP \(pid \d+\) corre desde releases/$([regex]::Escape($r2)), pero su script viene de releases/$([regex]::Escape($r1))") 'sin health.releaseField: nombra el proceso y el release del que viene su script'
+        Check (((Current) -eq $r1) -and ((Get-LiveRelease) -eq $r1)) 'y también vuelve a r1'
         Invoke-InContainer -AsDeploy "cp /tmp/eco.bak $eco" | Out-Null
 
         # ── K. El destino pierde o cambia PORT después del plan ─────────────
@@ -416,8 +456,9 @@ node -e 'const fs = require("fs"), [p, s] = process.argv.slice(1); const e = JSO
 
         # ── O. Un arranque que corre otro código ────────────────────────────
         Write-Host "==> O. El ecosystem del destino arranca con --eval" -ForegroundColor Cyan
-        # El directorio y el script del proceso son los del destino y el healthcheck responde, pero
-        # con --eval el código que corre es el de r1 y no sale de un archivo.
+        # El directorio y el script del proceso son los del destino, y el healthcheck responde con
+        # su release (el --eval carga el server.js del propio destino); pero con --eval el código
+        # no sale de un archivo, y eso no se acepta.
         $patchEco = {
             param([hashtable]$Fields)
             $json = $Fields | ConvertTo-Json -Compress
@@ -427,14 +468,53 @@ node -e 'const fs = require("fs"), p = process.env.ECO; const e = JSON.parse(fs.
 '@ | Out-Null
         }
         Reset-ToR1
-        & $patchEco @{ interpreter_args = @('--eval', "require(`"$rel/$r1/server.js`")") }
+        & $patchEco @{ interpreter_args = @('--eval', "require(`"$rel/$r2/server.js`")") }
         $err = Invoke-Rollback $r2
         Write-Host "    $err" -ForegroundColor DarkGray
         Check ($err -match "$APP \(pid \d+\) arranca con --eval: .*no se puede verificar") 'con --eval: nombra el proceso y la opción'
+        Check ($err -notmatch 'se esperaba release=') 'aunque el healthcheck respondió el release destino'
         Check ($err -match "Se volvió a $([regex]::Escape($r1)).*reiniciado y verificado") 'y vuelve al release en que estaba, verificado'
         Check (((Current) -eq $r1) -and ((Get-LiveRelease) -eq $r1)) 'current y el proceso vivo quedaron en r1'
         Check ((Served) -match [regex]::Escape("`"release`":`"$r1`"")) 'y responde r1'
         Invoke-InContainer -AsDeploy "cp /tmp/eco.bak $eco" | Out-Null
+
+        # ── T. Arranques que cargan el código de otro release ───────────────
+        Write-Host "==> T. Arranques que cargan el código de r1 en el proceso de r2 (antes, falsos verdes)" -ForegroundColor Cyan
+        # inject.js de r1 deja una marca, carga el server.js de r1 (que responde su release) y anula
+        # el listen del server.js de r2. El directorio, el script y el healthcheck del proceso están
+        # bien; solo health.releaseField dice que responde r1. La marca prueba, aparte del cmdlet,
+        # que el código de r1 corrió.
+        $mark = '/dev/shm/redesign-inject'
+        Invoke-InContainer -AsDeploy -Vars @{ R1DIR = "$rel/$r1"; R2DIR = "$rel/$r2"; MARK = $mark } @'
+cat > "$R1DIR/inject.js" <<EOF
+require("fs").writeFileSync("$MARK", String(process.pid));
+require(__dirname + "/server.js");
+require("http").Server.prototype.listen = function () { return this; };
+EOF
+echo "NODE_OPTIONS=--require $R1DIR/inject.js" > "$R2DIR/node.env"
+printf '#!/bin/bash\necho $$ > %s\nexec node %s/server.js\n' "$MARK" "$R1DIR" > "$R2DIR/start.sh"
+'@ | Out-Null
+        $r1Url = "file:///opt/app/$APP/releases/$($r1.Replace('+', '%2B'))/inject.js"
+        $falseGreens = [ordered]@{
+            'ruta léxica current/..'      = @{ node_args = @('-r', "/opt/app/$APP/current/../releases/$r1/inject.js") }
+            'URL file: con %2B'           = @{ node_args = @('--import', $r1Url) }
+            '--env-file con NODE_OPTIONS' = @{ node_args = @('--env-file=./node.env') }
+            'NODE_OPTIONS en env'         = @{ env = @{ NODE_ENV = 'production'; NODE_OPTIONS = "--require $rel/$r1/inject.js" } }
+            'intérprete bash'             = @{ script = 'start.sh'; interpreter = 'bash' }
+        }
+        foreach ($case in $falseGreens.GetEnumerator()) {
+            Reset-ToR1
+            Invoke-InContainer -AsDeploy "rm -f $mark" | Out-Null
+            & $patchEco $case.Value
+            $err = Invoke-Rollback $r2
+            Write-Host "    $err" -ForegroundColor DarkGray
+            Check ($err -match "responde con release=$([regex]::Escape($r1)), pero se esperaba release=$([regex]::Escape($r2))") "[$($case.Key)] responde r1: fallo con el esperado y el recibido"
+            Check ($err -match "Se volvió a $([regex]::Escape($r1)).*reiniciado y verificado") "[$($case.Key)] y vuelve a r1, verificado"
+            Check ((Invoke-InContainer -AsDeploy "test -s $mark && echo si") -eq 'si') "[$($case.Key)] el código de r1 corrió en el proceso de r2 (marca)"
+            Check ((Current) -eq $r1) "[$($case.Key)] current quedó en r1"
+            Invoke-InContainer -AsDeploy "cp /tmp/eco.bak $eco" | Out-Null
+        }
+        Invoke-InContainer -AsDeploy "rm -f $mark $rel/$r1/inject.js $rel/$r2/node.env $rel/$r2/start.sh" | Out-Null
 
         # ── W. Arranques legítimos ──────────────────────────────────────────
         Write-Host "==> W. Arranques legítimos: el rollback verifica" -ForegroundColor Cyan
@@ -609,6 +689,19 @@ chmod +x /usr/local/bin/systemctl
         Write-Host "    $lines" -ForegroundColor DarkGray
         Check ($lines -match "PROC:$APP`t\d+`t$([regex]::Escape($r1))`t$([regex]::Escape($r2))`t-") 'informa el release de su directorio y el de su script por separado'
         Invoke-InContainer 'kill "$(cat /tmp/main.pid)"; rm -f /usr/local/bin/systemctl /tmp/main.pid' | Out-Null
+
+        # ── X. Un despliegue cuyo código responde otro release ──────────────
+        Write-Host "==> X. Un despliegue cuyo healthcheck responde otro release" -ForegroundColor Cyan
+        # El server.js del commit nuevo no lee su RELEASE: responde un id fijo, como un build que
+        # quedó con el de antes.
+        $src = @(Get-Content (Join-Path $project 'server.js'))
+        Set-Content (Join-Path $project 'server.js') ($src -replace '^const release = .*$', "const release = `"$r1`";")
+        $r3 = Commit 'tercero'
+        $err = $null
+        try { Publish-NodeApi -Apply -AutoApprove 6>$null | Out-Null } catch { $err = $_.Exception.Message }
+        Write-Host "    $err" -ForegroundColor DarkGray
+        Check ($err -match "/health responde con release=$([regex]::Escape($r1)), pero se esperaba release=$([regex]::Escape($r3)): el código que responde no es el de releases/$([regex]::Escape($r3))") 'el despliegue falla con el release esperado y el recibido'
+        Check ($err -match 'Revise logs con: ssh ') 'y dice cómo ver los logs'
     }
     finally { Pop-Location }
 }

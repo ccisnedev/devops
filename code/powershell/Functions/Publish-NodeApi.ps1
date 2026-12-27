@@ -387,6 +387,9 @@ function Publish-NodeApi {
                 $healthInterval = if ($deployConfig.health -and $deployConfig.health.interval) {
                     $deployConfig.health.interval
                 } else { 3 }
+                # health.releaseField: el campo del healthcheck que dice qué release responde
+                # (ADR 0027 §6). Un valor inválido falla aquí, antes de tocar el servidor.
+                $releaseField = Resolve-NodeHealthReleaseField -PublishConfig $deployConfig
                 # basePath del API: package.json (modularApi.basePath) > publish.yaml (api.basePath) > raiz
                 $apiBasePath = Resolve-ApiBasePath -PackageJson $pkg -PublishConfig $deployConfig
 
@@ -458,6 +461,8 @@ function Publish-NodeApi {
                 if ($apiBasePath) {
                     Write-Host "  BasePath:   $apiBasePath" -ForegroundColor Cyan
                 }
+                $identidad = Get-NodeReleaseIdentityRow -ReleaseField $releaseField -Release $release
+                Write-Host "  Identidad:  $($identidad.Text)" -ForegroundColor $(if ($identidad.Level -eq 'ok') { 'Cyan' } else { 'Yellow' })
                 Write-Host ""
 
                 # ─── Confirmation (ADR 0002): the summary above is the plan; confirm before applying. ───
@@ -669,27 +674,27 @@ function Publish-NodeApi {
                     }
 
                     # ─── 10. Healthcheck ─────────────────────
-                    # health.retries / health.interval de publish.yaml (antes se leían y no se usaban).
-                    $healthcheck = New-NodeHealthcheck -Port $port.ToString() -BasePath $apiBasePath `
-                        -Retries $healthRetries -Interval $healthInterval
-                    $healthUrl = $healthcheck.Url
+                    # El mismo del rollback: health.retries / health.interval y, con
+                    # health.releaseField, la respuesta tiene que decir el release recién instalado.
+                    $healthUrl = "http://127.0.0.1:$port$apiBasePath/health"
                     Write-Host "  Verificando: $healthUrl" -ForegroundColor Cyan
+                    $health = Invoke-NodeHealthcheck -Port $port.ToString() -BasePath $apiBasePath `
+                        -Retries $healthRetries -Interval $healthInterval -ReleaseField $releaseField -Release $release `
+                        -Ssh @{ User = $user; IP = $ip; Port = $sshPort; KeyPath = $privateKeyPath }
+                    $healthUrl = $health.Url
 
-                    $healthScript = $healthcheck.Script
-
-                    $exitCode = Invoke-RemoteScript -ScriptContent $healthScript `
-                                                    -User $user -IP $ip -Port $sshPort `
-                                                    -KeyPath $privateKeyPath `
-                                                    -ScriptPrefix "psdevops_health_nodeapi_"
-
-                    if ($exitCode -ne 0) {
-                        $logCmd = if ($processManager -eq 'pm2') { 
-                            "pm2 logs $appName --lines 50" 
-                        } else { 
-                            "journalctl -u $appName --no-pager -n 50" 
+                    if ($health.Level -ne 'ok') {
+                        $logCmd = if ($processManager -eq 'pm2') {
+                            "pm2 logs $appName --lines 50"
+                        } else {
+                            "journalctl -u $appName --no-pager -n 50"
                         }
-                        throw "Healthcheck falló en $healthUrl. Revise logs con: ssh $user@$ip '$logCmd'"
+                        # 'el healthcheck falló en <url>' o '<url> responde con <campo>=..., pero ...'
+                        $why = if ($health.Text -like 'http*') { "Healthcheck: $($health.Text)" }
+                               else { $health.Text.Substring(0, 1).ToUpper() + $health.Text.Substring(1) }
+                        throw "$why. Revise logs con: ssh $user@$ip '$logCmd'"
                     }
+                    Write-Host "  $($health.Text)" -ForegroundColor Green
 
                     # ─── Éxito ───────────────────────────────
                     Write-Host ""
@@ -748,6 +753,7 @@ function Publish-NodeApi {
                 $appVersion = ($packageJson.version -split '\+')[0]
 
                 $deployConfig = Get-Content $publishYamlPath -Raw | ConvertFrom-Yaml
+                $releaseField = Resolve-NodeHealthReleaseField -PublishConfig $deployConfig
 
                 # Runtime + release id (ADR 0003): mismo cálculo que -Apply.
                 $runtime = Resolve-NodeRuntime -PublishConfig $deployConfig
@@ -825,6 +831,8 @@ function Publish-NodeApi {
                 if ($apiBasePath) {
                     Write-Host "  BasePath:   $apiBasePath (healthcheck: $apiBasePath/health)" -ForegroundColor White
                 }
+                $identidad = Get-NodeReleaseIdentityRow -ReleaseField $releaseField -Release $release
+                Write-Host "  Identidad:  $($identidad.Text)" -ForegroundColor $(if ($identidad.Level -eq 'ok') { 'White' } else { 'Yellow' })
                 Write-Host ""
 
                 # ─── 5. Consultar estado del servidor ────────
@@ -1000,7 +1008,8 @@ $envKeysBlock
                 }
                 $acciones += "Actualizar symlink current -> $release (en un solo paso) y registrarlo en .macss/history"
                 $acciones += "Configurar/reiniciar servicio ($processManager)"
-                $acciones += "Healthcheck en http://127.0.0.1:$port$apiBasePath/health"
+                $acciones += "Healthcheck en http://127.0.0.1:$port$apiBasePath/health" +
+                    $(if ($releaseField) { ", que tiene que responder $releaseField=$release (health.releaseField)" } else { '' })
 
                 Write-Host ""
                 Write-Host "  ─── Acciones que realizará -Apply ───" -ForegroundColor Cyan
