@@ -294,6 +294,21 @@ Describe 'Invoke-AppGoogleApi' {
     }
 }
 
+Describe 'Format-AppGoogleReleases' {
+
+    It "nombre '<Name>' y códigos <Codes>: <Expected>" -ForEach @(
+        @{ Name = '39 (1.21.0)'; Codes = @(39); Expected = '39 (1.21.0) completed' }
+        @{ Name = '1.4.1'; Codes = @(36); Expected = '1.4.1 (36) completed' }
+        @{ Name = '1.39.0'; Codes = @(39); Expected = '1.39.0 (39) completed' }
+        @{ Name = '139 (1.21.0)'; Codes = @(39); Expected = '139 (1.21.0) (39) completed' }
+        @{ Name = '39 (1.21.0)'; Codes = @(39, 40); Expected = '39 (1.21.0) (39, 40) completed' }
+        @{ Name = ''; Codes = @(40); Expected = '(40) completed' }
+    ) {
+        InModuleScope macss-devops -Parameters @{ N = $Name; C = $Codes } { param($N, $C)
+            Format-AppGoogleReleases -Releases @(@{ Name = $N; Status = 'completed'; Codes = $C; Fraction = $null }) } | Should -BeExactly $Expected
+    }
+}
+
 Describe 'ConvertFrom-AppGoogleTracks y Get-AppGoogleDecision' {
 
     BeforeAll {
