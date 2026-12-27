@@ -278,9 +278,23 @@ api:
 health:
   retries: 6
   interval: 3
+  releaseField: release     # optional: JSON field of the healthcheck that names the release
 ```
 
 Each release is `v{version}+{commit}` under `/opt/app/<name>/releases`, with its `RELEASE` file and its own `.env` copy (unless `.env` is a shared path). `PORT` must be declared in the env file.
+
+**Release identity (`health.releaseField`).** With it, the deploy requires the healthcheck to answer the new release, a rollback the target, and the automatic revert the origin: that is what proves which code answers HTTP. A different value, a missing field or a body that is not a JSON object fails, and the error shows the expected and the received id. Without it, everything still works, but the plans and the deploy summary warn that the verification only detects common operational failures and does not prove which code answers. The app reads the id from the `RELEASE` file of its own code (the line `release=<id>`), relative to the source file that reads it, never from the working directory or an environment variable: if other code runs, it answers another id.
+
+```js
+// health.js: RELEASE is at the release root (next to package.json).
+const fs = require('fs');
+const path = require('path');
+const file = path.join(__dirname, 'RELEASE');          // from dist/: path.join(__dirname, '..', 'RELEASE')
+const release = (fs.readFileSync(file, 'utf8').match(/^release=(.*)$/m) || [])[1];
+// ESM: fs.readFileSync(new URL('./RELEASE', import.meta.url), 'utf8')
+
+app.get('/health', (req, res) => res.json({ status: 'ok', release }));
+```
 
 ```powershell
 Publish-NodeApi -Init
@@ -291,7 +305,7 @@ Publish-NodeApi -EnvFile .env.production -RollbackTo previous         # plan onl
 Publish-NodeApi -EnvFile .env.production -RollbackTo previous -Apply  # move current, restart, verify, revert on failure
 ```
 
-A rollback brings back the release code, its `.env` and its `ecosystem.config.json`; it does not bring back the database, `shared/` or the server's Node version, and the plan says so. The plan says where each release's `.env` comes from (a file or a link inside the release, `shared/.env`, or a link elsewhere, shown with its path as a warning even when both releases link to the same file), lists `.env` keys present in only one of the two releases (names only, never values) and the `PORT` of each (a change is a warning: nginx still points at the current port). A target without `PORT` is a blocker, and the server checks again, under the lock, that the target still declares the `PORT` the plan saw before moving `current`. `-Apply` restarts the process the same way a deploy does, then requires the healthcheck on the target's port and that every live process of the app runs from `releases/<target>`: its working directory, the script it executes and how it was started. A start whose code does not come from a file (`--eval`, `-e`, `--print`, `-p`, `--run`, `-i`, a `-` script, or `-r`/`--require`/`--import`/`--loader` with a `data:` or other non-`file:` URL, in the interpreter args or `NODE_OPTIONS`) cannot be verified, and an argument that resolves to a file of another release (`-r ../<other>/x.js`, `--config=/opt/app/<name>/releases/<other>/...`) is a failure too, and so is a process probe that does not finish (ssh fails, a non-zero exit, or output without its end marker); otherwise it moves `current` back, restarts and checks again. If the revert cannot move `current` either, the error says where `current` was left, as the server reports it. The printed manual commands (symlink and restart) can be pasted as-is in pwsh 7 and in Windows PowerShell 5.1, even when a release name or the ecosystem path has a space, a quote (single or double), `$`, a backtick or `;`; the deploy user's shell on the server must be bash. Deploys and rollbacks append to `<app>/.macss/history` and hold `flock` on `<app>/.macss/lock` (ADR 0026, ADR 0027).
+A rollback brings back the release code, its `.env` and its `ecosystem.config.json`; it does not bring back the database, `shared/` or the server's Node version, and the plan says so. The plan says where each release's `.env` comes from (a file or a link inside the release, `shared/.env`, or a link elsewhere, shown with its path as a warning even when both releases link to the same file), lists `.env` keys present in only one of the two releases (names only, never values) and the `PORT` of each (a change is a warning: nginx still points at the current port). A target without `PORT` is a blocker, and the server checks again, under the lock, that the target still declares the `PORT` the plan saw before moving `current`. `-Apply` restarts the process the same way a deploy does, then runs the deploy's healthcheck on the target's port (with `health.releaseField`, it must answer the target release). In both cases a process probe catches common operational failures: a process that was not restarted or runs from another release (its working directory or its script), a start with inline code (`--eval`, `-e`, `--print`, `-p`, `-pe`, `--run`, `-i`, a `-` script, also spelled with `_`), and a port served by another process (systemd: the MainPID or a descendant; pm2 fork: an app process; pm2 cluster: the pm2 daemon, only when the app runs in cluster mode). pm2 processes are selected by their resolved paths and by the names the ecosystem declares, so an alias outside the app folder does not hide one. The probe does not parse `-r`/`--import`/`--loader`/`--env-file` values or `NODE_OPTIONS`: without `health.releaseField` the start configuration is trusted; ADR 0027 §6 lists the limits. A process probe that does not finish (ssh fails, a non-zero exit, or output without its end marker) is a failure too; on any failure it moves `current` back, restarts and checks again. If the revert cannot move `current` either, the error says where `current` was left, as the server reports it. The printed manual commands (symlink and restart) can be pasted as-is in pwsh 7 and in Windows PowerShell 5.1, even when a release name or the ecosystem path has a space, a quote (single or double), `$`, a backtick or `;`; the deploy user's shell on the server must be bash. Deploys and rollbacks append to `<app>/.macss/history` and hold `flock` on `<app>/.macss/lock` (ADR 0026, ADR 0027).
 
 **Requires:** Node.js/npm locally (WSL for `build: false` on Windows), Node.js, pm2 or systemd and `flock` on the server, SSH config, powershell-yaml module.
 

@@ -10,6 +10,10 @@ El cmdlet `Publish-NodeApi` gestiona el ciclo completo de despliegue de APIs Typ
 - Sube dist/ + node_modules/ + package.json al servidor (no requiere internet en el servidor).
 - Usa releases versionados con symlink `current`, movido en un solo paso.
 - Soporta systemd (default) y PM2 como process managers.
+- Verifica con un healthcheck en {basePath}/health. Con health.releaseField en publish.yaml (el
+  nombre de un campo del JSON, por ejemplo `release`), la respuesta tiene que decir el release
+  recién instalado; la app lo lee del archivo RELEASE junto a su propio código, nunca del
+  directorio de trabajo ni del entorno. Sin la clave, el plan y el resumen lo avisan.
 - -ShowReleases lista los releases del servidor y marca `current` y `previous`; -RollbackTo
   vuelve a uno de ellos sin compilar ni subir nada (ADR 0026, ADR 0027). Cada despliegue y cada
   rollback quedan en /opt/app/<name>/.macss/history.
@@ -47,9 +51,12 @@ Release al que volver: `previous` o el nombre exacto que da -ShowReleases. Sin -
 el plan: qué vuelve (el código, su .env y su ecosystem.config.json), las claves del .env que
 cambian (solo nombres), el puerto, y lo que no vuelve (la base de datos, shared/ y la versión de
 Node del servidor). Con -Apply mueve `current`, reinicia como el despliegue, hace el healthcheck
-en el puerto del destino y comprueba que los procesos vivos corren desde ese release: su
-directorio, su script y las opciones con que arrancaron (un --eval, o un argumento que apunta a
-otro release, no se acepta); si algo falla, vuelve al release en que estaba.
+en el puerto del destino y busca las fallas operativas: un proceso que no se reinició o corre
+desde otro release (su directorio o su script), un arranque con código en línea (--eval y
+parecidos) y otro proceso en el puerto; si algo falla, vuelve al release en que estaba.
+Con health.releaseField en publish.yaml, el healthcheck tiene que responder el release destino:
+es lo que prueba qué código responde (ADR 0027 §6). Sin él, el plan avisa que la verificación no
+lo prueba.
 
 .EXAMPLE
 Publish-NodeApi -Init

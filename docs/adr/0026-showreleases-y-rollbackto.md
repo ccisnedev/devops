@@ -79,8 +79,10 @@ Esta decisión define el flujo común a todos esos cmdlets y lo implementa prime
    - `Publish-NodeApi` (ADR 0027): completo = `RELEASE` que declara ese release y el
      entrypoint; el plan muestra las diferencias del `.env` (solo nombres de claves) y del
      puerto, y lo que no vuelve (base de datos, `shared/`, versión de Node); se reinicia por el
-     mismo camino del despliegue y se verifica el healthcheck y que el proceso vivo corre desde
-     el release destino. Si no verifica, la vuelta también reinicia y verifica.
+     mismo camino del despliegue y se verifica con el mismo healthcheck del despliegue (con
+     `health.releaseField`, tiene que responder el release destino, y eso prueba qué código
+     responde) y con un sondeo de los procesos que detecta las fallas operativas comunes
+     (ADR 0027 §6). Si no verifica, la vuelta también reinicia y verifica.
    - `Publish-DartApi`, en su propia PR, con el mismo esquema que Node.
 10. **Una sola implementación.** El flujo de los puntos 4 a 8 es uno (`Invoke-ReleaseCommand`)
     y los scripts del servidor son genéricos (`List-Releases.sh`, `Switch-Release.sh`). Lo del
