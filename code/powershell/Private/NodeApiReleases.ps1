@@ -9,10 +9,10 @@
 #     del destino, y dice lo que no vuelve atrás: la base de datos, shared/ y la versión de Node;
 #   - después de mover 'current' se reinicia por el mismo camino del despliegue
 #     (Manage-NodeProcess.sh) y se hace el healthcheck en el puerto del destino. Con
-#     health.releaseField la respuesta tiene que decir el release destino: es lo que prueba qué
-#     código responde (ADR 0027 §6). Después se buscan las fallas operativas: un proceso que no
-#     se reinició o corre desde otro release (directorio y script), un arranque con código en
-#     línea y otro proceso en el puerto (Test-NodeProcessRelease.sh).
+#     health.releaseField la respuesta tiene que decir el release destino: es lo que prueba que la
+#     respuesta del healthcheck la generó su código (ADR 0027 §6). Después se buscan las fallas
+#     operativas: un proceso que no se reinició o corre desde otro release (directorio y script),
+#     un arranque con código en línea y otro proceso en el puerto (Test-NodeProcessRelease.sh).
 
 function Resolve-NodeApiReleaseConfig {
     <#
@@ -68,9 +68,9 @@ function Resolve-NodeHealthReleaseField {
     .DESCRIPTION
     La app lo lee del archivo RELEASE de su propio directorio de código (relativo a su fuente,
     nunca al cwd ni a una variable de entorno): si corre otro código, responde otro release. Es
-    lo que prueba qué código atiende HTTP (ADR 0027 §6). Un valor que no es un nombre de campo
-    simple falla aquí, antes de tocar el servidor; declararlo sin valor no es lo mismo que no
-    declararlo.
+    lo que prueba que la respuesta del healthcheck la generó el código del release (ADR 0027
+    §6). Un valor que no es un nombre de campo simple falla aquí, antes de tocar el servidor;
+    declararlo sin valor no es lo mismo que no declararlo.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -176,7 +176,7 @@ function ConvertTo-NodeHealthCheck {
     Puro: interpreta Healthcheck.sh. Sin -ReleaseField basta con que responda; con él, la
     respuesta tiene que ser un objeto JSON con ese campo igual a -Release.
     .DESCRIPTION
-    El campo es la prueba de qué código responde (ADR 0027 §6): la app lo lee del RELEASE de su
+    El campo prueba qué código generó la respuesta (ADR 0027 §6): la app lo lee del RELEASE de su
     propio directorio de código. Un release distinto, un campo que falta o un cuerpo que no es un
     objeto JSON son un fallo. Del cuerpo solo se muestra el valor del campo, sin caracteres de
     control y acotado: el resto puede traer datos de la app. El nombre del campo se compara
