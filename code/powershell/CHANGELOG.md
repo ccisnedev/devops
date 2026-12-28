@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
-## [10.6.0] - 2026-12-24
+## [10.8.0] - 2026-12-28
 
 ### Added
 
@@ -26,6 +26,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - `-RollbackTo -Apply`: los comandos manuales que da el error (el symlink y, en `Publish-NodeApi`, el reinicio) citan cada ruta para bash y el comando remoto para PowerShell, sin escribir nunca una comilla doble: un valor que la tiene va a bash como `$'...'` con `\x22`. Se pegan igual en pwsh 7 y en Windows PowerShell 5.1, que no escapa las comillas dobles al pasarle el argumento a `ssh.exe`. Con un espacio, una comilla, `$`, un acento grave o `;` en el nombre del release o en la ruta del ecosystem no se podían pegar.
 - `Publish-NodeApi -Apply` leía `health.retries` y `health.interval` de `publish.yaml` pero no los pasaba al healthcheck, que usaba siempre 6 intentos cada 2 segundos.
 - `Publish-NodeApi -Apply` nombraba la ruta remota `current/.env` en lugar del env file local en el mensaje "subido como .env" y en los mensajes del puerto con `.env` compartido: una variable local con el mismo nombre (sin distinguir mayúsculas) pisaba `-EnvFile`.
+## [10.7.0] - 2026-12-27
+
+### Added
+
+- `Publish-AppGoogle`: publica un Android App Bundle ya compilado y firmado en una pista de Google Play, con el contrato `-Plan` / `-Apply` / `-EnvFile` / `-AutoApprove` y `-Bundle <ruta.aab>` (ADR 0028, #175). El env file da `DEPLOY_SERVICE_ACCOUNT`, `PLAY_PACKAGE_NAME`, `PLAY_TRACK` (sin valor por omisión) y, opcionales, `PLAY_RELEASE_STATUS` (`completed` o `draft`) y `PLAY_RELEASE_NOTES_DIR` (un `<idioma>.txt` por idioma, máximo 500 caracteres). `-Plan` muestra la versión de `pubspec.yaml`, el paquete con su SHA-256, el contenido de las pistas y las notas. `-Apply` usa una sola edición de la Google Play Developer API: sube el paquete de forma reanudable, exige que el código de versión y el SHA-256 que informa Google sean los locales, asigna la pista con el nombre de versión `37 (1.4.2)`, como los que se crean a mano en Play Console, confirma y la lee de nuevo; un fallo antes de confirmar descarta la edición. Si la pista ya tiene la versión, termina sin subir; si está en otra, se detiene, y también si la pista de destino ya tiene un código mayor, porque Google aceptaría reemplazarla por una versión anterior. El plan dice si Google Play ya tiene un paquete con ese código. No cancela una revisión en curso. La identidad es la cuenta de despliegue suplantada con gcloud, sin claves. Solo necesita gcloud.
 
 ## [10.5.0] - 2026-12-24
 

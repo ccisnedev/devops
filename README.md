@@ -51,6 +51,7 @@ PSDevOps/
 | `Invoke-OraSchema` | Gestión declarativa de un esquema de Oracle, desde 11.2, con comparación propia (`-Init`, `-Plan`, `-Apply`). Requiere PowerShell 7.4 | [Docs](code/powershell/Resources/Invoke-OraSchema/README.md) |
 | `Publish-CloudRun` | Despliegue de un servicio de Cloud Run | `Get-Help Publish-CloudRun` |
 | `Publish-FirebaseHosting` | Compilar una web Flutter y publicarla en Firebase Hosting (`-Plan`, `-Apply`) | [Docs](code/powershell/Resources/Publish-FirebaseHosting/README.md) |
+| `Publish-AppGoogle` | Publicar un Android App Bundle ya compilado en una pista de Google Play (`-Plan`, `-Apply`) | [Docs](code/powershell/Resources/Publish-AppGoogle/README.md) |
 | `Publish-FlutterWeb` | Compilar y desplegar Flutter Web (`-Init`, `-Publish`, `-DeployReport`) | `Get-Help Publish-FlutterWeb` |
 | `Publish-StaticWeb` | Compilar un sitio estático de cualquier framework con el build de `publish.yaml` y publicarlo con nginx, verificando el release servido (`-Init`, `-Plan`, `-Apply`); listar los releases del servidor y volver a uno (`-ShowReleases`, `-RollbackTo`) | `Get-Help Publish-StaticWeb` |
 | `Publish-NodeApi` | Desplegar una API Node.js/TypeScript con pm2 o systemd y healthcheck (`-Init`, `-Plan`, `-Apply`, `-PushShared`); listar los releases del servidor y volver a uno, reiniciando y verificando el proceso (`-ShowReleases`, `-RollbackTo`). Con `health.releaseField`, el healthcheck tiene que decir qué release responde (ADR 0027 §6) | `Get-Help Publish-NodeApi` |

@@ -17,7 +17,7 @@ Tampoco hay forma fiable de saber cuál era el release anterior. El orden alfab�
 la fecha de la carpeta engaña: un redespliegue del mismo commit reescribe la carpeta.
 
 Esta decisión define el flujo común a todos esos cmdlets y lo implementa primero en
-`Publish-StaticWeb`, el caso sin proceso que reiniciar. `Publish-NodeApi` lo usa desde 10.6.0
+`Publish-StaticWeb`, el caso sin proceso que reiniciar. `Publish-NodeApi` lo usa desde 10.8.0
 (ADR 0027).
 
 ## Decisión
@@ -96,7 +96,7 @@ Esta decisión define el flujo común a todos esos cmdlets y lo implementa prime
 - Volver atrás es un comando que no exige conocer el detalle del servidor, con plan previo,
   verificación y vuelta automática.
 - Cada cambio de `current` queda registrado con quién lo hizo.
-- Instalar o volver atrás necesita `flock` (util-linux) en el servidor. Desde 10.6.0 también
+- Instalar o volver atrás necesita `flock` (util-linux) en el servidor. Desde 10.8.0 también
   `Publish-NodeApi` y `Publish-DartApi`, que comparten `Install-NodeApi.sh`.
 - Los releases que ya existían antes de esta versión aparecen en `-ShowReleases` con la fecha
   de su carpeta y sin `previous` hasta el próximo despliegue o rollback.

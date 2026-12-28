@@ -258,6 +258,23 @@ Every deploy and rollback appends a line to `<app>/.macss/history` (UTC time, ac
 
 ---
 
+### Publish-AppGoogle
+
+Publish an already built and signed Android App Bundle to a Google Play track through the Google Play Developer API (ADR 0028). Run it from the folder with `pubspec.yaml`. It does not build.
+
+**Parameters:** `-Plan`, `-Apply`, `-Bundle <path.aab>` (required), `-EnvFile` (default `.env`), `-AutoApprove`.
+
+**Env file:** `DEPLOY_SERVICE_ACCOUNT` (impersonated with gcloud), `PLAY_PACKAGE_NAME`, `PLAY_TRACK` (no default), `PLAY_RELEASE_STATUS` (`completed` | `draft`), `PLAY_RELEASE_NOTES_DIR` (one `<bcp47-tag>.txt` per locale, 500 characters max).
+
+```powershell
+Publish-AppGoogle -Plan  -EnvFile .env.production -Bundle dist/app-release.aab
+Publish-AppGoogle -Apply -EnvFile .env.production -Bundle dist/app-release.aab
+```
+
+It stops once Google has the changes. Without managed publishing, Google releases a `completed` release as soon as it is approved. Do not run `-Plan` while another `-Apply` with the same account is in progress: Google allows one open edit per account.
+
+---
+
 ### Publish-NodeApi
 
 Deploy a Node.js/TypeScript API to a Linux server via SSH, as versioned releases with a `current` symlink, run by pm2 or systemd and checked by a healthcheck on `{api.basePath}/health`.
