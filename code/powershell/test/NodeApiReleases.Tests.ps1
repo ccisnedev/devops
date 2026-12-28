@@ -507,6 +507,10 @@ Describe 'Reinicio y healthcheck: los mismos del despliegue' {
         $t | Should -Match 'max_time="4"'
     }
 
+    It 'Healthcheck.sh: no pasa por un proxy del entorno (http_proxy, ALL_PROXY)' {
+        (New-NodeHealthcheck -Port '3000').Script | Should -Match "curl [^\n]*--noproxy '\*'"
+    }
+
     It 'Invoke-NodeHealthcheck: el mismo healthcheck, con su código y sin imprimir el cuerpo' {
         Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = (New-HealthLines '{"release":"v1"}'); ExitCode = 0 } }
         $ssh = @{ User = 'deploy'; IP = '192.0.2.10'; Port = 22; KeyPath = 'k' }

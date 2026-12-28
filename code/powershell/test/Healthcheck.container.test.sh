@@ -10,6 +10,10 @@
 #   3. la primera petición no responde y la siguiente sí: el intento cortado se reintenta y pasa
 #   4. un 200 cuyo cuerpo no termina: no pasa
 #   5. sin __TIMEOUT__, el tope de omisión es 10 s
+# Sin proxy (el healthcheck es de la app en 127.0.0.1, no de lo que haya en el camino):
+#   6. con http_proxy o ALL_PROXY en el entorno, la petición no pasa por el proxy: la app responde
+#      503 y el proxy 200, y el healthcheck falla
+#   7. con http_proxy, el cuerpo que devuelve (RETURN_BODY=1) es el de la app
 #
 # Uso: bash Healthcheck.container.test.sh [ruta-a-Private/scripts]
 # Requiere: docker.
@@ -37,12 +41,15 @@ http.createServer((q, s) => {
     case '/ok': return j(s, 200, { status: 'ok', via: 'app', release: 'r1' });
     case '/hang': return;                                   // acepta y no responde nunca
     case '/slow-body': s.writeHead(200, { 'content-type': 'application/json' }); s.write('{"via":'); return;
+    case '/down': return j(s, 503, { via: 'app' });
     default: return j(s, 404, {});
   }
 }).listen(3995, '127.0.0.1');
+// Un proxy HTTP que responde 200 a todo, por su cuenta.
+http.createServer((q, s) => j(s, 200, { status: 'ok', via: 'proxy', release: 'r1' })).listen(3996, '127.0.0.1');
 JS
 node /tmp/app.js &
-for i in $(seq 1 50); do curl -s -o /dev/null http://127.0.0.1:3995/ok && break; sleep 0.1; done
+for i in $(seq 1 50); do curl -s -o /dev/null http://127.0.0.1:3995/ok && curl -s -o /dev/null http://127.0.0.1:3996/ && break; sleep 0.1; done
 
 FAILS=0
 check() { # $1 descripción  $2 condición (0 = ok)
@@ -63,6 +70,7 @@ hc() {
     SECS=$(( ($(date +%s%N) - t0) / 1000000000 ))
 }
 has() { printf '%s\n' "$OUT" | grep -qF -- "$1"; }
+body() { printf '%s\n' "$OUT" | sed -n 's/^HEALTH:body://p' | base64 -d; }
 
 echo "==> tope de cada intento"
 hc /ok 3 1 '' 0
@@ -83,6 +91,17 @@ check "4. un 200 cuyo cuerpo no termina: no pasa" "$([ "$RC" -ne 0 ] && [ "$RC" 
 
 hc /hang 1 1 '' 0
 check "5. sin __TIMEOUT__ el tope es 10 s" "$([ "$RC" -ne 0 ] && [ "$RC" -ne 124 ] && [ "$SECS" -ge 9 ] && [ "$SECS" -le 14 ]; echo $?)"
+
+echo "==> sin proxy"
+PROXY=http://127.0.0.1:3996
+hc /down 1 1 2 0 http_proxy=$PROXY
+check "6. con http_proxy, la app responde 503 (el proxy, 200): falla" "$([ "$RC" -ne 0 ] && ! has 'OK - Servidor'; echo $?)"
+hc /down 1 1 2 0 ALL_PROXY=$PROXY
+check "6. con ALL_PROXY, lo mismo" "$([ "$RC" -ne 0 ] && ! has 'OK - Servidor'; echo $?)"
+hc /down 1 1 2 0 all_proxy=$PROXY HTTP_PROXY=$PROXY
+check "6. con all_proxy y HTTP_PROXY, lo mismo" "$([ "$RC" -ne 0 ] && ! has 'OK - Servidor'; echo $?)"
+hc /ok 1 1 2 1 http_proxy=$PROXY
+check "7. con http_proxy, el cuerpo que devuelve es el de la app" "$([ "$RC" -eq 0 ] && body | grep -q '"via":"app"'; echo $?)"
 
 echo
 if [ "$FAILS" -gt 0 ]; then echo "$FAILS caso(s) fallaron."; exit 1; fi

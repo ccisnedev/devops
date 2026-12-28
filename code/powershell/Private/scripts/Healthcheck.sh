@@ -7,6 +7,10 @@
 # el intento se corta, cuenta como fallido y se reintenta como cualquier otro. En el peor caso el
 # healthcheck dura intentos x tope + (intentos - 1) x intervalo.
 #
+# La petición va directa, sin proxy (--noproxy '*'), aunque el entorno del usuario de despliegue
+# tenga http_proxy o ALL_PROXY: lo que se verifica es la app que escucha en 127.0.0.1, no lo que
+# responda un proxy.
+#
 # Variables reemplazadas por PowerShell:
 #   __HEALTHURL__   : URL completa del healthcheck (ej: http://127.0.0.1:4321/health)
 #   __RETRIES__     : (opcional) numero de intentos (default 6)
@@ -41,7 +45,7 @@ why=''
 until [ $tries -ge $max_tries ]
 do
     rc=0
-    curl -fsS --connect-timeout "$connect_timeout" --max-time "$max_time" \
+    curl -fsS --noproxy '*' --connect-timeout "$connect_timeout" --max-time "$max_time" \
         '__HEALTHURL__' -o "$body_file" >/dev/null 2>&1 || rc=$?
     if [ "$rc" -eq 0 ]; then
         echo "OK - Servidor respondiendo correctamente"
