@@ -16,7 +16,7 @@ arrancar el código viejo aunque `current` apunte al nuevo. Un healthcheck en ve
 nada si el proceso que responde es el del release anterior; eso pasó en un incidente real. Mirar
 el proceso desde fuera tampoco alcanza: node tiene demasiadas formas de cargar código de otro
 sitio (opciones, `NODE_OPTIONS`, el entorno del daemon de pm2, envoltorios) para reconocerlas
-todas. Lo que sí prueba qué código responde es que la respuesta lo diga.
+todas. Lo que sí prueba qué código generó la respuesta es que la respuesta lo diga.
 
 Además, en una API vuelven cosas que no son código (el `.env` del release, su ecosystem) y otras
 no vuelven (la base de datos, `shared/`). Quien ejecuta el rollback tiene que verlo en el plan
@@ -69,7 +69,16 @@ eso van en un registro aparte y no en una sección más de ADR 0026, que queda c
 6. **Verificación.** Qué prueba depende de `health.releaseField` en `publish.yaml`.
    - **El healthcheck** en el `PORT` del destino, con `health.retries`, `health.interval` y el
      `basePath`: el mismo script, los mismos valores y la misma función que el despliegue
-     (`Invoke-NodeHealthcheck`).
+     (`Invoke-NodeHealthcheck`). Cada intento es un GET directo a `127.0.0.1:<PORT>`, sin proxy
+     aunque el entorno del usuario de despliegue tenga `http_proxy` o `ALL_PROXY`, y tiene un
+     tope de 10 s (5 s para conectar). Pasa solo una respuesta completa con un código 2xx; no
+     sigue redirecciones. Un intento que no conecta, que no responde a tiempo (una app que
+     acepta la conexión y se queda esperando, por ejemplo, a la base de datos) o que responde
+     otro código (un 3xx también) es un intento fallido: se reintenta, y el mensaje dice el
+     motivo o el código recibido. Así el healthcheck termina siempre: dura a lo sumo
+     `retries` × 10 s + (`retries` − 1) × `interval`, y si falla sigue la vuelta del punto 7.
+     La identidad que se verifica es la de quien responde esa petición HTTP; la regla del
+     puerto de más abajo mira los sockets que escuchan en `PORT`, no el camino de la petición.
    - **Con `health.releaseField`** (el nombre de un campo del JSON del healthcheck, por ejemplo
      `release`), la respuesta tiene que ser un objeto JSON con ese campo igual al release
      esperado: el destino en el rollback, el release nuevo en el despliegue y el de origen en la
@@ -78,9 +87,13 @@ eso van en un registro aparte y no en una sección más de ADR 0026, que queda c
      trabajo ni de una variable de entorno. Si el código que atiende HTTP es otro (de otro
      release, cargado por una opción de node, por `NODE_OPTIONS`, por un envoltorio, o un
      proceso ajeno en el puerto), responde otro release, o ninguno. **Esto es lo que prueba que
-     el código que atiende HTTP es el del destino.** Un valor distinto, un campo que falta o una
-     respuesta que no es un objeto JSON es un fallo; el error dice el valor esperado y el
-     recibido (los nombres de release no son secretos; el recibido va saneado y cortado).
+     la respuesta del healthcheck la generó el código del destino.** No prueba más que eso: no
+     ve código de otro release que corre en el mismo proceso sin cambiar la respuesta, ni otra
+     app que comparte el puerto y no recibió esa petición (los límites, más abajo). Un valor
+     distinto, un campo que falta o una respuesta que no es un objeto JSON es un fallo; el error
+     dice el valor esperado y el recibido (los nombres de release no son secretos; el recibido va
+     saneado y cortado). Un release cuya app todavía no exponía el campo no sirve de destino con
+     la clave (ver Consecuencias).
    - **Sin `health.releaseField`** basta que el healthcheck responda 2xx, y el plan lo avisa en
      la fila `Identidad`: la verificación solo detecta fallas operativas comunes y no prueba qué
      código responde.
@@ -146,14 +159,21 @@ eso van en un registro aparte y no en una sección más de ADR 0026, que queda c
        cualquier opción o variable que cargue código de otro release (`-r`, `--import`,
        `--loader`, `--env-file`, `NODE_OPTIONS`, también desde el `.env`);
      - en pm2 modo cluster el daemon escucha por todas sus apps en modo cluster: otra app del
-       mismo daemon en el mismo puerto no se distingue por el socket (sí por
-       `health.releaseField`, si es de otro release).
+       mismo daemon en el mismo puerto no se distingue por el socket. Tampoco la distingue
+       `health.releaseField` de forma fiable: el healthcheck hace una sola petición y el daemon
+       reparte las conexiones entre los workers de las dos apps, así que solo se detecta si esa
+       petición cae en la otra app;
+     - una regla de NAT de root (iptables) que lleva las peticiones a `127.0.0.1:<PORT>` a otro
+       socket no se ve: el healthcheck verifica a quien le responde, y el sondeo ve que en
+       `PORT` escucha la app. Necesita root en el servidor.
 
-     Lo que dice el sondeo solo cuenta si llegó completo: termina con 0 y su última línea es la
-     marca `PROBE:end`. Un código distinto de 0 (255 es ssh que no conectó o se cortó) o una
-     salida sin la marca es un fallo, y sigue la vuelta automática: a una lista cortada le puede
-     faltar justo el proceso que corre desde otro release. El error dice el código, no lo que
-     respondió el servidor.
+     Lo que dice el sondeo solo cuenta si llegó completo: termina con 0 y su salida trae la
+     marca `PROBE:end`, que escribe el trap de `EXIT` del script solo cuando sale con 0. Se
+     exigen las dos cosas juntas, y no que la marca sea la última línea: la salida llega por ssh
+     con stderr mezclado, y el orden entre stdout y stderr no está garantizado. Un código
+     distinto de 0 (255 es ssh que no conectó o se cortó) o una salida sin la marca es un fallo,
+     y sigue la vuelta automática: a una lista cortada le puede faltar justo el proceso que corre
+     desde otro release. El error dice el código, no lo que respondió el servidor.
 7. **Si no verifica**, `current` vuelve al release en que estaba (acción `revert`), se reinicia
    por el mismo camino y se verifica de nuevo. El error dice por qué falló el destino y si el
    release de origen quedó corriendo y verificado. Si la vuelta tampoco verifica, o no se pudo
@@ -185,7 +205,10 @@ eso van en un registro aparte y no en una sección más de ADR 0026, que queda c
   (`ReleaseCheck-StaticWeb.sh`, `ReleaseCheck-NodeApi.sh`), que define `macss_release_check` (qué
   hace completo un release y su versión) y, en Node, `macss_release_details` (configuración,
   nombres de claves, puerto, ecosystem). Todo sale en un solo sondeo.
-- `Invoke-NodeHealthcheck` es el healthcheck del despliegue y del rollback. Con
+- `Invoke-NodeHealthcheck` es el healthcheck del despliegue y del rollback. `Healthcheck.sh`
+  (el mismo de `Publish-DartApi`) llama a curl con `--noproxy '*'`, `--connect-timeout 5` y
+  `--max-time 10` (`__TIMEOUT__` cambia el tope; nadie lo cambia hoy), lee el código con
+  `-w '%{http_code}'` y pasa solo con 2xx y curl en 0. Con
   `health.releaseField` (lo valida `Resolve-NodeHealthReleaseField`: un nombre de campo simple),
   `Healthcheck.sh` devuelve la respuesta en base64 (`HEALTH:body:`, hasta 64 KiB) y
   `ConvertTo-NodeHealthCheck` la compara en PowerShell: el servidor no necesita node ni jq, y
@@ -210,9 +233,10 @@ eso van en un registro aparte y no en una sección más de ADR 0026, que queda c
 ## Consecuencias
 
 - Con `health.releaseField`, un rollback (y un despliegue) de una API reinicia el proceso y
-  prueba que el código que atiende HTTP es el del release esperado, no solo que algo responde.
-  Sin él, detecta las fallas operativas comunes del punto 6 y el plan avisa que no prueba qué
-  código responde. La app tiene que exponer el campo; hacerlo obligatorio se sigue en #167.
+  prueba que la respuesta del healthcheck la generó el código del release esperado, no solo que
+  algo responde. Sin él, detecta las fallas operativas comunes del punto 6 y el plan avisa que
+  no prueba qué código responde. La app tiene que exponer el campo; hacerlo obligatorio se
+  sigue en #167.
 - El sondeo de procesos es corto y no crece con cada forma nueva de cargar código: lo que no
   cubre está en los límites del punto 6.
 - El bloqueo cubre el cambio de `current`; el reinicio y la verificación van en conexiones
@@ -222,4 +246,8 @@ eso van en un registro aparte y no en una sección más de ADR 0026, que queda c
   no se borra solo: el rollback falla, nombra el proceso y vuelve. Hay que borrarlo a mano y
   repetir.
 - Los releases que desplegaron versiones anteriores del módulo ya tienen `RELEASE` (ADR 0003),
-  así que sirven de destino; `previous` queda sin definir hasta el próximo despliegue o rollback.
+  así que están completos; `previous` queda sin definir hasta el próximo despliegue o rollback.
+  Sin `health.releaseField` sirven de destino. Con la clave, solo los releases cuya app ya
+  expone el campo: uno desplegado antes de agregarlo responde sin él, y el rollback falla por
+  identidad y vuelve. Para volver a uno de esos hay que quitar `health.releaseField` de
+  `publish.yaml` para ese rollback y aceptar el aviso de la fila `Identidad`.
