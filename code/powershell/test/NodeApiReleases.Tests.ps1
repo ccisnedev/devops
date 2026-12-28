@@ -511,6 +511,15 @@ Describe 'Reinicio y healthcheck: los mismos del despliegue' {
         (New-NodeHealthcheck -Port '3000').Script | Should -Match "curl [^\n]*--noproxy '\*'"
     }
 
+    It 'Healthcheck.sh: exige un código 2xx, no sigue redirecciones y el error dice el código' {
+        $s = (New-NodeHealthcheck -Port '3000').Script
+        $s | Should -Match "-w '%\{http_code\}'"
+        $s | Should -Match '0:2\[0-9\]\[0-9\]\)'
+        $s | Should -Match 'respondió HTTP \$code'
+        $s | Should -Not -Match 'curl -f'
+        $s | Should -Not -Match '(?m)^\s*curl [^\n]*(\s-L\b|--location)'
+    }
+
     It 'Invoke-NodeHealthcheck: el mismo healthcheck, con su código y sin imprimir el cuerpo' {
         Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = (New-HealthLines '{"release":"v1"}'); ExitCode = 0 } }
         $ssh = @{ User = 'deploy'; IP = '192.0.2.10'; Port = 22; KeyPath = 'k' }

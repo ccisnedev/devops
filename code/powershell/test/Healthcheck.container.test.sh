@@ -14,6 +14,11 @@
 #   6. con http_proxy o ALL_PROXY en el entorno, la petición no pasa por el proxy: la app responde
 #      503 y el proxy 200, y el healthcheck falla
 #   7. con http_proxy, el cuerpo que devuelve (RETURN_BODY=1) es el de la app
+# Código HTTP (se exige 2xx y no se siguen redirecciones):
+#   8. 201 y 204 pasan, y el OK dice el código
+#   9. 301 y 302 fallan, y el error dice el código recibido y que se exige 2xx
+#  10. un 302 con el cuerpo del release (RETURN_BODY=1) falla igual, sin devolver el cuerpo
+#  11. un 500 falla y dice HTTP 500
 #
 # Uso: bash Healthcheck.container.test.sh [ruta-a-Private/scripts]
 # Requiere: docker.
@@ -42,6 +47,11 @@ http.createServer((q, s) => {
     case '/hang': return;                                   // acepta y no responde nunca
     case '/slow-body': s.writeHead(200, { 'content-type': 'application/json' }); s.write('{"via":'); return;
     case '/down': return j(s, 503, { via: 'app' });
+    case '/created': return j(s, 201, { status: 'ok', via: 'app' });
+    case '/empty': s.writeHead(204); return s.end();
+    case '/moved': return j(s, 301, { status: 'ok', via: 'app', release: 'r1' }, { location: '/ok' });
+    case '/found': return j(s, 302, { status: 'ok', via: 'app', release: 'r1' }, { location: '/ok' });
+    case '/error': return j(s, 500, { via: 'app', release: 'r1' });
     default: return j(s, 404, {});
   }
 }).listen(3995, '127.0.0.1');
@@ -102,6 +112,22 @@ hc /down 1 1 2 0 all_proxy=$PROXY HTTP_PROXY=$PROXY
 check "6. con all_proxy y HTTP_PROXY, lo mismo" "$([ "$RC" -ne 0 ] && ! has 'OK - Servidor'; echo $?)"
 hc /ok 1 1 2 1 http_proxy=$PROXY
 check "7. con http_proxy, el cuerpo que devuelve es el de la app" "$([ "$RC" -eq 0 ] && body | grep -q '"via":"app"'; echo $?)"
+
+echo "==> código HTTP"
+hc /created 1 1 2 0
+check "8. 201 pasa y el OK dice el código" "$([ "$RC" -eq 0 ] && has 'OK - Servidor respondiendo correctamente (HTTP 201)'; echo $?)"
+hc /empty 1 1 2 0
+check "8. 204 pasa" "$([ "$RC" -eq 0 ] && has '(HTTP 204)'; echo $?)"
+for c in 301:/moved 302:/found; do
+    hc "${c#*:}" 2 1 2 0
+    check "9. ${c%%:*} falla, se reintenta y el error dice el código y que se exige 2xx" \
+        "$([ "$RC" -ne 0 ] && ! has 'OK - Servidor' && has "Intento 1/2 falló: respondió HTTP ${c%%:*}" && has 'se exige 2xx' \
+            && has "ERROR: Healthcheck falló después de 2 intentos; el último: respondió HTTP ${c%%:*}"; echo $?)"
+done
+hc /found 1 1 2 1
+check "10. un 302 con el cuerpo del release falla y no devuelve el cuerpo" "$([ "$RC" -ne 0 ] && ! has 'HEALTH:body:'; echo $?)"
+hc /error 1 1 2 0
+check "11. 500 falla y dice HTTP 500" "$([ "$RC" -ne 0 ] && has 'respondió HTTP 500'; echo $?)"
 
 echo
 if [ "$FAILS" -gt 0 ]; then echo "$FAILS caso(s) fallaron."; exit 1; fi

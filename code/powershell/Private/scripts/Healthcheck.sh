@@ -11,6 +11,9 @@
 # tenga http_proxy o ALL_PROXY: lo que se verifica es la app que escucha en 127.0.0.1, no lo que
 # responda un proxy.
 #
+# Pasa solo un código 2xx con la respuesta completa. No se siguen redirecciones: un 3xx es un
+# intento fallido, como un 4xx o un 5xx, y el mensaje dice el código recibido.
+#
 # Variables reemplazadas por PowerShell:
 #   __HEALTHURL__   : URL completa del healthcheck (ej: http://127.0.0.1:4321/health)
 #   __RETRIES__     : (opcional) numero de intentos (default 6)
@@ -45,21 +48,22 @@ why=''
 until [ $tries -ge $max_tries ]
 do
     rc=0
-    curl -fsS --noproxy '*' --connect-timeout "$connect_timeout" --max-time "$max_time" \
-        '__HEALTHURL__' -o "$body_file" >/dev/null 2>&1 || rc=$?
-    if [ "$rc" -eq 0 ]; then
-        echo "OK - Servidor respondiendo correctamente"
-        if [ "$return_body" = 1 ]; then
-            printf 'HEALTH:body:%s\n' "$(head -c 65536 "$body_file" | base64 -w0)"
-        fi
-        exit 0
-    fi
-    case "$rc" in
-        28) why="sin respuesta completa en ${max_time}s (el tope de cada intento)" ;;
-        7)  why="no se pudo conectar" ;;
-        52) why="la conexión se cerró sin respuesta" ;;
-        56) why="la conexión se cortó" ;;
-        *)  why="curl terminó con código $rc" ;;
+    code="$(curl -s --noproxy '*' --connect-timeout "$connect_timeout" --max-time "$max_time" \
+        -o "$body_file" -w '%{http_code}' '__HEALTHURL__' 2>/dev/null)" || rc=$?
+    case "$rc:$code" in
+        0:2[0-9][0-9])
+            echo "OK - Servidor respondiendo correctamente (HTTP $code)"
+            if [ "$return_body" = 1 ]; then
+                printf 'HEALTH:body:%s\n' "$(head -c 65536 "$body_file" | base64 -w0)"
+            fi
+            exit 0 ;;
+        0:3[0-9][0-9]) why="respondió HTTP $code, una redirección (se exige 2xx; el healthcheck no sigue redirecciones)" ;;
+        0:*)  why="respondió HTTP $code (se exige 2xx)" ;;
+        28:*) why="sin respuesta completa en ${max_time}s (el tope de cada intento)" ;;
+        7:*)  why="no se pudo conectar" ;;
+        52:*) why="la conexión se cerró sin respuesta" ;;
+        56:*) why="la conexión se cortó" ;;
+        *)    why="curl terminó con código $rc" ;;
     esac
 
     tries=$((tries+1))
