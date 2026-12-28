@@ -8,8 +8,19 @@ El cmdlet `Publish-NodeApi` gestiona el ciclo completo de despliegue de APIs Typ
 - Lee la configuración de despliegue de `publish.yaml`.
 - Ejecuta build local (npm ci + tsc) y empaqueta los artefactos compilados.
 - Sube dist/ + node_modules/ + package.json al servidor (no requiere internet en el servidor).
-- Usa releases versionados con symlink `current` para rollback fácil.
+- Usa releases versionados con symlink `current`, movido en un solo paso.
 - Soporta systemd (default) y PM2 como process managers.
+- Verifica con un healthcheck en {basePath}/health: health.retries intentos, cada
+  health.interval segundos. Cada intento va directo a 127.0.0.1 (sin proxy), tiene un tope de
+  10 s (5 s para conectar) y pasa solo con una respuesta 2xx completa (no sigue redirecciones);
+  un intento cortado o con otro código se reintenta, y la salida dice el motivo. Con
+  health.releaseField en publish.yaml (el nombre de un campo del JSON, por ejemplo `release`),
+  la respuesta tiene que decir el release recién instalado; la app lo lee del archivo RELEASE
+  junto a su propio código, nunca del directorio de trabajo ni del entorno. Sin la clave, el
+  plan y el resumen lo avisan.
+- -ShowReleases lista los releases del servidor y marca `current` y `previous`; -RollbackTo
+  vuelve a uno de ellos sin compilar ni subir nada (ADR 0026, ADR 0027). Cada despliegue y cada
+  rollback quedan en /opt/app/<name>/.macss/history.
 
 Se debe ejecutar desde la raíz del proyecto donde existen:
   - package.json   (name, version)
@@ -35,6 +46,25 @@ desplegar se comprueba que el servidor tenga las claves que .env.example declara
 Muestra las acciones que realizará -Publish sin ejecutarlas.
 Consulta el servidor para mostrar: versión actual, si la release existe, estado del servicio.
 
+.PARAMETER ShowReleases
+Lista los releases del servidor (fecha, tamaño, si están completos), marca `current` y
+`previous`, y muestra cómo volver a uno. Solo lee: no compila ni mira el árbol git.
+
+.PARAMETER RollbackTo
+Release al que volver: `previous` o el nombre exacto que da -ShowReleases. Sin -Apply solo muestra
+el plan: qué vuelve (el código, su .env y su ecosystem.config.json), las claves del .env que
+cambian (solo nombres), el puerto, y lo que no vuelve (la base de datos, shared/ y la versión de
+Node del servidor). Con -Apply mueve `current`, reinicia como el despliegue, hace el healthcheck
+en el puerto del destino y busca las fallas operativas: un proceso que no se reinició o corre
+desde otro release (su directorio o su script), un arranque con código en línea (--eval y
+parecidos) y otro proceso en el puerto; si algo falla, vuelve al release en que estaba.
+Con health.releaseField en publish.yaml, el healthcheck tiene que responder el release destino:
+es lo que prueba que la respuesta del healthcheck la generó el código del destino (ADR 0027 §6).
+Sin él, el plan avisa que la verificación no lo prueba. Con la clave, un release desplegado
+antes de que la app expusiera el campo no sirve de destino: responde sin él, el rollback falla
+por identidad y vuelve. Para volver a uno de esos, quite health.releaseField de publish.yaml
+para ese rollback y acepte el aviso de la fila Identidad.
+
 .EXAMPLE
 Publish-NodeApi -Init
 
@@ -49,6 +79,15 @@ Muestra un reporte de lo que hará -Publish sin realizar cambios.
 Publish-NodeApi -Publish
 
 Empaqueta, sube y despliega la API al servidor configurado en publish.yaml. Acepta el nombre anterior deploy.yaml con aviso de deprecación.
+
+.EXAMPLE
+Publish-NodeApi -EnvFile .env.production -ShowReleases
+
+.EXAMPLE
+Publish-NodeApi -EnvFile .env.production -RollbackTo previous -Plan
+
+.EXAMPLE
+Publish-NodeApi -EnvFile .env.production -RollbackTo v1.2.3+abc1234 -Apply
 
 .NOTES
 Versión: 2.0.0
@@ -70,15 +109,31 @@ function Publish-NodeApi {
 
         [Parameter(Mandatory, ParameterSetName = 'Plan',
             HelpMessage = "Dry-run: show what -Apply would do, without making changes")]
+        [Parameter(ParameterSetName = 'RollbackPlan',
+            HelpMessage = "Show the rollback plan without making changes (the default for -RollbackTo)")]
         [switch]$Plan,
 
         [Parameter(Mandatory, ParameterSetName = 'Apply',
             HelpMessage = "Execute the deployment to the remote server")]
+        [Parameter(Mandatory, ParameterSetName = 'RollbackApply',
+            HelpMessage = "Move 'current' to the release, restart, verify it and revert if it fails")]
         [switch]$Apply,
+
+        [Parameter(Mandatory, ParameterSetName = 'ShowReleases',
+            HelpMessage = "List the releases on the server, marking current and previous (read-only)")]
+        [switch]$ShowReleases,
+
+        [Parameter(Mandatory, ParameterSetName = 'RollbackPlan',
+            HelpMessage = "Release to go back to: 'previous' or the exact name shown by -ShowReleases")]
+        [Parameter(Mandatory, ParameterSetName = 'RollbackApply',
+            HelpMessage = "Release to go back to: 'previous' or the exact name shown by -ShowReleases")]
+        [string]$RollbackTo,
 
         [Parameter(ParameterSetName = 'Apply',
             HelpMessage = "Skip the confirmation prompt for unattended/CI use (ADR 0002)")]
         [Parameter(ParameterSetName = 'PushShared',
+            HelpMessage = "Skip the confirmation prompt for unattended/CI use (ADR 0002)")]
+        [Parameter(ParameterSetName = 'RollbackApply',
             HelpMessage = "Skip the confirmation prompt for unattended/CI use (ADR 0002)")]
         [switch]$AutoApprove,
 
@@ -96,6 +151,12 @@ function Publish-NodeApi {
             HelpMessage = "Env file selecting the environment (default .env). Its MACSS_DEPLOY_SSH_ALIAS names the target.")]
         [Parameter(ParameterSetName = 'PushShared',
             HelpMessage = "Env file selecting the environment (default .env). Its MACSS_DEPLOY_SSH_ALIAS names the target.")]
+        [Parameter(ParameterSetName = 'ShowReleases',
+            HelpMessage = "Env file selecting the environment (default .env). Its MACSS_DEPLOY_SSH_ALIAS names the target.")]
+        [Parameter(ParameterSetName = 'RollbackPlan',
+            HelpMessage = "Env file selecting the environment (default .env). Its MACSS_DEPLOY_SSH_ALIAS names the target.")]
+        [Parameter(ParameterSetName = 'RollbackApply',
+            HelpMessage = "Env file selecting the environment (default .env). Its MACSS_DEPLOY_SSH_ALIAS names the target.")]
         [string]$EnvFile = '.env'
     )
 
@@ -109,6 +170,13 @@ function Publish-NodeApi {
 
         # Deprecation notice for the pre-ADR-0002 vocabulary.
         if ($MyInvocation.Line -match '-(Publish|DeployReport)\b') {
+        }
+
+        # ─── -ShowReleases y -RollbackTo (ADR 0026, ADR 0027): no compilan ni miran el árbol git ─
+        if ($PSCmdlet.ParameterSetName -in 'ShowReleases', 'RollbackPlan', 'RollbackApply') {
+            Ensure-YamlModule
+            return Invoke-NodeApiReleaseCommand -Mode $PSCmdlet.ParameterSetName -ProjectRoot (Get-Location).Path `
+                -EnvFile $EnvFile -RollbackTo $RollbackTo -AutoApprove:$AutoApprove
         }
 
         switch ($PSCmdlet.ParameterSetName) {
@@ -333,6 +401,9 @@ function Publish-NodeApi {
                 $healthInterval = if ($deployConfig.health -and $deployConfig.health.interval) {
                     $deployConfig.health.interval
                 } else { 3 }
+                # health.releaseField: el campo del healthcheck que dice qué release responde
+                # (ADR 0027 §6). Un valor inválido falla aquí, antes de tocar el servidor.
+                $releaseField = Resolve-NodeHealthReleaseField -PublishConfig $deployConfig
                 # basePath del API: package.json (modularApi.basePath) > publish.yaml (api.basePath) > raiz
                 $apiBasePath = Resolve-ApiBasePath -PackageJson $pkg -PublishConfig $deployConfig
 
@@ -361,9 +432,7 @@ function Publish-NodeApi {
                 $remoteRoot = "/opt/app"
                 $releaseDir = "$remoteRoot/$appName/releases/$release"
                 $currentLink = "$remoteRoot/$appName/current"
-                $entryPath = "$currentLink/$entrypoint"
                 $workingDir = "$currentLink"
-                $envFile = "$currentLink/.env"
                 $tarballName = "${appName}-${release}.tar.gz"
                 $remoteTarball = "/tmp/$tarballName"
                 $remoteEnvFile = "/tmp/${appName}.env.production"
@@ -406,6 +475,8 @@ function Publish-NodeApi {
                 if ($apiBasePath) {
                     Write-Host "  BasePath:   $apiBasePath" -ForegroundColor Cyan
                 }
+                $identidad = Get-NodeReleaseIdentityRow -ReleaseField $releaseField -Release $release
+                Write-Host "  Identidad:  $($identidad.Text)" -ForegroundColor $(if ($identidad.Level -eq 'ok') { 'Cyan' } else { 'Yellow' })
                 Write-Host ""
 
                 # ─── Confirmation (ADR 0002): the summary above is the plan; confirm before applying. ───
@@ -572,7 +643,9 @@ function Publish-NodeApi {
                     # ─── 8. Instalar release ─────────────────
                     Write-Host "  Instalando release $release..." -ForegroundColor Cyan
 
-                    $installScript = Get-BashScript -ScriptName "Install-NodeApi.sh" -Placeholders @{
+                    # Con Release-Lib.sh antepuesto: toma el bloqueo de la app y registra el
+                    # despliegue en <app>/.macss/history (ADR 0026).
+                    $installScript = Get-ReleaseScript -ScriptName "Install-NodeApi.sh" -Placeholders @{
                         '__NAME__'          = $appName
                         '__VERSION__'       = $appVersion
                         '__REMOTE_ROOT__'   = $remoteRoot
@@ -583,6 +656,7 @@ function Publish-NodeApi {
                         '__RELEASE_ID__'    = $release
                         '__GIT_SHA__'       = $gitSha
                         '__SHARED_PATHS__'  = (@($runtime.SharedPaths) -join ' ')
+                        '__ACTOR__'         = (Get-MacssActor)
                     }
 
                     $exitCode = Invoke-RemoteScript -ScriptContent $installScript `
@@ -590,6 +664,9 @@ function Publish-NodeApi {
                                                     -KeyPath $privateKeyPath `
                                                     -ScriptPrefix "psdevops_install_nodeapi_"
 
+                    if ($exitCode -eq 75) {
+                        throw "No se instaló: otra operación (despliegue o rollback) está en curso en $remoteRoot/$appName. Espere a que termine y repita."
+                    }
                     if ($exitCode -ne 0) {
                         throw "Instalación falló con código $exitCode. Revise la salida anterior."
                     }
@@ -597,15 +674,9 @@ function Publish-NodeApi {
                     # ─── 9. Gestionar proceso ────────────────
                     Write-Host "  Configurando $processManager..." -ForegroundColor Cyan
 
-                    $manageScript = Get-BashScript -ScriptName "Manage-NodeProcess.sh" -Placeholders @{
-                        '__NAME__'             = $appName
-                        '__PROCESS_MANAGER__'  = $processManager
-                        '__ENTRY_PATH__'       = $entryPath
-                        '__WORKING_DIR__'      = $workingDir
-                        '__ENV_FILE__'         = $envFile
-                        '__PORT__'             = $port.ToString()
-                        '__USER__'             = $user
-                    }
+                    # El mismo script que usa -RollbackTo: proceso desde 'current' (#110).
+                    $manageScript = New-NodeProcessScript -AppDir "$remoteRoot/$appName" -Name $appName `
+                        -ProcessManager $processManager -Entrypoint $entrypoint -Port $port.ToString() -User $user
 
                     $exitCode = Invoke-RemoteScript -ScriptContent $manageScript `
                                                     -User $user -IP $ip -Port $sshPort `
@@ -617,26 +688,27 @@ function Publish-NodeApi {
                     }
 
                     # ─── 10. Healthcheck ─────────────────────
+                    # El mismo del rollback: health.retries / health.interval y, con
+                    # health.releaseField, la respuesta tiene que decir el release recién instalado.
                     $healthUrl = "http://127.0.0.1:$port$apiBasePath/health"
                     Write-Host "  Verificando: $healthUrl" -ForegroundColor Cyan
+                    $health = Invoke-NodeHealthcheck -Port $port.ToString() -BasePath $apiBasePath `
+                        -Retries $healthRetries -Interval $healthInterval -ReleaseField $releaseField -Release $release `
+                        -Ssh @{ User = $user; IP = $ip; Port = $sshPort; KeyPath = $privateKeyPath }
+                    $healthUrl = $health.Url
 
-                    $healthScript = Get-BashScript -ScriptName "Healthcheck.sh" -Placeholders @{
-                        '__HEALTHURL__' = $healthUrl
-                    }
-
-                    $exitCode = Invoke-RemoteScript -ScriptContent $healthScript `
-                                                    -User $user -IP $ip -Port $sshPort `
-                                                    -KeyPath $privateKeyPath `
-                                                    -ScriptPrefix "psdevops_health_nodeapi_"
-
-                    if ($exitCode -ne 0) {
-                        $logCmd = if ($processManager -eq 'pm2') { 
-                            "pm2 logs $appName --lines 50" 
-                        } else { 
-                            "journalctl -u $appName --no-pager -n 50" 
+                    if ($health.Level -ne 'ok') {
+                        $logCmd = if ($processManager -eq 'pm2') {
+                            "pm2 logs $appName --lines 50"
+                        } else {
+                            "journalctl -u $appName --no-pager -n 50"
                         }
-                        throw "Healthcheck falló en $healthUrl. Revise logs con: ssh $user@$ip '$logCmd'"
+                        # 'el healthcheck falló en <url>' o '<url> responde con <campo>=..., pero ...'
+                        $why = if ($health.Text -like 'http*') { "Healthcheck: $($health.Text)" }
+                               else { $health.Text.Substring(0, 1).ToUpper() + $health.Text.Substring(1) }
+                        throw "$why. Revise logs con: ssh $user@$ip '$logCmd'"
                     }
+                    Write-Host "  $($health.Text)" -ForegroundColor Green
 
                     # ─── Éxito ───────────────────────────────
                     Write-Host ""
@@ -695,6 +767,7 @@ function Publish-NodeApi {
                 $appVersion = ($packageJson.version -split '\+')[0]
 
                 $deployConfig = Get-Content $publishYamlPath -Raw | ConvertFrom-Yaml
+                $releaseField = Resolve-NodeHealthReleaseField -PublishConfig $deployConfig
 
                 # Runtime + release id (ADR 0003): mismo cálculo que -Apply.
                 $runtime = Resolve-NodeRuntime -PublishConfig $deployConfig
@@ -772,6 +845,8 @@ function Publish-NodeApi {
                 if ($apiBasePath) {
                     Write-Host "  BasePath:   $apiBasePath (healthcheck: $apiBasePath/health)" -ForegroundColor White
                 }
+                $identidad = Get-NodeReleaseIdentityRow -ReleaseField $releaseField -Release $release
+                Write-Host "  Identidad:  $($identidad.Text)" -ForegroundColor $(if ($identidad.Level -eq 'ok') { 'White' } else { 'Yellow' })
                 Write-Host ""
 
                 # ─── 5. Consultar estado del servidor ────────
@@ -945,9 +1020,10 @@ $envKeysBlock
                 if (@($runtime.SharedPaths).Count -gt 0) {
                     $acciones += "Enlazar sharedPaths [$(@($runtime.SharedPaths) -join ', ')] desde shared/ (falla si no están staged)"
                 }
-                $acciones += "Actualizar symlink current -> $release"
+                $acciones += "Actualizar symlink current -> $release (en un solo paso) y registrarlo en .macss/history"
                 $acciones += "Configurar/reiniciar servicio ($processManager)"
-                $acciones += "Healthcheck en http://127.0.0.1:$port$apiBasePath/health"
+                $acciones += "Healthcheck en http://127.0.0.1:$port$apiBasePath/health" +
+                    $(if ($releaseField) { ", que tiene que responder $releaseField=$release (health.releaseField)" } else { '' })
 
                 Write-Host ""
                 Write-Host "  ─── Acciones que realizará -Apply ───" -ForegroundColor Cyan

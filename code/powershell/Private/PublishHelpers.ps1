@@ -493,17 +493,22 @@ que el servidor no respondió, sobre un servidor perfectamente sano.
 
 No imprime nada: quien llama decide qué mostrar. Los sondeos leen estado del servidor y su
 salida cruda no le dice nada a nadie.
+
+Devuelve las líneas. Con -WithExitCode devuelve un objeto con Lines y ExitCode: el código de ssh,
+que es el del script o 255 si ssh no pudo conectar o se cortó. Lo pide quien no puede tomar una
+salida a medias por una buena (el sondeo de procesos de Publish-NodeApi, ADR 0027).
 #>
 function Invoke-RemoteScriptCapture {
     [CmdletBinding()]
-    [OutputType([string[]])]
+    [OutputType([string[]], [pscustomobject])]
     param(
         [Parameter(Mandatory = $true)][string]$ScriptContent,
         [Parameter(Mandatory = $true)][string]$User,
         [Parameter(Mandatory = $true)][string]$IP,
         [Parameter(Mandatory = $true)][int]$Port,
         [Parameter(Mandatory = $true)][string]$KeyPath,
-        [Parameter()][string]$ScriptPrefix = "psdevops_probe_"
+        [Parameter()][string]$ScriptPrefix = "psdevops_probe_",
+        [Parameter()][switch]$WithExitCode
     )
 
     $tmpLocal = New-UnixTempFile -Content $ScriptContent -Prefix $ScriptPrefix
@@ -519,9 +524,12 @@ function Invoke-RemoteScriptCapture {
         $remoteCmd = "bash $remotePath ; rc=`$?; rm -f $remotePath; exit `$rc"
         $ErrorActionPreference = 'Continue'   # stderr no es un error: es un dato del sondeo
         $output = & ssh -i $KeyPath -p $Port "$($User)@$($IP)" $remoteCmd 2>&1
+        $exitCode = $LASTEXITCODE
         $ErrorActionPreference = 'Stop'
 
-        return @($output | ForEach-Object { "$_" })
+        $lines = @($output | ForEach-Object { "$_" })
+        if ($WithExitCode) { return [pscustomobject]@{ Lines = $lines; ExitCode = $exitCode } }
+        return $lines
     }
     finally {
         Remove-Item -LiteralPath $tmpLocal -ErrorAction SilentlyContinue
