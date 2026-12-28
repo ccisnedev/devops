@@ -343,7 +343,7 @@ function Publish-DartApi {
 
                 try {
                     Write-Host "  Compilando localmente..." -ForegroundColor Cyan
-                    Invoke-DartBuild -ProjectRoot $cwd -Entrypoint $entrypoint -OutputPath $localBinary -AppVersion $appVersion
+                    Invoke-DartApiCompile -ProjectRoot $cwd -Entrypoint $entrypoint -OutputPath $localBinary -AppVersion $appVersion
                     $binSize = [math]::Round((Get-Item $localBinary).Length / 1MB, 1)
                     Write-Host "    Binario linux/x64 listo ($binSize MB, ELF verificado)" -ForegroundColor Green
 
