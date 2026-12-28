@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [10.7.1] - 2026-12-28
+
+### Fixed
+
+- `New-SshAccess` y `Remove-SshAccess`: el dueño de `authorized_keys` se asigna con el uid y el gid primario del usuario (`id -u`, `id -g`), no con `usuario:usuario`. En cuentas cuyo grupo primario no se llama como el usuario, como las de un servicio de directorio, `chown` fallaba con `invalid group` después de instalar la llave: `New-SshAccess` terminaba con error sin registrar el alias ni verificar el ingreso, aunque la llave ya servía. Volver a ejecutar el mismo comando con `-BootstrapIdentityFile <llave>` completa el alta sin pedir contraseña.
+
 ## [10.7.0] - 2026-12-27
 
 ### Added
