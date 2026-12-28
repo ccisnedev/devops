@@ -11,6 +11,7 @@
 
     FunctionsToExport = @(
         'Invoke-FlutterBuild'
+        , 'Invoke-DartBuild'
         , 'New-FlutterFlavorAssets'
         , 'Invoke-SqlPackage'
         , 'Invoke-PgSchema'

@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [10.9.0] - 2026-12-28
+
+### Added
+
+- `Invoke-DartBuild`: compila un CLI Dart a un ejecutable de un solo archivo con `dart compile exe`, un binario por ambiente (ADR 0029). Con `-EnvFile`, cada clave salvo las `MACSS_*` llega como `-DCLAVE=valor` (`String.fromEnvironment`), con la regla de `Invoke-FlutterBuild`: aviso para las claves con nombre de secreto y, si el proyecto tiene `.env.example`, error antes de compilar si falta una clave o está vacía. El nombre del binario sale de la clave que termina en `BINARY_NAME` (`MA_BINARY_NAME=ma-uat` → `release/ma-uat.exe`), de `-Name` o del `name` del pubspec; `.exe` solo si el destino es Windows. Rechaza un valor con coma, que `dart compile exe` partiría sin error. `-Target`, `-OutputDir`, y `-TargetOs` / `-TargetArch` para compilar hacia Linux. Verifica que el binario sea un PE o un ELF según el destino. No usa `dart build cli`: en Dart 3.11 está en preview, no acepta `-D`, no deja elegir el nombre ni compilar para otro sistema y produce una carpeta `bundle/`.
+
+### Changed
+
+- La función privada que compila las APIs de `Publish-DartApi` pasa de `Invoke-DartBuild` a `Invoke-DartApiCompile`, para no reemplazar al cmdlet nuevo. `Publish-DartApi` no cambia.
+
 ## [10.8.0] - 2026-12-28
 
 ### Added

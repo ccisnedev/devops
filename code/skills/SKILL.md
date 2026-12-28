@@ -275,6 +275,21 @@ It stops once Google has the changes. Without managed publishing, Google release
 
 ---
 
+### Invoke-DartBuild
+
+Compile a Dart CLI to a single-file native executable with `dart compile exe`, one binary per environment (ADR 0029). Run it from the folder with `pubspec.yaml`. It does not use `dart build cli`, which in Dart 3.11 is in preview and does not accept `-D`.
+
+**Parameters:** `-EnvFile`, `-Name`, `-Target`, `-OutputDir` (default `release`), `-TargetOs`, `-TargetArch`.
+
+**Env file:** every key except `MACSS_*` becomes `-DKEY=value` (`String.fromEnvironment`). The key ending in `BINARY_NAME` (`MA_BINARY_NAME=ma-uat`) names the binary; `.exe` is added only for Windows. Values with commas are rejected. With `.env.example`, missing or empty keys fail before compiling.
+
+```powershell
+Invoke-DartBuild -EnvFile .env.uat                    # release/ma-uat.exe
+Invoke-DartBuild -EnvFile .env.production -TargetOs linux -TargetArch x64   # release/ma (ELF)
+```
+
+---
+
 ### Publish-NodeApi
 
 Deploy a Node.js/TypeScript API to a Linux server via SSH, as versioned releases with a `current` symlink, run by pm2 or systemd and checked by a healthcheck on `{api.basePath}/health`.
