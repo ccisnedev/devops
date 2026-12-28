@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Prueba de comportamiento de Healthcheck.sh en un contenedor limpio, contra un servidor HTTP de
+# respuestas a medida en 127.0.0.1 (ADR 0027 §6). El script es el mismo del despliegue y del
+# rollback de Publish-NodeApi y del despliegue de Publish-DartApi.
+#
+# Tope de cada intento:
+#   1. una app que responde 200: pasa al primer intento
+#   2. una app que acepta la conexión y no responde: cada intento se corta en su tope, cuenta como
+#      fallido y se reintenta; el script termina con error, sin colgarse
+#   3. la primera petición no responde y la siguiente sí: el intento cortado se reintenta y pasa
+#   4. un 200 cuyo cuerpo no termina: no pasa
+#   5. sin __TIMEOUT__, el tope de omisión es 10 s
+#
+# Uso: bash Healthcheck.container.test.sh [ruta-a-Private/scripts]
+# Requiere: docker.
+set -euo pipefail
+
+SCRIPTS_DIR="${1:-$(cd "$(dirname "$0")/../Private/scripts" && pwd)}"
+IMG="node:22-bookworm"   # trae node (el servidor de prueba) y curl (el del healthcheck)
+echo "Scripts dir: $SCRIPTS_DIR"
+
+docker run -i --rm -v "$SCRIPTS_DIR:/scripts:ro" "$IMG" bash -s <<'CONTAINER'
+set -uo pipefail
+
+cat > /tmp/app.js <<'JS'
+// La app: una ruta por respuesta. Las /hang-once-* no responden la primera petición.
+const http = require('http');
+const seen = new Map();
+const j = (s, code, obj, h = {}) => { s.writeHead(code, Object.assign({ 'content-type': 'application/json' }, h)); s.end(JSON.stringify(obj)); };
+http.createServer((q, s) => {
+  if (q.url.startsWith('/hang-once-')) {
+    const n = (seen.get(q.url) || 0) + 1; seen.set(q.url, n);
+    if (n === 1) return;
+    return j(s, 200, { via: 'app' });
+  }
+  switch (q.url) {
+    case '/ok': return j(s, 200, { status: 'ok', via: 'app', release: 'r1' });
+    case '/hang': return;                                   // acepta y no responde nunca
+    case '/slow-body': s.writeHead(200, { 'content-type': 'application/json' }); s.write('{"via":'); return;
+    default: return j(s, 404, {});
+  }
+}).listen(3995, '127.0.0.1');
+JS
+node /tmp/app.js &
+for i in $(seq 1 50); do curl -s -o /dev/null http://127.0.0.1:3995/ok && break; sleep 0.1; done
+
+FAILS=0
+check() { # $1 descripción  $2 condición (0 = ok)
+    if [ "$2" -eq 0 ]; then echo "  ok: $1"
+    else echo "  FAIL: $1"; echo "        código: $RC; ${SECS}s; salida:"; printf '%s\n' "$OUT" | sed 's/^/          /'; FAILS=$((FAILS + 1)); fi
+}
+# hc <ruta> <intentos> <intervalo> <tope por intento, '' = el de omisión> <RETURN_BODY> [VAR=valor...]:
+# deja la salida en OUT, el código en RC y los segundos en SECS. Un corte externo a los 40 s
+# (código 124) es un healthcheck colgado.
+hc() {
+    local path="$1" retries="$2" interval="$3" max="$4" body="$5"; shift 5
+    local -a sub=(-e "s#__HEALTHURL__#http://127.0.0.1:3995$path#g" -e "s/__RETRIES__/$retries/g"
+                  -e "s/__INTERVAL__/$interval/g" -e "s/__RETURN_BODY__/$body/g")
+    [ -n "$max" ] && sub+=(-e "s/__TIMEOUT__/$max/g")
+    sed "${sub[@]}" /scripts/Healthcheck.sh > /tmp/hc.sh
+    local t0; t0=$(date +%s%N)
+    OUT="$(env "$@" timeout 40 bash /tmp/hc.sh 2>&1)"; RC=$?
+    SECS=$(( ($(date +%s%N) - t0) / 1000000000 ))
+}
+has() { printf '%s\n' "$OUT" | grep -qF -- "$1"; }
+
+echo "==> tope de cada intento"
+hc /ok 3 1 '' 0
+check "1. 200: pasa al primer intento" "$([ "$RC" -eq 0 ] && has 'OK - Servidor respondiendo'; echo $?)"
+
+hc /hang 2 1 2 0
+check "2. acepta y no responde: termina con error, sin colgarse (2 intentos de 2 s y 1 s de espera)" \
+    "$([ "$RC" -ne 0 ] && [ "$RC" -ne 124 ] && [ "$SECS" -le 8 ]; echo $?)"
+check "2. el intento cortado cuenta como fallido, se reintenta y el error lo dice" \
+    "$(has 'Intento 1/2 falló' && has 'sin respuesta completa en 2s' && has 'ERROR: Healthcheck falló después de 2 intentos'; echo $?)"
+
+hc /hang-once-a 3 1 2 0
+check "3. la primera petición no responde y la siguiente sí: pasa en el segundo intento" \
+    "$([ "$RC" -eq 0 ] && has 'Intento 1/3 falló' && has 'OK - Servidor respondiendo'; echo $?)"
+
+hc /slow-body 1 1 2 0
+check "4. un 200 cuyo cuerpo no termina: no pasa" "$([ "$RC" -ne 0 ] && [ "$RC" -ne 124 ] && ! has 'OK - Servidor'; echo $?)"
+
+hc /hang 1 1 '' 0
+check "5. sin __TIMEOUT__ el tope es 10 s" "$([ "$RC" -ne 0 ] && [ "$RC" -ne 124 ] && [ "$SECS" -ge 9 ] && [ "$SECS" -le 14 ]; echo $?)"
+
+echo
+if [ "$FAILS" -gt 0 ]; then echo "$FAILS caso(s) fallaron."; exit 1; fi
+echo "Todo en verde."
+CONTAINER

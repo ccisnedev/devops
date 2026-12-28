@@ -497,6 +497,16 @@ Describe 'Reinicio y healthcheck: los mismos del despliegue' {
         (New-NodeHealthcheck -Port '3000' -ReleaseField 'release').Script | Should -Match 'RETURN_BODY="1"'
     }
 
+    It 'Healthcheck.sh: cada intento tiene un tope (10 s, 5 para conectar) y cortarlo es un intento fallido' {
+        # El comportamiento, con una app que no responde, está en Healthcheck.container.test.sh.
+        $s = (New-NodeHealthcheck -Port '3000').Script
+        $s | Should -Match 'max_time=10;; esac'
+        $s | Should -Match 'connect_timeout=5'
+        $s | Should -Match '--connect-timeout "\$connect_timeout" --max-time "\$max_time"'
+        $t = Get-BashScript -ScriptName 'Healthcheck.sh' -Placeholders @{ '__HEALTHURL__' = 'http://127.0.0.1:1/health'; '__TIMEOUT__' = '4' }
+        $t | Should -Match 'max_time="4"'
+    }
+
     It 'Invoke-NodeHealthcheck: el mismo healthcheck, con su código y sin imprimir el cuerpo' {
         Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = (New-HealthLines '{"release":"v1"}'); ExitCode = 0 } }
         $ssh = @{ User = 'deploy'; IP = '192.0.2.10'; Port = 22; KeyPath = 'k' }

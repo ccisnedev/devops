@@ -402,7 +402,7 @@ Describe "Bash scripts rendered for Dart (Manage-NodeProcess.sh, Install-NodeApi
         $s = Get-BashScript -ScriptName 'Healthcheck.sh' -Placeholders @{ '__HEALTHURL__' = 'http://127.0.0.1:4321/api/health'; '__RETRIES__' = '9'; '__INTERVAL__' = '4' }
         $s | Should -Match 'max_tries="9"'
         $s | Should -Match 'sleep_time="4"'
-        $s | Should -Match "curl -fsS 'http://127.0.0.1:4321/api/health'"
+        $s | Should -Match "curl [^\n]*\\\n\s+'http://127\.0\.0\.1:4321/api/health'"
         $d = Get-BashScript -ScriptName 'Healthcheck.sh' -Placeholders @{ '__HEALTHURL__' = 'http://127.0.0.1:1/health' }
         $d | Should -Match 'max_tries=6;; esac'
         $d | Should -Match 'sleep_time=2;; esac'
