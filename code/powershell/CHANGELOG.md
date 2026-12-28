@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [10.7.0] - 2026-12-27
+
+### Added
+
+- `Publish-AppGoogle`: publica un Android App Bundle ya compilado y firmado en una pista de Google Play, con el contrato `-Plan` / `-Apply` / `-EnvFile` / `-AutoApprove` y `-Bundle <ruta.aab>` (ADR 0028, #175). El env file da `DEPLOY_SERVICE_ACCOUNT`, `PLAY_PACKAGE_NAME`, `PLAY_TRACK` (sin valor por omisión) y, opcionales, `PLAY_RELEASE_STATUS` (`completed` o `draft`) y `PLAY_RELEASE_NOTES_DIR` (un `<idioma>.txt` por idioma, máximo 500 caracteres). `-Plan` muestra la versión de `pubspec.yaml`, el paquete con su SHA-256, el contenido de las pistas y las notas. `-Apply` usa una sola edición de la Google Play Developer API: sube el paquete de forma reanudable, exige que el código de versión y el SHA-256 que informa Google sean los locales, asigna la pista con el nombre de versión `37 (1.4.2)`, como los que se crean a mano en Play Console, confirma y la lee de nuevo; un fallo antes de confirmar descarta la edición. Si la pista ya tiene la versión, termina sin subir; si está en otra, se detiene, y también si la pista de destino ya tiene un código mayor, porque Google aceptaría reemplazarla por una versión anterior. El plan dice si Google Play ya tiene un paquete con ese código. No cancela una revisión en curso. La identidad es la cuenta de despliegue suplantada con gcloud, sin claves. Solo necesita gcloud.
+
 ## [10.5.0] - 2026-12-24
 
 ### Added
