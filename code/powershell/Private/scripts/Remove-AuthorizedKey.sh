@@ -61,7 +61,9 @@ fi
 
 $SUDO cp "$NEW" "$AUTH.new.$$"
 $SUDO chmod 600 "$AUTH.new.$$"
-$SUDO chown "$TARGET_USER":"$TARGET_USER" "$AUTH.new.$$"
+# Owner and its PRIMARY group, by numeric id: the group is not always named after the user.
+OWNER_IDS="$(id -u "$TARGET_USER"):$(id -g "$TARGET_USER")"
+$SUDO chown "$OWNER_IDS" "$AUTH.new.$$"
 $SUDO mv "$AUTH.new.$$" "$AUTH"      # atomic replace
 rm -f "$WORK" "$NEW"
 

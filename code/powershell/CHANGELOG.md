@@ -26,6 +26,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - `-RollbackTo -Apply`: los comandos manuales que da el error (el symlink y, en `Publish-NodeApi`, el reinicio) citan cada ruta para bash y el comando remoto para PowerShell, sin escribir nunca una comilla doble: un valor que la tiene va a bash como `$'...'` con `\x22`. Se pegan igual en pwsh 7 y en Windows PowerShell 5.1, que no escapa las comillas dobles al pasarle el argumento a `ssh.exe`. Con un espacio, una comilla, `$`, un acento grave o `;` en el nombre del release o en la ruta del ecosystem no se podían pegar.
 - `Publish-NodeApi -Apply` leía `health.retries` y `health.interval` de `publish.yaml` pero no los pasaba al healthcheck, que usaba siempre 6 intentos cada 2 segundos.
 - `Publish-NodeApi -Apply` nombraba la ruta remota `current/.env` en lugar del env file local en el mensaje "subido como .env" y en los mensajes del puerto con `.env` compartido: una variable local con el mismo nombre (sin distinguir mayúsculas) pisaba `-EnvFile`.
+
+## [10.7.1] - 2026-12-28
+
+### Fixed
+
+- `New-SshAccess` y `Remove-SshAccess`: el dueño de `authorized_keys` se asigna con el uid y el gid primario del usuario (`id -u`, `id -g`), no con `usuario:usuario`. En cuentas cuyo grupo primario no se llama como el usuario, como las de un servicio de directorio, `chown` fallaba con `invalid group` después de instalar la llave: `New-SshAccess` terminaba con error sin registrar el alias ni verificar el ingreso, aunque la llave ya servía. Volver a ejecutar el mismo comando con `-BootstrapIdentityFile <llave>` completa el alta sin pedir contraseña.
+
 ## [10.7.0] - 2026-12-27
 
 ### Added
