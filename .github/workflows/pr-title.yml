@@ -1,0 +1,27 @@
+# Los títulos de las PR son Conventional Commits (ADR 0030).
+#
+# Las PR se fusionan con squash, así que el título pasa a ser el commit en main, y Release Please lee
+# ese commit para decidir la próxima versión: `fix:` sube el parche, `feat:` la menor, y `!` o un pie
+# `BREAKING CHANGE:` la mayor. Un título que no puede leer no entra al CHANGELOG ni dispara un
+# release.
+#
+# pull_request, no pull_request_target: el check solo lee el título del payload del evento, así que
+# no necesita un token con más permisos y también corre en PR desde forks con el de solo lectura.
+
+name: PR title
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  conventional-commit:
+    name: pr title · conventional commit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: amannn/action-semantic-pull-request@v6
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

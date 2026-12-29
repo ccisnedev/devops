@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+Después de 10.9.2, las entradas las genera Release Please a partir de los títulos de las PR
+(Conventional Commits, en inglés), y la versión la sube su PR de release (ADR 0030). Las entradas
+de 10.9.2 y anteriores se escribieron a mano y quedan como estaban.
+
 ## [10.9.2] - 2026-12-29
 
 ### Fixed

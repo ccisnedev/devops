@@ -145,6 +145,7 @@ New-DeployUser -Server web -Apply   # crea deploy, ~/.ssh/web-deploy y el alias 
 - **Funciones privadas:** `code/powershell/Private/` (helpers compartidos)
 - **Recursos:** `code/powershell/Resources/[Función]/` (templates, ejemplos, docs)
 - **Tests:** `code/powershell/test/*.Tests.ps1`
+- **Versión y CHANGELOG:** no se editan en las PR. El título de la PR es un Conventional Commit (`fix:`, `feat:`, `feat!:`), y Release Please sube `ModuleVersion`, escribe el CHANGELOG y publica en PSGallery al fusionar su PR de release ([ADR 0030](docs/adr/0030-versiones-y-changelog-con-release-please.md))
 
 ## 👤 Autor
 

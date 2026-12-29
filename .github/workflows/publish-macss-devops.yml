@@ -1,12 +1,22 @@
 name: Publish macss-devops
 
+# Publica en PSGallery la versión que acaba de crear Release Please (ADR 0030). Lo llama el job
+# publish de release-please.yml cuando se fusiona la PR de release; ya no corre en cada push a main.
+# workflow_dispatch sirve para reintentar a mano una versión ya etiquetada: la publicación es
+# idempotente (si PSGallery ya tiene esa versión, no publica).
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - code/powershell/**
+  workflow_call:
+    inputs:
+      version:
+        description: Versión creada por Release Please, sin la v (p. ej. 10.9.3).
+        required: true
+        type: string
   workflow_dispatch:
+    inputs:
+      version:
+        description: Versión ya etiquetada como macss-devops-v<versión>, sin la v (p. ej. 10.9.3).
+        required: true
+        type: string
 
 jobs:
   validate-and-publish:
@@ -18,38 +28,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          ref: macss-devops-v${{ inputs.version }}
 
-      - name: Require version bump for code/powershell changes
-        if: github.event_name == 'push'
+      - name: Manifest matches the release
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          $before = '${{ github.event.before }}'
-          $emptyTree = '0000000000000000000000000000000000000000'
           $manifestPath = Join-Path $PWD 'code/powershell/macss-devops.psd1'
-          $currentManifest = Import-PowerShellDataFile $manifestPath
-          $currentVersion = [version]$currentManifest.ModuleVersion
-
-          if ($before -eq $emptyTree) {
-              Write-Host 'No previous commit available. Skipping version bump validation.'
-              exit 0
+          $actual = (Import-PowerShellDataFile $manifestPath).ModuleVersion
+          if ($actual -ne $env:RELEASE_VERSION) {
+              throw "macss-devops.psd1 tiene ModuleVersion $actual y el release es $env:RELEASE_VERSION."
           }
-
-          $previousManifestRaw = git show "${before}:code/powershell/macss-devops.psd1" 2>$null
-          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($previousManifestRaw)) {
-              Write-Host 'Previous manifest not found. Skipping version bump validation.'
-              exit 0
-          }
-
-          $previousManifestPath = Join-Path $env:RUNNER_TEMP 'previous-macss-devops.psd1'
-          Set-Content -Path $previousManifestPath -Value $previousManifestRaw -Encoding UTF8
-          $previousManifest = Import-PowerShellDataFile $previousManifestPath
-          $previousVersion = [version]$previousManifest.ModuleVersion
-
-          if ($currentVersion -le $previousVersion) {
-              throw "code/powershell changed but ModuleVersion was not bumped. Previous: $previousVersion Current: $currentVersion"
-          }
-
-          Write-Host "Version bump validated. Previous: $previousVersion Current: $currentVersion"
+          Write-Host "ModuleVersion $actual coincide con el release."
 
       - name: Install test dependencies
         run: |
