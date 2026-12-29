@@ -282,6 +282,17 @@ Describe 'Get-CloudRunTraffic' {
         @(Get-Tr $null).Count | Should -Be 0
     }
 
+    It 'el porcentaje es 0 si falta percent, es nulo o vale 0, y si no es su valor' -ForEach @(
+        @{ Entry = @{ revisionName = 'r' }; Expected = 0 }
+        @{ Entry = @{ revisionName = 'r'; percent = $null }; Expected = 0 }
+        @{ Entry = @{ revisionName = 'r'; percent = 0 }; Expected = 0 }
+        @{ Entry = @{ revisionName = 'r'; percent = 37 }; Expected = 37 }
+    ) {
+        $percent = @(Get-Tr @{ status = @{ traffic = @($Entry) } })[0].Percent
+        $percent | Should -BeOfType [int]
+        $percent | Should -Be $Expected
+    }
+
     It 'traduce el reparto vivo a revisión, porcentaje, etiqueta y URL' {
         $service = @{ status = @{ traffic = @(
                     @{ revisionName = 'api-v1-aaa'; percent = 100 }

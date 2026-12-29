@@ -230,7 +230,7 @@ function Get-CloudRunTraffic {
     if (-not $Service) { return @() }
     $live = @($Service.status.traffic)
     return @($live | Where-Object { $_ } | ForEach-Object {
-            @{ Revision = $_.revisionName; Percent = [int]($_.percent ?? 0); Tag = $_.tag; Url = $_.url }
+            @{ Revision = $_.revisionName; Percent = [int]$_.percent; Tag = $_.tag; Url = $_.url }
         })
 }
 
