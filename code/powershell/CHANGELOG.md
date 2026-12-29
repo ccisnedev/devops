@@ -4,11 +4,62 @@ All notable changes to this project will be documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
-## [10.5.2] - 2026-12-24
+## [10.9.2] - 2026-12-29
 
 ### Fixed
 
 - Windows PowerShell 5.1 no podía leer `CloudRunHelpers.ps1`, que usaba el operador `??` de PowerShell 7, ni `DeployPlan.ps1` y `Publish-NodeApi.ps1`, que tienen acentos y no llevaban BOM: con la página de códigos 1252 se leían mal y daban errores de sintaxis. Una prueba analiza con `powershell.exe` los archivos que el módulo carga (#164).
+
+## [10.9.1] - 2026-12-29
+
+### Fixed
+
+- `Invoke-PgSchema -Apply:$false` desplegaba. Ahora el valor de `-Apply` decide el modo y se comporta como `-Plan`, también con `-Bootstrap` (ensaya el script de inicialización y lo deshace) (#163).
+
+## [10.9.0] - 2026-12-28
+
+### Added
+
+- `Invoke-DartBuild`: compila un CLI Dart a un ejecutable de un solo archivo con `dart compile exe`, un binario por ambiente (ADR 0029). Con `-EnvFile`, cada clave salvo las `MACSS_*` llega como `-DCLAVE=valor` (`String.fromEnvironment`), con la regla de `Invoke-FlutterBuild`: aviso para las claves con nombre de secreto y, si el proyecto tiene `.env.example`, error antes de compilar si falta una clave o está vacía. El nombre del binario sale de la clave que termina en `BINARY_NAME` (`MA_BINARY_NAME=ma-uat` → `release/ma-uat.exe`), de `-Name` o del `name` del pubspec; `.exe` solo si el destino es Windows. Rechaza un valor con coma, que `dart compile exe` partiría sin error. `-Target`, `-OutputDir`, y `-TargetOs` / `-TargetArch` para compilar hacia Linux. Verifica que el binario sea un PE o un ELF según el destino. No usa `dart build cli`: en Dart 3.11 está en preview, no acepta `-D`, no deja elegir el nombre ni compilar para otro sistema y produce una carpeta `bundle/`.
+
+### Changed
+
+- La función privada que compila las APIs de `Publish-DartApi` pasa de `Invoke-DartBuild` a `Invoke-DartApiCompile`, para no reemplazar al cmdlet nuevo. `Publish-DartApi` no cambia.
+
+## [10.8.0] - 2026-12-28
+
+### Added
+
+- `Publish-NodeApi -ShowReleases` y `-RollbackTo <previous|release>`, con los mismos comandos y reglas que en `Publish-StaticWeb` (ADR 0026, ADR 0027). Un release está completo si tiene un `RELEASE` que lo declara y el `runtime.entrypoint`. El plan dice qué vuelve (el código, su `.env` y su `ecosystem.config.json`) y qué no (la base de datos, `shared/` y la versión de Node del servidor), de dónde sale el `.env` de cada release según a dónde resuelve (un archivo o un enlace dentro del propio release, `shared/.env`, o un enlace a otro sitio, que se avisa con su ruta aunque los dos releases enlacen al mismo archivo), las claves del `.env` que solo tiene cada release (solo nombres, nunca valores) y el `PORT` de cada uno; un cambio de puerto es un aviso, porque nginx sigue apuntando al actual. Bloquea si el destino no declara `PORT`, y el servidor lo vuelve a exigir, con el mismo valor que vio el plan, antes de mover `current`. Con `-Apply` mueve `current`, reinicia por el mismo camino que el despliegue (`pm2 delete` + `start` + `save`, o `systemctl restart`) y verifica con el mismo healthcheck del despliegue, en el puerto del destino. Con `health.releaseField` en `publish.yaml`, la respuesta tiene que decir el release destino, y eso prueba que la respuesta del healthcheck la generó su código (ADR 0027 §6). En los dos casos, un sondeo de los procesos detecta las fallas operativas comunes: un proceso que no se reinició o corre desde otro release (su directorio de trabajo o su script), uno que arranca con código en línea (`--eval`, `-e`, `--print`, `-p`, `-pe`, `--run`, `-i`, el script `-`, también con `_` por `-`) y un puerto que atiende otro proceso; el error nombra el proceso, la opción o el pid que escucha. Los procesos de pm2 de la app se eligen por sus rutas resueltas y por los nombres que declara el ecosystem, así que un alias fuera de la carpeta de la app no los esconde. El sondeo de procesos solo cuenta si llegó completo: un código distinto de 0, ssh que no conecta o se corta, o una salida sin su marca de fin (`PROBE:end`) es un fallo, no una lista que se interpreta. Si no verifica, vuelve al release en que estaba, lo reinicia y lo verifica; si eso también falla, dice en qué estado quedó y da los comandos manuales.
+- `health.releaseField` en `publish.yaml` de `Publish-NodeApi` (opcional): el nombre de un campo del JSON del healthcheck que dice qué release responde. La app lo lee del `RELEASE` junto a su propio código (`__dirname`, `import.meta.url`), nunca del directorio de trabajo ni del entorno. Con la clave, el despliegue exige que responda el release nuevo, el rollback el destino y la vuelta automática el de origen; un valor distinto, un campo que falta o una respuesta que no es un objeto JSON es un fallo, y el error dice el esperado y el recibido. Sin la clave todo sigue igual, pero los dos planes y el resumen del despliegue lo avisan en la fila `Identidad`: la verificación solo detecta fallas operativas comunes y no prueba qué código responde. Un valor que no es un nombre de campo simple es un error claro. Con la clave, un release desplegado antes de que la app expusiera el campo no sirve de destino (responde sin él, y el rollback falla y vuelve); para volver a uno de esos, se quita la clave para ese rollback y se acepta el aviso.
+
+### Changed
+
+- `Publish-NodeApi -Apply` y `Publish-DartApi -Apply` (que comparten `Install-NodeApi.sh`) toman el bloqueo `flock` de la app, mueven `current` en un solo paso, se niegan si `current` existe y no es un symlink y agregan la línea `deploy` a `<app>/.macss/history`. Con `useSudo: true`, `.macss` se crea con sudo y queda del usuario de despliegue. Requiere `flock` (util-linux) en el servidor.
+- El listado y el cambio de `current` son los mismos scripts para todos los tipos de app (`List-Releases.sh`, `Switch-Release.sh`) y el flujo de plan, confirmación, cambio, verificación y vuelta es una sola función (`Invoke-ReleaseCommand`). Lo propio de cada tipo es un chequeo que se antepone al script (`ReleaseCheck-StaticWeb.sh`, `ReleaseCheck-NodeApi.sh`). `Publish-StaticWeb` no cambia, salvo dos textos que ya no hablan de "el sitio".
+- El healthcheck de `Publish-NodeApi` (despliegue y rollback) y de `Publish-DartApi` exige un código 2xx y no sigue redirecciones: antes un 3xx pasaba, porque curl no lo toma por error. Un 3xx, 4xx o 5xx es un intento fallido que se reintenta, y el mensaje dice el código recibido.
+
+### Fixed
+
+- El healthcheck de `Publish-NodeApi` (despliegue y rollback) y de `Publish-DartApi` no tenía tiempo límite: una app que aceptaba la conexión y no respondía lo dejaba esperando sin fin, y un rollback quedaba con `current` en el destino, sin verificar y sin vuelta automática. Cada intento tiene ahora un tope de 10 s (5 s para conectar); el intento cortado cuenta como fallido y se reintenta con `health.retries` y `health.interval`.
+- El healthcheck pasaba por el proxy del usuario de despliegue (`http_proxy`, `ALL_PROXY`) y lo podía responder el proxy en lugar de la app. Ahora va directo a `127.0.0.1`.
+- `-ShowReleases` y `-RollbackTo` (`Publish-StaticWeb`, `Publish-NodeApi`): los comandos que sugieren el listado, el plan y el mensaje final escriben `-EnvFile` y `-RollbackTo` entre comillas simples cuando tienen espacios o caracteres especiales; antes no se podían copiar y pegar.
+- `-RollbackTo -Apply`: si `current` cambió desde el plan, el error dice a qué release apunta ahora según el servidor; antes repetía el que había visto el plan. Lo mismo si otra operación lo mueve antes de la vuelta automática, o si la vuelta no puede moverlo porque el release de origen ya no está completo u otra operación tiene el bloqueo: antes decía que `current` "puede estar" en el destino. `Switch-Release.sh` dice a qué apunta `current` en toda salida con error, o que no existe o no se pudo leer, sin necesitar el bloqueo.
+- `-RollbackTo -Apply`: los comandos manuales que da el error (el symlink y, en `Publish-NodeApi`, el reinicio) citan cada ruta para bash y el comando remoto para PowerShell, sin escribir nunca una comilla doble: un valor que la tiene va a bash como `$'...'` con `\x22`. Se pegan igual en pwsh 7 y en Windows PowerShell 5.1, que no escapa las comillas dobles al pasarle el argumento a `ssh.exe`. Con un espacio, una comilla, `$`, un acento grave o `;` en el nombre del release o en la ruta del ecosystem no se podían pegar.
+- `Publish-NodeApi -Apply` leía `health.retries` y `health.interval` de `publish.yaml` pero no los pasaba al healthcheck, que usaba siempre 6 intentos cada 2 segundos.
+- `Publish-NodeApi -Apply` nombraba la ruta remota `current/.env` en lugar del env file local en el mensaje "subido como .env" y en los mensajes del puerto con `.env` compartido: una variable local con el mismo nombre (sin distinguir mayúsculas) pisaba `-EnvFile`.
+
+## [10.7.1] - 2026-12-28
+
+### Fixed
+
+- `New-SshAccess` y `Remove-SshAccess`: el dueño de `authorized_keys` se asigna con el uid y el gid primario del usuario (`id -u`, `id -g`), no con `usuario:usuario`. En cuentas cuyo grupo primario no se llama como el usuario, como las de un servicio de directorio, `chown` fallaba con `invalid group` después de instalar la llave: `New-SshAccess` terminaba con error sin registrar el alias ni verificar el ingreso, aunque la llave ya servía. Volver a ejecutar el mismo comando con `-BootstrapIdentityFile <llave>` completa el alta sin pedir contraseña.
+
+## [10.7.0] - 2026-12-27
+
+### Added
+
+- `Publish-AppGoogle`: publica un Android App Bundle ya compilado y firmado en una pista de Google Play, con el contrato `-Plan` / `-Apply` / `-EnvFile` / `-AutoApprove` y `-Bundle <ruta.aab>` (ADR 0028, #175). El env file da `DEPLOY_SERVICE_ACCOUNT`, `PLAY_PACKAGE_NAME`, `PLAY_TRACK` (sin valor por omisión) y, opcionales, `PLAY_RELEASE_STATUS` (`completed` o `draft`) y `PLAY_RELEASE_NOTES_DIR` (un `<idioma>.txt` por idioma, máximo 500 caracteres). `-Plan` muestra la versión de `pubspec.yaml`, el paquete con su SHA-256, el contenido de las pistas y las notas. `-Apply` usa una sola edición de la Google Play Developer API: sube el paquete de forma reanudable, exige que el código de versión y el SHA-256 que informa Google sean los locales, asigna la pista con el nombre de versión `37 (1.4.2)`, como los que se crean a mano en Play Console, confirma y la lee de nuevo; un fallo antes de confirmar descarta la edición. Si la pista ya tiene la versión, termina sin subir; si está en otra, se detiene, y también si la pista de destino ya tiene un código mayor, porque Google aceptaría reemplazarla por una versión anterior. El plan dice si Google Play ya tiene un paquete con ese código. No cancela una revisión en curso. La identidad es la cuenta de despliegue suplantada con gcloud, sin claves. Solo necesita gcloud.
 
 ## [10.5.0] - 2026-12-24
 

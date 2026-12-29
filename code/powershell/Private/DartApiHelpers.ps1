@@ -298,7 +298,7 @@ function Test-ElfBinary {
     return ($read -eq 4 -and $head[0] -eq 0x7F -and $head[1] -eq 0x45 -and $head[2] -eq 0x4C -and $head[3] -eq 0x46)
 }
 
-function Invoke-DartBuild {
+function Invoke-DartApiCompile {
     <#
     .SYNOPSIS
     Compila el proyecto Dart a un binario Linux x64: `dart pub get` + `dart compile exe`.

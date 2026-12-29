@@ -38,5 +38,9 @@ fi
 
 $SUDO chmod 700 "$SSH_DIR"
 $SUDO chmod 600 "$AUTH"
-$SUDO chown -R "$TARGET_USER":"$TARGET_USER" "$SSH_DIR"
+# Owner and its PRIMARY group, by numeric id. The primary group is not always named
+# after the user (directory accounts share one, often with spaces in its name), so
+# "user:user" fails there with "invalid group".
+OWNER_IDS="$(id -u "$TARGET_USER"):$(id -g "$TARGET_USER")"
+$SUDO chown -R "$OWNER_IDS" "$SSH_DIR"
 echo "AUTHKEY:ok"
