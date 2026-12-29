@@ -45,15 +45,17 @@ PSDevOps/
 | Cmdlet | Descripción | Documentación |
 |--------|-------------|---------------|
 | `Invoke-FlutterBuild` | Build de aplicaciones Flutter | `Get-Help Invoke-FlutterBuild` |
+| `Invoke-DartBuild` | Compilar un CLI Dart a un ejecutable de un solo archivo, uno por ambiente (`-EnvFile .env.uat` → `release/ma-uat.exe`) | [Docs](code/powershell/Resources/Invoke-DartBuild/README.md) |
 | `New-FlutterFlavorAssets` | Ícono (clásico y adaptativo), nombre y lista de ambientes de cada flavor, desde `flavors.json` | `Get-Help New-FlutterFlavorAssets` |
 | `Invoke-SqlPackage` | Gestión declarativa de BD SQL Server | `Get-Help Invoke-SqlPackage` |
 | `Invoke-PgSchema` | Gestión declarativa de BD PostgreSQL (local y Cloud SQL) | `Get-Help Invoke-PgSchema` |
 | `Invoke-OraSchema` | Gestión declarativa de un esquema de Oracle, desde 11.2, con comparación propia (`-Init`, `-Plan`, `-Apply`). Requiere PowerShell 7.4 | [Docs](code/powershell/Resources/Invoke-OraSchema/README.md) |
 | `Publish-CloudRun` | Despliegue de un servicio de Cloud Run | `Get-Help Publish-CloudRun` |
 | `Publish-FirebaseHosting` | Compilar una web Flutter y publicarla en Firebase Hosting (`-Plan`, `-Apply`) | [Docs](code/powershell/Resources/Publish-FirebaseHosting/README.md) |
+| `Publish-AppGoogle` | Publicar un Android App Bundle ya compilado en una pista de Google Play (`-Plan`, `-Apply`) | [Docs](code/powershell/Resources/Publish-AppGoogle/README.md) |
 | `Publish-FlutterWeb` | Compilar y desplegar Flutter Web (`-Init`, `-Publish`, `-DeployReport`) | `Get-Help Publish-FlutterWeb` |
 | `Publish-StaticWeb` | Compilar un sitio estático de cualquier framework con el build de `publish.yaml` y publicarlo con nginx, verificando el release servido (`-Init`, `-Plan`, `-Apply`); listar los releases del servidor y volver a uno (`-ShowReleases`, `-RollbackTo`) | `Get-Help Publish-StaticWeb` |
-| `Publish-NodeApi` | Desplegar API Node.js/TypeScript (`-Init`, `-Publish`, `-DeployReport`) | `Get-Help Publish-NodeApi` |
+| `Publish-NodeApi` | Desplegar una API Node.js/TypeScript con pm2 o systemd y healthcheck (`-Init`, `-Plan`, `-Apply`, `-PushShared`); listar los releases del servidor y volver a uno, reiniciando y verificando el proceso (`-ShowReleases`, `-RollbackTo`). Con `health.releaseField`, el healthcheck tiene que decir qué release responde (ADR 0027 §6) | `Get-Help Publish-NodeApi` |
 | `Publish-DartApi` | Compilar una API Dart a un binario Linux y desplegarla por SSH con pm2 o systemd (`-Init`, `-Plan`, `-Apply`) | `Get-Help Publish-DartApi` |
 | `Publish-DockerStack` | Desplegar un stack Docker Compose a un servidor remoto vía SSH (`-Init`, `-Plan`, `-Apply`) | [Docs](code/powershell/Resources/Publish-DockerStack/README.md) |
 | `New-DeployUser` | Crear en un servidor la cuenta de despliegue sin sudo, su llave y el alias `<vm>-deploy`, a través del alias del administrador (`-Plan`, `-Apply`) | `Get-Help New-DeployUser` |

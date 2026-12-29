@@ -26,7 +26,7 @@ docker run --rm -v "$SCRIPTS_DIR:/scripts:ro" "$IMG" bash -euo pipefail -c '
     sed -e "s/__NAME__/demo/g" -e "s/__VERSION__/1.0.0/g" -e "s#__REMOTE_ROOT__#/opt/app#g" \
         -e "s/__NODE_VERSION__/>=18/g" -e "s/__USER__/root/g" -e "s/__USE_SUDO__/0/g" \
         -e "s#__ENTRYPOINT__#server.js#g" -e "s/__RELEASE_ID__/$1/g" -e "s/__GIT_SHA__/$2/g" \
-        /scripts/Install-NodeApi.sh > /tmp/install.sh
+        /scripts/Install-NodeApi.sh | cat /scripts/Release-Lib.sh - > /tmp/install.sh
     bash /tmp/install.sh >/dev/null 2>&1
   }
 

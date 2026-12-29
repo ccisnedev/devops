@@ -258,42 +258,108 @@ Every deploy and rollback appends a line to `<app>/.macss/history` (UTC time, ac
 
 ---
 
-### Publish-NodeApi
+### Publish-AppGoogle
 
-Deploy Node.js/TypeScript APIs to a remote Linux server via SSH.
+Publish an already built and signed Android App Bundle to a Google Play track through the Google Play Developer API (ADR 0028). Run it from the folder with `pubspec.yaml`. It does not build.
 
-**Parameters:**
+**Parameters:** `-Plan`, `-Apply`, `-Bundle <path.aab>` (required), `-EnvFile` (default `.env`), `-AutoApprove`.
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `-Init` | switch | Generate deploy.yaml and .env.production |
-| `-Publish` | switch | Build, package, upload, and deploy |
-| `-DeployReport` | switch | Dry-run: show what -Publish would do |
-
-**deploy.yaml for node-api:**
-
-```yaml
-version: "1.0"
-type: node-api
-server: api-server
-runtime:
-  processManager: systemd   # or pm2
-  nodeVersion: ">=18"
-health:
-  retries: 3
-  interval: 5
-```
-
-**Examples:**
+**Env file:** `DEPLOY_SERVICE_ACCOUNT` (impersonated with gcloud), `PLAY_PACKAGE_NAME`, `PLAY_TRACK` (no default), `PLAY_RELEASE_STATUS` (`completed` | `draft`), `PLAY_RELEASE_NOTES_DIR` (one `<bcp47-tag>.txt` per locale, 500 characters max).
 
 ```powershell
-cd C:\Code\my_node_api
-Publish-NodeApi -Init
-Publish-NodeApi -DeployReport
-Publish-NodeApi -Publish
+Publish-AppGoogle -Plan  -EnvFile .env.production -Bundle dist/app-release.aab
+Publish-AppGoogle -Apply -EnvFile .env.production -Bundle dist/app-release.aab
 ```
 
-**Requires:** Node.js/npm locally, Node.js runtime on server, systemd or PM2, SSH config, powershell-yaml module.
+It stops once Google has the changes. Without managed publishing, Google releases a `completed` release as soon as it is approved. Do not run `-Plan` while another `-Apply` with the same account is in progress: Google allows one open edit per account.
+
+---
+
+### Invoke-DartBuild
+
+Compile a Dart CLI to a single-file native executable with `dart compile exe`, one binary per environment (ADR 0029). Run it from the folder with `pubspec.yaml`. It does not use `dart build cli`, which in Dart 3.11 is in preview and does not accept `-D`.
+
+**Parameters:** `-EnvFile`, `-Name`, `-Target`, `-OutputDir` (default `release`), `-TargetOs`, `-TargetArch`.
+
+**Env file:** every key except `MACSS_*` becomes `-DKEY=value` (`String.fromEnvironment`). The key ending in `BINARY_NAME` (`MA_BINARY_NAME=ma-uat`) names the binary; `.exe` is added only for Windows. Values with commas are rejected. With `.env.example`, missing or empty keys fail before compiling.
+
+```powershell
+Invoke-DartBuild -EnvFile .env.uat                    # release/ma-uat.exe
+Invoke-DartBuild -EnvFile .env.production -TargetOs linux -TargetArch x64   # release/ma (ELF)
+```
+
+---
+
+### Publish-NodeApi
+
+Deploy a Node.js/TypeScript API to a Linux server via SSH, as versioned releases with a `current` symlink, run by pm2 or systemd and checked by a healthcheck on `{api.basePath}/health`.
+
+**Parameters:** `-Init`, `-Plan`, `-Apply`, `-ShowReleases`, `-RollbackTo <previous|release>`, `-EnvFile` (default `.env`; its `MACSS_DEPLOY_SSH_ALIAS` names the target), `-AutoApprove`, `-AllowDirty`, `-PushShared`.
+
+**publish.yaml:**
+
+```yaml
+runtime:
+  processManager: pm2       # or systemd
+  build: false              # true: npm run build (TypeScript); false: source from git HEAD
+  entrypoint: server.js
+  useSudo: false
+  sharedPaths: []           # e.g. [.env, uploads]: live in <app>/shared and survive releases
+api:
+  basePath: /api/v1         # or "modularApi": { "basePath": ... } in package.json
+health:
+  retries: 6
+  interval: 3
+  releaseField: release     # optional: JSON field of the healthcheck that names the release
+```
+
+Each release is `v{version}+{commit}` under `/opt/app/<name>/releases`, with its `RELEASE` file and its own `.env` copy (unless `.env` is a shared path). `PORT` must be declared in the env file.
+
+**Healthcheck.** `GET http://127.0.0.1:<PORT><basePath>/health` on the server, up to `health.retries` attempts `health.interval` seconds apart. Each attempt goes direct (never through a proxy, even if the deploy user has `http_proxy` or `ALL_PROXY` set), is capped at 10 s (5 s to connect) and passes only with a complete 2xx response; redirects are not followed, so a 3xx fails. A timed-out, refused or non-2xx attempt is retried, and the output says why (the HTTP code received, or no answer within 10 s).
+
+**Release identity (`health.releaseField`).** With it, the deploy requires the healthcheck to answer the new release, a rollback the target, and the automatic revert the origin: that proves the healthcheck response was produced by the expected release's code (ADR 0027 §6 lists what it does not see). A different value, a missing field or a body that is not a JSON object fails, and the error shows the expected and the received id. Without it, everything still works, but the plans and the deploy summary warn that the verification only detects common operational failures and does not prove which code answers. The app reads the id from the `RELEASE` file of its own code (the line `release=<id>`), relative to the source file that reads it, never from the working directory or an environment variable: if other code runs, it answers another id. With the key, a release deployed before its app exposed the field cannot be a rollback target: it answers without the field, so the rollback fails on identity and reverts. To go back to one of those, remove `health.releaseField` from `publish.yaml` for that rollback and accept the plan's `Identidad` warning.
+
+The fragments assume an Express `app`; with another framework, answer the same JSON. `RELEASE` exists only in a deployed release, so the read is wrapped: without it (local development, tests) the app still starts and `/health` answers without the field.
+
+```js
+// health.js (CommonJS), at the release root next to package.json and RELEASE.
+// From dist/health.js the file is path.join(__dirname, '..', 'RELEASE').
+const fs = require('fs');
+const path = require('path');
+
+let release;
+try {
+  release = (fs.readFileSync(path.join(__dirname, 'RELEASE'), 'utf8').match(/^release=(.*)$/m) || [])[1];
+} catch { /* no RELEASE: not a deployed release */ }
+
+module.exports = (app) => app.get('/health', (req, res) => res.json({ status: 'ok', release }));
+```
+
+```js
+// dist/health.js (ESM, compiled to dist/): RELEASE is one level up.
+// At the release root it is new URL('./RELEASE', import.meta.url).
+import { readFileSync } from 'node:fs';
+
+let release;
+try {
+  release = (readFileSync(new URL('../RELEASE', import.meta.url), 'utf8').match(/^release=(.*)$/m) || [])[1];
+} catch { /* no RELEASE: not a deployed release */ }
+
+export const health = (app) => app.get('/health', (req, res) => res.json({ status: 'ok', release }));
+```
+
+```powershell
+Publish-NodeApi -Init
+Publish-NodeApi -Plan -EnvFile .env.uat
+Publish-NodeApi -Apply -EnvFile .env.production
+Publish-NodeApi -EnvFile .env.production -ShowReleases                 # releases on the server, current and previous
+Publish-NodeApi -EnvFile .env.production -RollbackTo previous         # plan only
+Publish-NodeApi -EnvFile .env.production -RollbackTo previous -Apply  # move current, restart, verify, revert on failure
+```
+
+A rollback brings back the release code, its `.env` and its `ecosystem.config.json`; it does not bring back the database, `shared/` or the server's Node version, and the plan says so. The plan says where each release's `.env` comes from (a file or a link inside the release, `shared/.env`, or a link elsewhere, shown with its path as a warning even when both releases link to the same file), lists `.env` keys present in only one of the two releases (names only, never values) and the `PORT` of each (a change is a warning: nginx still points at the current port). A target without `PORT` is a blocker, and the server checks again, under the lock, that the target still declares the `PORT` the plan saw before moving `current`. `-Apply` restarts the process the same way a deploy does, then runs the deploy's healthcheck on the target's port (with `health.releaseField`, it must answer the target release; a healthcheck that never answers is cut at 10 s per attempt, fails and reverts). In both cases a process probe catches common operational failures: a process that was not restarted or runs from another release (its working directory or its script), a start with inline code (`--eval`, `-e`, `--print`, `-p`, `-pe`, `--run`, `-i`, a `-` script, also spelled with `_`), and a port served by another process (systemd: the MainPID or a descendant; pm2 fork: an app process; pm2 cluster: the pm2 daemon, only when the app runs in cluster mode). pm2 processes are selected by their resolved paths and by the names the ecosystem declares, so an alias outside the app folder does not hide one. The probe does not parse `-r`/`--import`/`--loader`/`--env-file` values or `NODE_OPTIONS`: without `health.releaseField` the start configuration is trusted; ADR 0027 §6 lists the limits. A process probe that does not finish (ssh fails, a non-zero exit, or output without its end marker) is a failure too; on any failure it moves `current` back, restarts and checks again. If the revert cannot move `current` either, the error says where `current` was left, as the server reports it. The printed manual commands (symlink and restart) can be pasted as-is in pwsh 7 and in Windows PowerShell 5.1, even when a release name or the ecosystem path has a space, a quote (single or double), `$`, a backtick or `;`; the deploy user's shell on the server must be bash. Deploys and rollbacks append to `<app>/.macss/history` and hold `flock` on `<app>/.macss/lock` (ADR 0026, ADR 0027).
+
+**Requires:** Node.js/npm locally (WSL for `build: false` on Windows), Node.js, pm2 or systemd and `flock` on the server, SSH config, powershell-yaml module.
 
 ---
 
