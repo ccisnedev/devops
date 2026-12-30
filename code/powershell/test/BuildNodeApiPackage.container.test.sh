@@ -5,7 +5,8 @@
 #     the source working tree (no devDependency wipe, no node_modules left behind);
 #   - honours --omit=dev (devDependencies absent from the package);
 #   - packages the versioned source + node_modules into the output tarball;
-#   - rejects an entrypoint that is not part of the source (exit 3).
+#   - rejects an entrypoint that is not part of the source (exit 3);
+#   - refuses to build with a node whose major is not the server's (exit 9).
 #
 # Usage: bash BuildNodeApiPackage.container.test.sh [path-to-Private/scripts]
 # Requires: docker.
@@ -147,5 +148,17 @@ EOF
   echo "$msg" | grep -q "1 prebuilt for other platforms (ignored)"
   test -f /tmp/peout2.tar.gz
   echo "  prebuild for another platform ignored: PASS"
+
+  # ── EXPECT_NODE_MAJOR ($5): the node that compiles must be the server major (exit 9) ──
+  MAJOR=$(node -v | sed "s/^v//; s/\..*//")
+  set +e
+  msg=$(bash /scripts/Build-NodeApiPackage.sh /tmp/bsrc.tar dist/main.js /tmp/bout9.tar.gz build $((MAJOR + 1)) 2>&1)
+  rc=$?
+  set -e
+  test "$rc" -eq 9 && test ! -e /tmp/bout9.tar.gz
+  echo "$msg" | grep -q "runs Node $MAJOR .* the server runs Node $((MAJOR + 1))"
+  msg=$(bash /scripts/Build-NodeApiPackage.sh /tmp/bsrc.tar dist/main.js /tmp/bout9.tar.gz build "$MAJOR")
+  test -f /tmp/bout9.tar.gz
+  echo "  node major check (exit 9): PASS"
 '
 echo "ALL BUILD-PACKAGE CONTAINER TESTS PASSED"

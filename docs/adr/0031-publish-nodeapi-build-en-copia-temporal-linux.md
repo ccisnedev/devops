@@ -39,9 +39,10 @@ build:false ya resolvía todo esto: arma el artefacto con `git archive` de HEAD 
 2. **WSL y no un contenedor de Docker.** Un contenedor permitiría fijar la versión de Node del
    build, pero agregaría Docker como requisito en el equipo y en los runners, y un segundo mecanismo
    al lado del de build:false. WSL ya es requisito de build:false en Windows, y en Linux no hace
-   falta nada. El costo: la versión de Node de WSL puede no ser la del servidor; un módulo nativo
-   que no usa N-API depende de esa versión. Eso ya pasaba con build:false. Si hace falta fijar la
-   versión, se puede agregar un contenedor como otra estrategia de `Get-ProdModulesPlan`.
+   falta nada. El costo: la versión de Node de WSL puede no ser la del servidor, y un módulo nativo
+   que no usa N-API queda atado al ABI del major con que se compiló. Eso ya pasaba con build:false.
+   Lo cubre la decisión 7. Si hace falta fijar la versión del build, se puede agregar un contenedor
+   como otra estrategia de `Get-ProdModulesPlan`.
 3. **Árbol limpio en los dos modos, con el mismo `-AllowDirty`.** Con cambios sin commitear en el
    subárbol del componente, `-Apply` se niega, porque esos cambios no irían en el release.
    `-AllowDirty` despliega HEAD sin ellos y marca el release `-dirty`. Es lo que la implementación
@@ -63,11 +64,34 @@ build:false ya resolvía todo esto: arma el artefacto con `git archive` de HEAD 
    tarball). En PowerShell, `Invoke-NodeApiLinuxBuild` prepara el árbol y llama al script. El
    issue #191 cambia el paso de instalación y, si necesita la raíz del workspace, el de preparación,
    sin un segundo mecanismo.
+7. **El major de Node del build tiene que ser el del servidor**, en los dos modos: build:false
+   también corre `npm ci --omit=dev` en el entorno de build y compila ahí los módulos nativos.
+   `-Plan` y el resumen de `-Apply` muestran una fila `Node` con las dos versiones. La del build se
+   lee como la usa `Build-NodeApiPackage.sh` (el `node` del PATH, sin nvm). La del servidor se lee
+   por ssh, para el usuario del despliegue, como la buscan `Install-NodeApi.sh` y
+   `Manage-NodeProcess.sh` al arrancar la app: nvm si existe, luego el PATH; sin caer a
+   `/usr/bin/node`. En `-Plan` viaja en el mismo sondeo del reporte; `-Apply` la vuelve a leer,
+   porque el plan puede estar viejo.
+   - Si los majors difieren, el plan lo marca como bloqueante y dice qué major instalar dónde, y
+     `-Apply` se niega antes de confirmar, compilar o subir nada.
+   - Si no se puede saber la versión del servidor, o no hay `node` en el build, también se bloquea:
+     no se supone una versión.
+   - `-Apply` le pasa el major del servidor al script, que lo compara con el `node` que va a correr
+     `npm ci` (código 9). Así el chequeo es sobre el mismo binario que compila.
+   - La única salida es explícita: `runtime.allowNodeMajorMismatch: true` en `publish.yaml`. El
+     plan y el resumen lo muestran como aviso. Existe porque una app sin módulos nativos, o que
+     solo usa addons N-API (estables entre majors), no gana nada con el bloqueo. Un valor que no
+     sea un booleano de YAML falla. No cubre la versión desconocida.
+   Lo comparan `New-NodeVersionProbeScript`, `ConvertFrom-NodeVersionOutput` y
+   `Get-NodeApiNodeMajorCheck`.
 
 ## Consecuencias
 
 - La carpeta del proyecto no cambia: `node_modules`, `dist` y lo generado quedan como estaban, y
   `npm run dev` sigue corriendo durante el despliegue.
+- **Cambio de comportamiento:** con otro major de Node en WSL que en el servidor, `-Apply` se niega
+  (antes desplegaba, y un addon que no fuera N-API fallaba al arrancar). También se niega si no
+  puede leer la versión de Node del servidor. `-Apply` hace un ssh más antes del resumen.
 - En Windows, build:true necesita `node` y `npm` dentro de WSL, y las herramientas de compilación
   si hay módulos nativos (`python3`, `make`, un compilador de C). Antes usaba el Node de Windows.
 - **Cambio de comportamiento:** build:true sin repositorio git, o con cambios sin commitear sin
@@ -80,4 +104,6 @@ build:false ya resolvía todo esto: arma el artefacto con `git archive` de HEAD 
   intacta con un `.node` abierto, ELF, entrypoint; las que compilan se omiten sin WSL con node),
   `BuildNodeApiPackage.container.test.sh` (el script en un contenedor Linux) y
   `PublishNodeApiBuild.container.test.ps1` (una API TypeScript con un addon N-API compilado en WSL,
-  desplegada en un contenedor con sshd y pm2, que responde desde el addon).
+  desplegada en un contenedor con sshd y pm2, que responde desde el addon; con un nvm de prueba que
+  da Node 20 en el servidor, el plan y `-Apply` bloquean antes de subir nada). El chequeo de Node:
+  `PublishNodeApiNodeMajor.Tests.ps1`.

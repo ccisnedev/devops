@@ -17,6 +17,12 @@ medio borrar.
      release no lleva el fuente; la carpeta del proyecto quedó idéntica, con el archivo abierto.
   C. Con un cambio sin commitear, -Apply se niega y no toca el servidor; con -AllowDirty despliega
      HEAD, sin el cambio, como <release>-dirty.
+  D. El usuario deploy tiene, por nvm, Node 20 (un node falso): el plan muestra los dos node y
+     bloquea diciendo qué instalar dónde, y -Apply se niega antes de compilar o subir nada. Con
+     runtime.allowNodeMajorMismatch: true, el plan avisa en vez de bloquear.
+  E. Sin node en el PATH del usuario deploy: el plan y -Apply bloquean (no se supone la versión).
+
+En A y B el servidor (node:22) y WSL tienen el mismo major de Node.
 
 En Windows el build corre en WSL, como en un despliegue real. Opt-in, como los demás
 *.container.test.*: no lo recoge la corrida Pester de CI.
@@ -210,6 +216,7 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP
         Check ($plan -match "Copiar el commit $sha \(git archive de HEAD\).*la carpeta del proyecto no se toca") 'el primer paso copia el commit'
         Check ($plan -match 'npm ci \(con devDependencies\) \+ npm run build, y npm ci --omit=dev') 'los pasos de npm'
         Check ($plan -match 'Verificar que exista dist/main\.js y que los \.node sean ELF') 'los chequeos antes de subir'
+        Check ($plan -match 'Node:\s+v22\.\d+\.\d+ en WSL \([^)]+\) \(build\), v22\.\d+\.\d+ en el servidor contenedor: mismo major') 'el plan muestra node del build y del servidor, mismo major'
         Check ((@(Get-TreeFingerprint $project) -join "`n") -eq ($before -join "`n")) 'el plan no tocó la carpeta'
 
         # ── B. El despliegue, con el .node local abierto ────────────────────
@@ -222,6 +229,8 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP
         Check (-not $err) 'el despliegue terminó sin error'
         Write-Host ($deploy -split "`n" | Where-Object { $_ -match 'Build dir|Native modules|Origen|Artefacto|responde' } | Out-String) -ForegroundColor DarkGray
         Check ($deploy -match 'Build dir: /tmp/') 'compiló en /tmp de WSL'
+        Check ($deploy -match 'Node:\s+v22\.\d+\.\d+ en WSL \([^)]+\) \(build\), v22\.\d+\.\d+ en el servidor') 'el resumen del apply muestra los dos node'
+        Check ($deploy -match 'Node v22\.\d+\.\d+ \(build\)') 'el script de build verificó el node que compila'
         # node-gyp deja dos copias: build/Release y build/Release/obj.target.
         Check ($deploy -match 'Native modules: [1-9]\d* ELF') 'el chequeo de ELF vio el addon'
         Check ((Current) -eq $r1) "current -> $r1"
@@ -254,6 +263,56 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP
         Check ($dirtyOut -match 'no van en el release') 'y avisa que los cambios no van'
         Check ((Current) -eq "$r1-dirty") "current -> $r1-dirty"
         Check ((Invoke-InContainer "grep -c 'cambio sin commitear' /opt/app/$APP/releases/$r1-dirty/dist/main.js || true") -eq '0') 'el release es HEAD, sin el cambio'
+
+        # ── D. Otro major de Node en el servidor ────────────────────────────
+        # El usuario deploy tiene un nvm cuyo node por defecto es Node 20 (un nvm.sh de prueba que
+        # antepone un node falso al PATH, como hace nvm). Es el node con el que arrancaría la app.
+        Write-Host "==> D. Node 20 en el servidor (nvm), Node 22 en WSL" -ForegroundColor Cyan
+        git -C $project checkout -q -- src/main.ts
+        Add-Content (Join-Path $project 'src/main.ts') '// r2'
+        git -C $project -c user.email=t@example.test -c user.name=t commit -q -am r2
+        $r2 = "v2.0.0+$((git -C $project rev-parse --short HEAD).Trim())"
+        Invoke-InContainer @'
+mkdir -p /home/deploy/.nvm /home/deploy/.fakenode/bin
+printf '#!/bin/sh\necho v20.0.0\n' > /home/deploy/.fakenode/bin/node
+chmod +x /home/deploy/.fakenode/bin/node
+echo 'export PATH="/home/deploy/.fakenode/bin:$PATH"' > /home/deploy/.nvm/nvm.sh
+chown -R deploy:deploy /home/deploy/.nvm /home/deploy/.fakenode
+'@ | Out-Null
+        $planD = (Publish-NodeApi -Plan 6>&1 | Out-String)
+        Write-Host ($planD -split "`n" | Where-Object { $_ -match 'Node:|BLOQUEANTE: Node' } | Out-String) -ForegroundColor DarkGray
+        Check ($planD -match 'Node:\s+v22\.\d+\.\d+ en WSL \([^)]+\) \(build\), v20\.0\.0 en el servidor contenedor') 'el plan muestra Node 22 en WSL y Node 20 en el servidor (el de nvm)'
+        Check ($planD -match 'BLOQUEANTE: Node 22 en WSL') 'el plan lo marca como bloqueante'
+        Check ($planD -match 'Instale Node 20 en WSL') 'y dice qué major instalar dónde'
+        $releasesAntes = Invoke-InContainer "ls /opt/app/$APP/releases"
+        $applyD = (& { try { Publish-NodeApi -Apply -AutoApprove 6>&1 } catch { "EXCEPCION: $($_.Exception.Message)" } } | Out-String)
+        $err = if ($applyD -match 'EXCEPCION: (.+)') { $Matches[1] } else { $null }
+        Check ($err -match 'no despliega' -and $err -match 'Instale Node 20') "-Apply se niega ($err)"
+        Check ($applyD -match 'Node:\s+v22\.\d+\.\d+ en WSL \([^)]+\) \(build\), v20\.0\.0 en el servidor') 'el resumen del apply muestra los dos node'
+        Check ($applyD -notmatch 'Armando el artefacto|Build dir') 'sin compilar'
+        Check ((Invoke-InContainer "test -e '/tmp/$APP-$r2.tar.gz' && echo si || echo no") -eq 'no') 'sin subir el tarball'
+        Check (((Invoke-InContainer "ls /opt/app/$APP/releases") -join ',') -eq ($releasesAntes -join ',')) "sin release nuevo ($r2 no está)"
+        Check ((Current) -eq "$r1-dirty") 'current no se movió'
+
+        # El opt-out explícito: el plan avisa en vez de bloquear.
+        (Get-Content (Join-Path $project 'publish.yaml')) -replace '^  build: true$', "  build: true`n  allowNodeMajorMismatch: true" |
+            Set-Content (Join-Path $project 'publish.yaml')
+        git -C $project -c user.email=t@example.test -c user.name=t commit -q -am optout
+        $planOpt = (Publish-NodeApi -Plan 6>&1 | Out-String)
+        Check ($planOpt -match 'AVISO:\s+Node 22 en WSL .*allowNodeMajorMismatch: true') 'con runtime.allowNodeMajorMismatch: true, el plan avisa'
+        Check ($planOpt -notmatch 'BLOQUEANTE: Node') 'y no bloquea'
+
+        # ── E. Sin node para el usuario deploy ──────────────────────────────
+        Write-Host "==> E. El servidor no tiene node en el PATH del usuario" -ForegroundColor Cyan
+        Invoke-InContainer "echo 'export PATH=/usr/bin:/bin' > /home/deploy/.nvm/nvm.sh" | Out-Null
+        $planE = (Publish-NodeApi -Plan 6>&1 | Out-String)
+        Check ($planE -match 'Node:\s+v22\.\d+\.\d+ en WSL \([^)]+\) \(build\), desconocido en el servidor') 'el plan muestra la versión del servidor como desconocida'
+        Check ($planE -match 'BLOQUEANTE: No se pudo determinar la versión de Node\.js en el servidor contenedor para el usuario deploy') 'y bloquea, aun con el opt-out'
+        $err = $null
+        try { Publish-NodeApi -Apply -AutoApprove 6>$null | Out-Null } catch { $err = $_.Exception.Message }
+        Check ($err -match 'No se pudo determinar la versión de Node') "-Apply se niega ($err)"
+        Check ((Current) -eq "$r1-dirty") 'current no se movió'
+        Invoke-InContainer 'rm -rf /home/deploy/.nvm /home/deploy/.fakenode' | Out-Null
     } finally {
         Pop-Location
     }

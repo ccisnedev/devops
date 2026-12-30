@@ -9,6 +9,8 @@
 #   $2 = ENTRYPOINT   entrypoint relative path (dist/main.js, server.js)
 #   $3 = OUT_TARBALL  output .tar.gz path
 #   $4 = MODE         source (runtime.build: false, default) | build (runtime.build: true)
+#   $5 = EXPECT_NODE_MAJOR  optional: the server's Node major; the node that runs npm ci must match it,
+#                      because native modules are compiled for that node's ABI (empty = no check)
 #
 # Three stages, one function each, so a different package manager (pnpm workspaces, issue #191)
 # replaces install_and_build (and, if it needs the workspace root, prepare_tree) only:
@@ -21,13 +23,14 @@
 #
 # Exit codes: 2 bad MODE, 3 entrypoint not in the commit (source), 4 no node_modules,
 # 5 no lockfile, 6 the build did not produce the entrypoint, 7 a *.node is not ELF,
-# 8 the temp dir is not on a Linux filesystem, 10 npm ci, 11 npm run build, 12 npm ci --omit=dev.
+# 8 the temp dir is not on a Linux filesystem, 9 node missing or not EXPECT_NODE_MAJOR, 10 npm ci, 11 npm run build, 12 npm ci --omit=dev.
 set -euo pipefail
 
 SRC_TAR="${1:?missing SRC_TAR}"
 ENTRYPOINT="${2:?missing ENTRYPOINT}"
 OUT_TARBALL="${3:?missing OUT_TARBALL}"
 MODE="${4:-source}"
+EXPECT_NODE_MAJOR="${5:-}"
 
 fail() {
   local code="$1"; shift
@@ -72,6 +75,16 @@ prepare_tree() {
 # ── 2. install_and_build ─────────────────────────────────────────────────────
 install_and_build() {
   cd "$BUILD_DIR"
+  # The node that compiles the native modules is this one: check it is the server's major.
+  command -v node >/dev/null 2>&1 || fail 9 "node is not installed in the build environment."
+  local node_version node_major
+  node_version="$(node -v)"
+  node_major="${node_version#v}"; node_major="${node_major%%.*}"
+  echo "Node $node_version (build)"
+  if [ -n "$EXPECT_NODE_MAJOR" ] && [ "$node_major" != "$EXPECT_NODE_MAJOR" ]; then
+    fail 9 "the build environment runs Node $node_major ($node_version) and the server runs Node $EXPECT_NODE_MAJOR:" \
+           "      native modules compiled here would not match the server's ABI. Install Node $EXPECT_NODE_MAJOR here."
+  fi
   if [ "$MODE" = build ]; then
     echo "npm ci (with devDependencies)..."
     npm ci --include=dev --no-audit --no-fund || fail 10 "npm ci failed (exit $?)."
