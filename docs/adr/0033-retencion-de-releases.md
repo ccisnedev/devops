@@ -155,12 +155,14 @@ ni si la app escribe algo dentro de su carpeta.
 
    Con eso, cada cambio queda antes, después o cerca del arranque de un proceso:
    - por los ticks, si el cambio es de este arranque del sistema;
-   - siempre antes, si es de otro arranque: todo proceso vivo arrancó en este;
-   - por la fecha, solo si el cambio no tiene ticks (lo escribió un módulo anterior) y la hora es
-     confiable. No lo es si un cambio de este arranque tiene una fecha que no coincide con
-     `btime` + sus ticks (la hora saltó después), o si las fechas retroceden en el archivo (la
-     hora saltó hacia atrás). El orden del archivo es el orden real de los cambios;
-   - si no, no se sabe.
+   - siempre antes, si es de otro arranque (todo proceso vivo arrancó en este), o si está antes,
+     en el archivo, de un cambio de otro arranque: el orden del archivo es el orden real;
+   - si no tiene ticks (lo escribió un módulo anterior) y no hay un cambio de otro arranque
+     después de él, no se sabe. Su fecha no sirve: un salto de hora hacia adelante después de
+     escribirlo mueve `btime`, y con él el arranque calculado del proceso, pero no esa fecha, y
+     nada en el historial lo delata. Tampoco sirve compararla con `btime` para decidir que es de
+     un arranque anterior: el mismo salto (una VM guardada durante días) la deja antes de
+     `btime` aunque sea de este arranque.
 
    El proceso arrancó entre el último cambio que quedó antes y el primero que quedó después.
    Lo que no se pudo ubicar entre los dos se protege entero (sus dos lados). Si el orden no
@@ -181,9 +183,13 @@ ni si la app escribe algo dentro de su carpeta.
   arranca desde una ruta de un release viejo falla después de que se borre. Tiene que usar
   `<app>/current/...`.
 - Un cambio a menos de 2 s del arranque de un proceso protege los dos releases.
-- Con un historial escrito solo por un módulo anterior (sin ticks), un salto de hora en este
-  arranque del sistema no se puede detectar hasta el primer cambio de `current` con este módulo;
-  hasta entonces se comparan fechas, como antes. Si un kernel anterior a 5.5 cuenta el arranque
+- Un proceso que arrancó por `current/` antes del primer cambio de `current` hecho con este
+  módulo (con un historial sin ticks en este arranque del sistema) da *no se sabe*: la retención
+  no borra nada hasta que se reinicie ese proceso, o hasta que el sistema se reinicie después de
+  un cambio con ticks. Es el costo de no adivinar con fechas que pueden haber saltado.
+- La hora (que un cambio de este arranque tenga una fecha que coincide con `btime` + sus ticks,
+  y que las fechas no retrocedan) solo se usa para decidir si un proceso arrancó después de un
+  movimiento a mano de `current`, y solo si es confiable. Si un kernel anterior a 5.5 cuenta el arranque
   de los procesos sin el tiempo suspendido, la fecha de un cambio no coincide con `btime` + sus
   ticks y la hora se toma como no confiable: se protege más o no se borra, nunca de más.
 - Un módulo anterior que conviva durante la transición sigue leyendo el mismo historial: los

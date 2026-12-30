@@ -244,13 +244,15 @@ macss_iso_epoch() {
 #                  el de una VM que vuelve de un estado guardado) o va hacia atrás en el archivo.
 #                  Entonces las fechas no sirven para comparar con el arranque de un proceso.
 #   MACSS_TICKED   cuántos cambios son de este arranque y tienen ticks
+#   MACSS_LASTOB   el índice del último cambio de otro arranque (-1 si no hay): los cambios
+#                  anteriores a él en el archivo también son de antes de este arranque
 #   MACSS_HAND     1 si 'current' cambió después del último cambio del historial (apunta a otro
 #                  release, o el symlink es más nuevo): alguien lo movió a mano
 #   MACSS_SW_M     la fecha del symlink 'current'
 macss_history_load() {
     local app="$1" ts act from to who mark me e tk ob prev='' dd n cur
     MACSS_H_TO=(); MACSS_H_FROM=(); MACSS_H_E=(); MACSS_H_TK=(); MACSS_H_OB=()
-    MACSS_WALL_OK=1; MACSS_TICKED=0; MACSS_HAND=0; MACSS_SW_M=''
+    MACSS_WALL_OK=1; MACSS_TICKED=0; MACSS_HAND=0; MACSS_SW_M=''; MACSS_LASTOB=-1
     MACSS_TCK="$(getconf CLK_TCK 2>/dev/null)"
     [[ "$MACSS_TCK" =~ ^[0-9]+$ ]] && [ "$MACSS_TCK" -gt 0 ] || MACSS_TCK=100
     MACSS_BTIME="$(awk '$1 == "btime" { print $2 }' /proc/stat 2>/dev/null)"
@@ -282,6 +284,7 @@ macss_history_load() {
                 fi
             fi
         fi
+        if [ "$ob" = 1 ]; then MACSS_LASTOB=${#MACSS_H_TO[@]}; fi
         MACSS_H_TO+=("$to"); MACSS_H_FROM+=("$from"); MACSS_H_E+=("$e"); MACSS_H_TK+=("$tk"); MACSS_H_OB+=("$ob")
     done < "$app/.macss/history"
     n=${#MACSS_H_TO[@]}
@@ -298,8 +301,11 @@ macss_history_load() {
 # proceso que arrancó en <ticks> (de este arranque del sistema), uno por línea; nada si no se
 # puede saber. Necesita macss_history_load.
 #   - Cada cambio del historial quedó antes, después o cerca (2 s) del arranque del proceso: por
-#     los ticks si el cambio es de este arranque, siempre antes si es de otro arranque, y por la
-#     fecha solo si la hora no saltó (MACSS_WALL_OK); si no, no se sabe.
+#     los ticks si el cambio es de este arranque, y siempre antes si es de otro arranque o está
+#     antes, en el archivo, de un cambio de otro arranque. Un cambio sin ticks (de un módulo
+#     anterior) no se ubica por su fecha: un salto de hora hacia adelante después de escribirlo
+#     (una VM que vuelve de un estado guardado) mueve btime y no la fecha, y no hay cómo notarlo;
+#     tampoco sirve comparar su fecha con btime, por el mismo salto. Queda sin ubicar.
 #   - El proceso arrancó después del último cambio que quedó antes y antes del primero que quedó
 #     después: el release es el 'hacia' de aquel, y si hay cambios que no se pudieron ubicar entre
 #     los dos (o cerca del arranque), también los de esos cambios. Si el orden no cierra, o no hay
@@ -310,20 +316,18 @@ macss_history_load() {
 #   La fecha del symlink no decide sola: una copia con cp -a, rsync -a o tar, un touch -h o un
 #   salto de hora la dejan más vieja que el cambio real.
 macss_release_at() {
-    local T="$1" cur="$2" n i s e tk W='' mg lb=-1 fa=-1 r
+    local T="$1" cur="$2" n i s tk W='' mg lb=-1 fa=-1 r
     local -a st=() out=()
     n=${#MACSS_H_TO[@]}
     [ "$n" -gt 0 ] || return 0
     mg=$((2 * MACSS_TCK))
     if [ -n "$MACSS_BTIME" ]; then W=$((MACSS_BTIME + T / MACSS_TCK)); fi
     for ((i = 0; i < n; i++)); do
-        tk="${MACSS_H_TK[i]}"; e="${MACSS_H_E[i]}"
-        if [ "${MACSS_H_OB[i]}" = 1 ]; then
+        tk="${MACSS_H_TK[i]}"
+        if [ "${MACSS_H_OB[i]}" = 1 ] || [ "$i" -lt "$MACSS_LASTOB" ]; then
             s=b
         elif [ -n "$tk" ]; then
             if [ $((tk + mg)) -lt "$T" ]; then s=b; elif [ "$tk" -gt $((T + mg)) ]; then s=a; else s=n; fi
-        elif [ "$MACSS_WALL_OK" = 1 ] && [ -n "$e" ] && [ -n "$W" ]; then
-            if [ $((e + 2)) -lt "$W" ]; then s=b; elif [ "$e" -gt $((W + 2)) ]; then s=a; else s=n; fi
         else
             s=u
         fi

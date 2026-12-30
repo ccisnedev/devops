@@ -30,8 +30,9 @@
 #      vieja del mismo release que se borra ahora no choca con él
 #  16. la hora del servidor: el release de un proceso que arrancó por current/ sale de los ticks
 #      que el historial guarda en cada cambio, no de la fecha del symlink (cp -a, touch -h) ni de
-#      las fechas (un salto de hora hacia adelante o hacia atrás); si la hora saltó y el historial
-#      no tiene ticks, no se sabe y no se borra nada; un cambio de otro arranque es anterior
+#      las fechas (un salto de hora hacia adelante o hacia atrás). Un cambio sin ticks (de un
+#      módulo anterior) no se ubica por su fecha: si no hay un cambio de otro arranque después de
+#      él, no se sabe y no se borra nada. Un cambio de otro arranque es anterior
 #  17. un pm2 o un systemctl que ignoran SIGTERM: timeout -k los mata y el bloqueo se suelta
 #
 # Uso: bash PruneReleases.container.test.sh [ruta-a-Private/scripts]
@@ -266,14 +267,12 @@ check "13. el sondeo sigue viendo previous v5" "$(has 'PREVIOUS:v5'; echo $?)"
 
 echo "==> 14. un proceso que arrancó por current/ y después current se movió"
 reset
-ln -sfn "$A/releases/v3" "$A/current"; chown -h dep:dep "$A/current"
-printf '2026-12-07T10:00:00Z\trollback\tv6\tv3\tt@ctr\n' >> "$A/.macss/history"
+sw v6 v3 rollback
+sleep 3
 as_dep_bg "cd / && exec sh -c 'sleep 600; :' $A/current/dist/main.js"
 sleep 4
 # Dos cambios después de que arrancó: v3 deja de ser previous (v5 lo es) y solo lo protege el uso.
-ln -sfn "$A/releases/v6" "$A/current"; chown -h dep:dep "$A/current"
-printf '%s\tdeploy\tv3\tv5\tt@ctr\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$A/.macss/history"
-printf '%s\tdeploy\tv5\tv6\tt@ctr\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$A/.macss/history"
+sw v3 v5 deploy; sw v5 v6 deploy
 probe
 check "14. INUSE v3: arrancó cuando current era v3" "$(printf '%s\n' "$OUT" | grep -q '^INUSE:v3	pid [0-9]* (sh): .*current'; echo $?)"
 check "14. USAGE:ok" "$([ "$(printf '%s\n' "$OUT" | tail -n 1)" = 'USAGE:ok' ]; echo $?)"
@@ -385,6 +384,34 @@ shift_history '-1 hour'; touch -h -d '-1 hour' "$A/current"; probe
 check "16. salto de hora y cambios sin ticks: USAGE:unknown" "$(printf '%s\n' "$OUT" | tail -n 1 | grep -q '^USAGE:unknown	.*pid [0-9]*.*hora'; echo $?)"
 prune "v3" v6
 check "16. y el borrado no toca nada (código 6)" "$([ "$RC" -eq 6 ] && [ -d $A/releases/v3 ]; echo $?)"
+stop_dep
+# Un cambio sin ticks (de un módulo anterior) después del arranque, luego un salto de hora de
+# +10 min y un cambio con ticks: la fecha del cambio sin ticks parece anterior al arranque.
+reset
+ln -sfn "$A/releases/v3" "$A/current"; chown -h dep:dep "$A/current"
+printf '%s\trollback\tv6\tv3\tt@ctr\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$A/.macss/history"
+sleep 3
+as_dep_bg "cd / && exec sh -c 'sleep 600; :' $A/current/dist/main.js"
+sleep 4
+ln -sfn "$A/releases/v4" "$A/current"; chown -h dep:dep "$A/current"
+printf '%s\tdeploy\tv3\tv4\tt@ctr\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$A/.macss/history"
+sleep 1
+shift_history '-600 sec'; touch -h -d '-600 sec' "$A/current"
+sw v4 v6 deploy
+probe
+check "16. cambio sin ticks, salto de +10 min y cambio con ticks: USAGE:unknown" "$(printf '%s\n' "$OUT" | tail -n 1 | grep -q '^USAGE:unknown	.*pid [0-9]*'; echo $?)"
+prune "v3" v6
+check "16. y el borrado no toca v3 (código 6)" "$([ "$RC" -eq 6 ] && [ -d $A/releases/v3 ]; echo $?)"
+stop_dep
+# Cambios sin ticks seguidos de uno de otro arranque: también son de antes de este arranque.
+reset
+printf '%s\tdeploy\tv5\tv6\tt@ctr\t00000000-0000-4000-8000-000000000000:5\n' "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" >> "$A/.macss/history"
+touch -h -d "$(tail -n 1 $A/.macss/history | cut -f1)" "$A/current"
+as_dep_bg "cd / && exec sh -c 'sleep 600; :' $A/current/dist/main.js"
+sleep 1
+probe
+check "16. sin ticks y luego otro arranque: el proceso es del release actual" \
+    "$(printf '%s\n' "$OUT" | grep -q '^INUSE:v6	pid [0-9]* (sh): ' && [ "$(printf '%s\n' "$OUT" | tail -n 1)" = 'USAGE:ok' ]; echo $?)"
 stop_dep
 # Salto hacia atrás: el cambio a v3 se escribió antes del salto y quedó con una fecha posterior.
 reset
