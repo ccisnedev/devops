@@ -24,7 +24,10 @@ Se debe ejecutar desde la raíz del proyecto donde existen:
   - el env file    (.env por defecto; -EnvFile .env.production para producción). Se copia al
                     servidor como .env, salvo que '.env' se declare en runtime.sharedPaths
                     (ADR 0014): entonces la configuración vive en el servidor y el release la
-                    enlaza.
+                    enlaza. Con pm2 sin ecosystem el servidor lo carga con bash: un valor con
+                    espacios o caracteres de shell va entre comillas simples
+                    (CLAVE='valor con espacios'). -Plan lo marca como bloqueante y -Apply y
+                    -PushShared no suben nada; los mensajes dicen línea y clave, nunca el valor.
 
 El destino sale de MACSS_DEPLOY_SSH_ALIAS en el env file (ADR 0004) o del entorno del proceso.
 
@@ -244,6 +247,11 @@ function Publish-DartApi {
                               "Sin uno de los dos no hay destino de despliegue."
                     }
                 }
+                # El env file que bash va a cargar (issue #151): antes de compilar o subir nada.
+                if (-not $envEsShared) {
+                    Assert-EnvFileBashSafe -EnvPath $envProdPath -EnvFile $EnvFile -Cmdlet 'Publish-DartApi' `
+                        -ProcessManager $processManager -GeneratesEcosystem ([bool]($cfg.RuntimeEnv -or $cfg.Processes))
+                }
 
                 # ─── 2. SDK de Dart: compuerta antes de pedir confirmación ───
                 # Un SDK < 3.8 no compila para Linux desde este equipo: fallar aquí, antes del
@@ -403,12 +411,16 @@ function Publish-DartApi {
                         '__ENV_IN_TARBALL__'  = ($(if ($envEsShared) { '0' } else { '1' }))
                         '__CMDLET__'          = 'Publish-DartApi'
                         '__ACTOR__'           = (Get-MacssActor)
+                        '__PROCESS_MANAGER__' = $processManager
                     }
 
                     $exitCode = Invoke-RemoteScript -ScriptContent $installScript `
                                                     -User $user -IP $ip -Port $sshPort `
                                                     -KeyPath $privateKeyPath `
                                                     -ScriptPrefix "psdevops_install_dartapi_"
+                    if ($exitCode -eq 9) {
+                        throw "No se instaló: bash no puede cargar el .env del release (pm2 sin ecosystem lo carga con 'set -a; . .env'; la salida anterior dice la línea y la clave). 'current' no se movió. Corrija el archivo (en shared/, con -PushShared, si es un sharedPath) y repita."
+                    }
                     if ($exitCode -eq 75) {
                         throw "No se instaló: otra operación (despliegue o rollback) está en curso en $remoteRoot/$appName. Espere a que termine y repita."
                     }
@@ -564,6 +576,8 @@ function Publish-DartApi {
                 Write-Host "  Proceso:    $processManager" -ForegroundColor White
                 if (-not $envEsSharedPlan) {
                     Write-Host "  Puerto:     $port" -ForegroundColor White
+                    Show-EnvFileBashCheck -EnvPath $envProdPath -EnvFile $EnvFile -ProcessManager $processManager `
+                        -GeneratesEcosystem ([bool]($cfg.RuntimeEnv -or $cfg.Processes))
                 }
                 if ($apiBasePath) {
                     Write-Host "  BasePath:   $apiBasePath" -ForegroundColor White
@@ -743,6 +757,12 @@ function Publish-DartApi {
                     if ($nonEmpty.Count -eq 0) {
                         throw "El sharedPath '$p' está vacío localmente (sin archivos con contenido). No se sube."
                     }
+                }
+                # shared/.env lo carga bash en cada despliegue (issue #151): no subir uno que no carga.
+                if ('.env' -in $sharedList) {
+                    Assert-EnvFileBashSafe -EnvPath $envProdPath -EnvFile $EnvFile -Cmdlet 'Publish-DartApi -PushShared' `
+                        -Refusal 'no sube el .env' -ProcessManager $cfg.ProcessManager `
+                        -GeneratesEcosystem ([bool]($cfg.RuntimeEnv -or $cfg.Processes))
                 }
 
                 # ─── Probe remoto (read-only): crear vs reemplazar por path ───

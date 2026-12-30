@@ -63,6 +63,8 @@ CMDLET="__CMDLET__"
 case "$CMDLET" in __*__) CMDLET="Publish-NodeApi";; esac
 ACTOR="__ACTOR__"
 case "$ACTOR" in __*__) ACTOR="desconocido";; esac
+PROCESS_MANAGER="__PROCESS_MANAGER__"
+case "$PROCESS_MANAGER" in __*__) PROCESS_MANAGER="";; esac
 
 APP_DIR="$REMOTE_ROOT/$NAME"
 RELEASE_DIR="$APP_DIR/releases/$RELEASE_ID"
@@ -217,6 +219,33 @@ echo "  RELEASE escrito (sha=${GIT_SHA:-none})"
 # ─── 6. Ajustar permisos (solo en modo sudo; en rootless el deploy user ya es dueño) ───
 if [ "$USE_SUDO" = "1" ]; then
     sudo chown -R "$OWNER":"$OWNER" "$RELEASE_DIR"
+fi
+# ─── 6a. El .env que bash va a cargar (#151) ────────────
+# Con pm2 y sin ecosystem en el release, Manage-NodeProcess.sh carga el .env con
+# 'set -a; . .env'. Si bash no puede (un shared/.env que no pasó por la revisión local de
+# -Apply), se detiene aquí, antes de mover 'current': la app sigue con el release que corre.
+# Va después del chown para leerlo con los mismos permisos que Manage-NodeProcess.sh. El
+# mensaje de bash no se muestra: puede citar parte de un valor. __PROCESS_MANAGER__ (pm2 |
+# systemd) sin reemplazar: no se revisa.
+if [ "$PROCESS_MANAGER" = "pm2" ] && [ -f "$RELEASE_DIR/.env" ] \
+    && [ ! -f "$RELEASE_DIR/ecosystem.config.json" ] && [ ! -f "$RELEASE_DIR/ecosystem.config.cjs" ] \
+    && [ ! -f "$RELEASE_DIR/ecosystem.config.js" ]; then
+    set +e
+    ENV_LOAD_ERR="$( (set -e; set -a; . "$RELEASE_DIR/.env") 2>&1 >/dev/null )"
+    ENV_LOAD_RC=$?
+    set -e
+    if [ "$ENV_LOAD_RC" -ne 0 ]; then
+        ENV_BAD_LINE="$(printf '%s\n' "$ENV_LOAD_ERR" | sed -nE 's/.*: line ([0-9]+): .*/\1/p' | head -n 1)"
+        ENV_BAD_KEY=""
+        if [ -n "$ENV_BAD_LINE" ]; then
+            ENV_BAD_KEY="$(sed -n "${ENV_BAD_LINE}p" "$RELEASE_DIR/.env" | sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=.*/\2/p')"
+        fi
+        echo "ERROR: bash no puede cargar el .env del release como asignaciones CLAVE=valor (código $ENV_LOAD_RC)." >&2
+        if [ -n "$ENV_BAD_LINE" ]; then echo "  Cerca de la línea $ENV_BAD_LINE${ENV_BAD_KEY:+ ($ENV_BAD_KEY)}." >&2; fi
+        echo "  Ponga entre comillas simples los valores con espacios o caracteres de shell: CLAVE='valor con espacios'." >&2
+        echo "  No se movió 'current': la app sigue con el release que corre; $RELEASE_ID quedó sin activar." >&2
+        exit 9
+    fi
 fi
 
 # ─── 7. Mover 'current' de forma atómica ────────────────

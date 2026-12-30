@@ -199,6 +199,35 @@ elif [ "$PROCESS_MANAGER" = "pm2" ]; then
         echo "PM2 apps started from config-as-code"
     else
         # Direct path (backward compatible): a single process started imperatively.
+
+        # Carga de prueba del .env ANTES de tocar el proceso que corre (issue #151). Mas abajo se
+        # carga con 'set -a; . "$ENV_FILE"', y con 'set -e' una linea que bash no acepta como
+        # asignacion (CLAVE=dos palabras: ejecuta 'palabras', 127) terminaba el script despues de
+        # 'pm2 delete': la app quedaba caida hasta corregirlo a mano. Probarla en un subshell
+        # falla aqui, con el proceso anterior todavia en linea. -Plan y -Apply ya revisan el env
+        # file local; esto cubre shared/.env y cualquier archivo editado en el servidor.
+        # El mensaje de bash no se muestra (puede citar parte de un valor): solo linea y clave.
+        if [ -f "$ENV_FILE" ]; then
+            set +e
+            ENV_LOAD_ERR="$( (set -e; set -a; . "$ENV_FILE") 2>&1 >/dev/null )"
+            ENV_LOAD_RC=$?
+            set -e
+            if [ "$ENV_LOAD_RC" -ne 0 ]; then
+                ENV_BAD_LINE="$(printf '%s\n' "$ENV_LOAD_ERR" | sed -nE 's/.*: line ([0-9]+): .*/\1/p' | head -n 1)"
+                ENV_BAD_KEY=""
+                if [ -n "$ENV_BAD_LINE" ]; then
+                    ENV_BAD_KEY="$(sed -n "${ENV_BAD_LINE}p" "$ENV_FILE" | sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=.*/\2/p')"
+                fi
+                echo "ERROR: bash no puede cargar $ENV_FILE como asignaciones CLAVE=valor (codigo $ENV_LOAD_RC)." >&2
+                if [ -n "$ENV_BAD_LINE" ]; then
+                    echo "  Cerca de la linea $ENV_BAD_LINE${ENV_BAD_KEY:+ ($ENV_BAD_KEY)}." >&2
+                fi
+                echo "  Ponga entre comillas simples los valores con espacios o caracteres de shell: CLAVE='valor con espacios'." >&2
+                echo "  El proceso $NAME no se toco: sigue corriendo con su configuracion anterior." >&2
+                exit 1
+            fi
+        fi
+
         # Remove a previous process with the same name to force a clean start.
         if pm2 describe "$NAME" >/dev/null 2>&1; then
             echo "Removing existing PM2 process: $NAME"
