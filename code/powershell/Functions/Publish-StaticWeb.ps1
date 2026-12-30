@@ -22,6 +22,8 @@ publish.yaml y publica la carpeta `build.output` (ADR 0023).
 - -ShowReleases lista los releases del servidor y marca `current` y `previous`; -RollbackTo
   vuelve a uno de ellos sin compilar ni subir nada (ADR 0026). Cada despliegue y cada rollback
   quedan en <app>/.macss/history.
+- Con `releases.keep: N` en publish.yaml, después de un despliegue que verificó se borran los
+  releases más viejos hasta que queden N (ADR 0033). -PruneReleases hace lo mismo sin desplegar.
 
 Se ejecuta desde la carpeta del sitio, donde están:
   - publish.yaml               (puerto, build y rutas; se genera con -Init)
@@ -50,6 +52,15 @@ Release al que volver: `previous` o el nombre exacto que da -ShowReleases. Sin -
 el plan. Con -Apply valida el destino, mueve `current`, verifica lo servido y, si la verificación
 falla, vuelve al release en que estaba.
 
+.PARAMETER PruneReleases
+Borra los releases viejos sin desplegar, con las reglas de releases.keep (ADR 0033): nunca
+current, previous ni uno que use un proceso. Sin -Apply solo muestra qué borraría y cuánto
+libera. No compila, no sube nada ni mira el árbol git.
+
+.PARAMETER Keep
+Con -PruneReleases: cuántos releases conservar (mínimo 2), en lugar del releases.keep de
+publish.yaml.
+
 .PARAMETER AllowDirty
 Publica aunque el árbol tenga cambios sin commitear. La release se marca -dirty.
 
@@ -73,6 +84,12 @@ Publish-StaticWeb -EnvFile .env.production -RollbackTo previous -Plan
 
 .EXAMPLE
 Publish-StaticWeb -EnvFile .env.production -RollbackTo v1.2.3+abc1234 -Apply
+
+.EXAMPLE
+Publish-StaticWeb -EnvFile .env.production -PruneReleases
+
+.EXAMPLE
+Publish-StaticWeb -EnvFile .env.production -PruneReleases -Keep 3 -Apply
 #>
 function Publish-StaticWeb {
 
@@ -86,12 +103,16 @@ function Publish-StaticWeb {
             HelpMessage = "Dry-run: show what -Apply would do, without making changes")]
         [Parameter(ParameterSetName = 'RollbackPlan',
             HelpMessage = "Show the rollback plan without making changes (the default for -RollbackTo)")]
+        [Parameter(ParameterSetName = 'PrunePlan',
+            HelpMessage = "Show which releases would be deleted, without deleting (the default for -PruneReleases)")]
         [switch]$Plan,
 
         [Parameter(Mandatory, ParameterSetName = 'Apply',
             HelpMessage = "Build, upload, install and verify the site")]
         [Parameter(Mandatory, ParameterSetName = 'RollbackApply',
             HelpMessage = "Move 'current' to the release, verify it and revert if it fails")]
+        [Parameter(Mandatory, ParameterSetName = 'PruneApply',
+            HelpMessage = "Delete the old releases shown by the plan")]
         [switch]$Apply,
 
         [Parameter(Mandatory, ParameterSetName = 'ShowReleases',
@@ -104,9 +125,24 @@ function Publish-StaticWeb {
             HelpMessage = "Release to go back to: 'previous' or the exact name shown by -ShowReleases")]
         [string]$RollbackTo,
 
+        [Parameter(Mandatory, ParameterSetName = 'PrunePlan',
+            HelpMessage = "Delete old releases without deploying, with the releases.keep rules (ADR 0033)")]
+        [Parameter(Mandatory, ParameterSetName = 'PruneApply',
+            HelpMessage = "Delete old releases without deploying, with the releases.keep rules (ADR 0033)")]
+        [switch]$PruneReleases,
+
+        [Parameter(ParameterSetName = 'PrunePlan',
+            HelpMessage = "Releases to keep (minimum 2), instead of releases.keep in publish.yaml")]
+        [Parameter(ParameterSetName = 'PruneApply',
+            HelpMessage = "Releases to keep (minimum 2), instead of releases.keep in publish.yaml")]
+        [ValidateRange(2, [int]::MaxValue)]
+        [int]$Keep,
+
         [Parameter(ParameterSetName = 'Apply',
             HelpMessage = "Skip the confirmation prompt for unattended/CI use (ADR 0002)")]
         [Parameter(ParameterSetName = 'RollbackApply',
+            HelpMessage = "Skip the confirmation prompt for unattended/CI use (ADR 0002)")]
+        [Parameter(ParameterSetName = 'PruneApply',
             HelpMessage = "Skip the confirmation prompt for unattended/CI use (ADR 0002)")]
         [switch]$AutoApprove,
 
@@ -127,6 +163,10 @@ function Publish-StaticWeb {
         [Parameter(ParameterSetName = 'RollbackPlan',
             HelpMessage = "Env file selecting the environment (default .env)")]
         [Parameter(ParameterSetName = 'RollbackApply',
+            HelpMessage = "Env file selecting the environment (default .env)")]
+        [Parameter(ParameterSetName = 'PrunePlan',
+            HelpMessage = "Env file selecting the environment (default .env)")]
+        [Parameter(ParameterSetName = 'PruneApply',
             HelpMessage = "Env file selecting the environment (default .env)")]
         [string]$EnvFile = '.env'
     )
@@ -199,11 +239,23 @@ function Publish-StaticWeb {
         $server = Resolve-DeployTargetFromEnv -ProjectRoot $cwd -EnvFile $EnvFile `
                       -LegacyServer $publishConfig.server -Cmdlet 'Publish-StaticWeb'
 
+        # releases.keep (ADR 0033); -Keep lo reemplaza en -PruneReleases.
+        $retention = if ($PSBoundParameters.ContainsKey('Keep')) { $Keep } else { Resolve-ReleaseRetention -PublishConfig $publishConfig }
+
         # ─── -ShowReleases y -RollbackTo (ADR 0026): no compilan ni miran el árbol git ─
         if ($PSCmdlet.ParameterSetName -in 'ShowReleases', 'RollbackPlan', 'RollbackApply') {
             return Invoke-StaticWebReleaseCommand -Mode $PSCmdlet.ParameterSetName -Config $config `
                 -Server $server -EnvFile $EnvFile -RollbackTo $RollbackTo -AutoApprove:$AutoApprove `
-                -ProjectRoot $cwd
+                -ProjectRoot $cwd -Keep $retention
+        }
+
+        # ─── -PruneReleases (ADR 0033): solo borra releases viejos ─
+        if ($PSCmdlet.ParameterSetName -in 'PrunePlan', 'PruneApply') {
+            $pruneTarget = New-StaticWebPruneTarget -Config $config -Server $server -Ssh (Read-SSHConfig -HostAlias $server) -EnvFile $EnvFile
+            $pruneResult = Invoke-ReleasePruneCommand -Mode $PSCmdlet.ParameterSetName -Target $pruneTarget -Keep $retention `
+                -ProjectRoot $cwd -KeepFromParameter:($PSBoundParameters.ContainsKey('Keep')) -AutoApprove:$AutoApprove
+            if ($PSCmdlet.ParameterSetName -eq 'PruneApply') { return $pruneResult }
+            return
         }
 
         $envPath = if ([System.IO.Path]::IsPathRooted($EnvFile)) { $EnvFile } else { Join-Path $cwd $EnvFile }
@@ -225,6 +277,8 @@ function Publish-StaticWeb {
         $deployPlan = Get-StaticWebPlan -Config $config -Identity $identity -Server $server `
             -User $ssh.User -IP $ssh.HostName -SshPort $ssh.Port -PrivateKeyPath $ssh.IdentityFile `
             -RemoteWebRoot $remoteWebRoot -BuildEnv $buildEnv
+        $pruneTarget = New-StaticWebPruneTarget -Config $config -Server $server -Ssh $ssh -EnvFile $EnvFile
+        Add-ReleasePrunePlanSection -Plan $deployPlan -Target $pruneTarget -Keep $retention -Release $release
 
         if (-not $isApply) {
             Write-Host "  Modo: SOLO REPORTE (no se realizarán cambios)" -ForegroundColor Yellow
@@ -315,6 +369,9 @@ function Publish-StaticWeb {
                            "Revise el 'root' del site de nginx y el symlink 'current'.")
                 }
             }
+
+            # Solo después de verificar; un fallo aquí es un aviso, no tira el despliegue (ADR 0033).
+            Invoke-PostDeployPrune -Target $pruneTarget -Keep $retention -Release $release | Out-Null
 
             Write-Host ""
             Write-Host "  Publicado: $($config.Name) $release" -ForegroundColor Green

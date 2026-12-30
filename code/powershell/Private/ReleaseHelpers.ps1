@@ -99,6 +99,14 @@ function ConvertFrom-ReleaseListOutput {
             [datetime]::TryParse($f[1], [Globalization.CultureInfo]::InvariantCulture,
                 [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal,
                 [ref]$deployed) | Out-Null
+            # La séptima columna (la última vez que fue current, ADR 0033) no viene de un servidor
+            # sondeado con un List-Releases.sh anterior.
+            $active = [datetime]::MinValue
+            if ($f.Count -ge 7 -and $f[6]) {
+                [datetime]::TryParse($f[6], [Globalization.CultureInfo]::InvariantCulture,
+                    [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal,
+                    [ref]$active) | Out-Null
+            }
             $releases.Add([pscustomobject]@{
                 Release        = $f[0]
                 DeployedAtUtc  = $deployed
@@ -108,6 +116,7 @@ function ConvertFrom-ReleaseListOutput {
                 Problem        = if ($f[5] -eq 'ok') { '' } else { $f[5] }
                 Dirty          = $f[0] -match '-dirty$'
                 Details        = @{}
+                LastActiveUtc  = $active
             })
         }
         elseif ($l -match '^DETAIL:([^\t]+)\t([^\t]+)\t?(.*)$') {
@@ -239,7 +248,10 @@ function Get-ReleaseListLines {
         [Parameter(Mandatory)][string]$Cmdlet,
         [Parameter(Mandatory)][string]$Name,
         [Parameter(Mandatory)][string]$Server,
-        [Parameter(Mandatory)][string]$EnvFile
+        [Parameter(Mandatory)][string]$EnvFile,
+        # La selección de la retención (Select-ReleasesToPrune), para marcar lo que borraría
+        # -PruneReleases. Sin ella, el listado de siempre.
+        $Prune = $null
     )
 
     $out = [System.Collections.Generic.List[object]]::new()
@@ -265,7 +277,14 @@ function Get-ReleaseListLines {
         if ($List.Previous -and $r.Release -ceq $List.Previous) { $marks += '← previous' }
         if ($r.Problem) { $marks += "incompleto ($($r.Problem))" }
         if ($r.Dirty) { $marks += 'dirty' }
-        $level = if ($r.Problem) { 'warn' } elseif ($r.Release -ceq $List.Current) { 'ok' } else { 'info' }
+        $pruned = $Prune -and @($Prune.Delete.Release) -ccontains $r.Release
+        if ($pruned) { $marks += 'se borra con -PruneReleases' }
+        if ($Prune -and -not $pruned) {
+            $use = @($Prune.Retained | Where-Object { $_.Release -ceq $r.Release } | ForEach-Object { $_.Reasons } |
+                Where-Object { $_ -like 'en uso:*' })
+            if ($use.Count -gt 0) { $marks += 'en uso' }
+        }
+        $level = if ($r.Problem -or $pruned) { 'warn' } elseif ($r.Release -ceq $List.Current) { 'ok' } else { 'info' }
         Add ("{0,-$width}{1,-20}{2,-9}{3}" -f $r.Release, $when, (Format-ReleaseSize $r.SizeKB), ($marks -join ', ')) $level
     }
 
@@ -285,6 +304,14 @@ function Get-ReleaseListLines {
     if (@($List.Releases | Where-Object { $_.DeployedSource -eq 'mtime' }).Count -gt 0) {
         Add '* fecha de la carpeta: el release es anterior al historial y la fecha puede no ser la del despliegue.' 'muted'
     }
+    # Carpetas releases/.prune-* de un borrado de la retención (ADR 0033): no son releases.
+    foreach ($raw in @($List.Raw)) {
+        if ("$raw".TrimEnd("`r") -match '^STALE:([^\t]+)\t(\d*)\t(alive|dead)$') {
+            $state = if ($Matches[3] -eq 'alive') { 'se está borrando' } else {
+                "un borrado que no terminó; lo barre la próxima retención o $Cmdlet -PruneReleases" }
+            Add "a medio borrar: $($Matches[1]) ($(Format-ReleaseSize ([long]"0$($Matches[2])")), $state)" 'warn'
+        }
+    }
 
     Add ''
     $envArg = Format-PowerShellArgument $EnvFile
@@ -295,6 +322,19 @@ function Get-ReleaseListLines {
     Add 'Para volver a un release concreto:'
     Add "  $Cmdlet -EnvFile $envArg -RollbackTo <release> -Plan"
     Add 'Revise el plan y repita con -Apply para hacerlo.' 'muted'
+
+    if ($Prune) {
+        Add ''
+        if ($Prune.Blocked) {
+            Add "Retención (releases.keep: $($Prune.Keep)): no se borraría ninguno: $($Prune.Blocked)." 'warn'
+        } elseif (@($Prune.Delete).Count -eq 0) {
+            Add "Retención (releases.keep: $($Prune.Keep)): no sobra ningún release." 'muted'
+        } else {
+            Add ("Retención (releases.keep: $($Prune.Keep)): sobran $(@($Prune.Delete).Count) release(s), " +
+                "$(Format-ReleaseSize $Prune.FreedKB). Para ver el plan del borrado:")
+            Add "  $Cmdlet -EnvFile $envArg -PruneReleases"
+        }
+    }
 
     return $out.ToArray()
 }
@@ -439,14 +479,20 @@ function Invoke-ReleaseCommand {
         [Parameter(Mandatory)][scriptblock]$AfterSwitch,
         [scriptblock]$AfterRevert,
         [scriptblock]$ManualRestart,
-        $Context
+        $Context,
+        [int]$Keep = 0,
+        [string]$Unit = ''
     )
 
     $sshArgs = @{ User = $Ssh.User; IP = $Ssh.HostName; Port = $Ssh.Port; KeyPath = $Ssh.IdentityFile }
     $prefix = $Kind.ToLowerInvariant()
 
-    $listScript = Get-ReleaseScript -ScriptName 'List-Releases.sh' -Kind $Kind `
-        -Placeholders (@{ '__APP_DIR__' = $AppDir } + $CheckPlaceholders)
+    # Con releases.keep, -ShowReleases marca lo que borraría -PruneReleases (ADR 0033): el sondeo
+    # también mira qué releases están en uso.
+    $listPlaceholders = @{ '__APP_DIR__' = $AppDir } + $CheckPlaceholders
+    $withPrune = $Mode -eq 'ShowReleases' -and $Keep -ge 2
+    if ($withPrune) { $listPlaceholders['__USAGE__'] = '1'; $listPlaceholders['__UNIT__'] = $Unit }
+    $listScript = Get-ReleaseScript -ScriptName 'List-Releases.sh' -Kind $Kind -Placeholders $listPlaceholders
     $lines = Invoke-RemoteScriptCapture -ScriptContent $listScript @sshArgs -ScriptPrefix "psdevops_list_${prefix}_"
     $list = ConvertFrom-ReleaseListOutput -Lines $lines
 
@@ -454,7 +500,10 @@ function Invoke-ReleaseCommand {
         if (-not $list.Reachable) {
             throw "El servidor '$Server' no respondió al sondeo de releases:`n  $((@($lines) | Select-Object -Last 5) -join "`n  ")"
         }
-        Show-ReleaseList -Lines (Get-ReleaseListLines -List $list -Cmdlet $Cmdlet -Name $Name -Server $Server -EnvFile $EnvFile)
+        $prune = if ($withPrune) {
+            Select-ReleasesToPrune -List $list -Keep $Keep -Usage (ConvertFrom-ReleaseUsageOutput -Lines $lines)
+        } else { $null }
+        Show-ReleaseList -Lines (Get-ReleaseListLines -List $list -Cmdlet $Cmdlet -Name $Name -Server $Server -EnvFile $EnvFile -Prune $prune)
         return
     }
 

@@ -632,7 +632,9 @@ function Invoke-NodeApiReleaseCommand {
         [Parameter(Mandatory)][string]$ProjectRoot,
         [Parameter(Mandatory)][string]$EnvFile,
         [string]$RollbackTo = '',
-        [switch]$AutoApprove
+        [switch]$AutoApprove,
+        # releases.keep (ADR 0033): con él, -ShowReleases marca lo que borraría -PruneReleases.
+        [int]$Keep = 0
     )
 
     $cfg = Resolve-NodeApiReleaseConfig -ProjectRoot $ProjectRoot
@@ -661,6 +663,7 @@ function Invoke-NodeApiReleaseCommand {
         -AppDir $appDir -Kind 'NodeApi' -CheckPlaceholders @{ '__ENTRYPOINT__' = $cfg.Entrypoint; '__ECOSYSTEM_ROLLBACK_TO__' = $ecoTarget } `
         -SwitchPlaceholders @{ '__USE_SUDO__' = $(if ($cfg.UseSudo) { '1' } else { '0' }) } `
         -EnvFile $EnvFile -ProjectRoot $ProjectRoot -RollbackTo $RollbackTo -AutoApprove:$AutoApprove -Context $context `
+        -Keep $Keep -Unit $(if ($cfg.ProcessManager -eq 'systemd') { $cfg.Name } else { '' }) `
         -PlanDetails {
             param($List, $Target, $Ctx)
             Get-NodeApiRollbackDetails -List $List -Target $Target -Config $Ctx.Config
