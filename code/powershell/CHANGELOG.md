@@ -8,6 +8,24 @@ Después de 10.9.2, las entradas las genera Release Please a partir de los títu
 (Conventional Commits, en inglés), y la versión la sube su PR de release (ADR 0030). Las entradas
 de 10.9.2 y anteriores se escribieron a mano y quedan como estaban.
 
+## [11.0.0](https://github.com/ccisnedev/devops/compare/macss-devops-v10.10.0...macss-devops-v11.0.0) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **nodeapi:** with processManager pm2, a hand-written ecosystem.config.json/.cjs/.js whose apps do not declare an absolute cwd equal to or inside /opt/app/<app>/current, or whose script resolves inside releases/, no longer deploys, and a generated ecosystem whose process declares an absolute cwd outside current is rejected. A rollback to such a release is blocked in the plan. Fix: add cwd: '/opt/app/<app>/current' to every app (with a relative script), or declare runtime.processes in publish.yaml and let the module generate ecosystem.config.json. See docs/migracion-11.0.0.md.
+
+### Features
+
+* **publish:** prune old releases with releases.keep ([#218](https://github.com/ccisnedev/devops/issues/218)) ([0089299](https://github.com/ccisnedev/devops/commit/00892990cc67506ae4adf5bd4d5317036e2c62cf))
+
+
+### Bug Fixes
+
+* **nodeapi:** build in a temporary Linux copy of the commit, never in the project folder ([#194](https://github.com/ccisnedev/devops/issues/194)) ([782b60b](https://github.com/ccisnedev/devops/commit/782b60be04ed7cf18d4369fd93a9442ee4b258a5))
+* **nodeapi:** refuse to deploy a pm2 ecosystem whose apps do not declare cwd in current ([#216](https://github.com/ccisnedev/devops/issues/216)) ([034190c](https://github.com/ccisnedev/devops/commit/034190cec24714b222064fd553227844eb21fce1)), refs [#148](https://github.com/ccisnedev/devops/issues/148)
+* **pm2:** check that bash can load the env file before uploading it or deleting the process ([#215](https://github.com/ccisnedev/devops/issues/215)) ([e150ea4](https://github.com/ccisnedev/devops/commit/e150ea46164efa3ffd46bc884dabd059d9dcdb7c))
+
 ## [10.10.0](https://github.com/ccisnedev/devops/compare/macss-devops-v10.9.2...macss-devops-v10.10.0) (2026-12-30)
 
 
