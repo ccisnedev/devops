@@ -44,7 +44,7 @@ PSDevOps/
 
 | Cmdlet | Descripción | Documentación |
 |--------|-------------|---------------|
-| `Invoke-FlutterBuild` | Build de aplicaciones Flutter | `Get-Help Invoke-FlutterBuild` |
+| `Invoke-FlutterBuild` | Compilar una app Flutter y dejar el resultado en `release/`: APK (`-Apk`, por omisión), App Bundle para Google Play con la firma comprobada (`-AppBundle`), web (`-Web`) o Windows (`-Windows`), con el env file del ambiente (`-EnvFile .env.uat`) | `Get-Help Invoke-FlutterBuild` |
 | `Invoke-DartBuild` | Compilar un CLI Dart a un ejecutable de un solo archivo, uno por ambiente (`-EnvFile .env.uat` → `release/ma-uat.exe`) | [Docs](code/powershell/Resources/Invoke-DartBuild/README.md) |
 | `New-FlutterFlavorAssets` | Ícono (clásico y adaptativo), nombre y lista de ambientes de cada flavor, desde `flavors.json` | `Get-Help New-FlutterFlavorAssets` |
 | `Invoke-SqlPackage` | Gestión declarativa de BD SQL Server | `Get-Help Invoke-SqlPackage` |

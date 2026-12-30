@@ -59,8 +59,18 @@ PLAY_RELEASE_NOTES_DIR=store/release-notes
 `internal`. `-Plan` lista las pistas con el nombre que da la API para la app: ese es el valor que
 va en `PLAY_TRACK`. Si no coincide con ninguna, el cmdlet se detiene antes de subir y las muestra.
 
-Si el mismo env file se usa con `Invoke-FlutterBuild`, estas claves llegan a la app como
-dart-defines, porque solo se excluyen las `MACSS_*` (ADR 0018). No son secretos.
+## Compilar el paquete
+
+`Invoke-FlutterBuild -AppBundle` compila el bundle, comprueba que no esté firmado con la clave de
+debug, lo deja en `release/` y devuelve su ruta (ADR 0032):
+
+```powershell
+$aab = Invoke-FlutterBuild -AppBundle -EnvFile .env.production
+Publish-AppGoogle -Plan -EnvFile .env.production -Bundle $aab
+```
+
+Al compilar con el mismo env file, las claves de Google Play llegan a la app como dart-defines,
+porque solo se excluyen las `MACSS_*` (ADR 0018). No son secretos.
 
 ## Notas de la versión
 
@@ -132,13 +142,14 @@ steps:
     with:
       workload_identity_provider: ${{ vars.WORKLOAD_IDENTITY_PROVIDER }}
   - uses: google-github-actions/setup-gcloud@v2
-  # ... compilar y firmar dist/app-release.aab ...
+  # ... instalar Java y Flutter, y dejar la clave de subida en android/key.properties ...
   - name: google-play
     shell: pwsh
     working-directory: code/app
     run: |
       Import-Module macss-devops -Force
-      Publish-AppGoogle -Apply -EnvFile .env.production -Bundle dist/app-release.aab -AutoApprove
+      $aab = Invoke-FlutterBuild -AppBundle -EnvFile .env.production
+      Publish-AppGoogle -Apply -EnvFile .env.production -Bundle $aab -AutoApprove
 ```
 
 El env file llega como secreto del environment (ADR 0015).
