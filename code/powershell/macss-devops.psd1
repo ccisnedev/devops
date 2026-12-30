@@ -1,6 +1,6 @@
 @{
     RootModule = 'macss-devops.psm1'
-    ModuleVersion = '10.9.2'
+    ModuleVersion = '10.9.2' # x-release-please-version
     GUID = 'fc00a549-8aa9-4b58-b4f8-6e1e5d39e22a'
     Author = 'ccisne.dev'
     CompanyName = 'ccisne.dev'

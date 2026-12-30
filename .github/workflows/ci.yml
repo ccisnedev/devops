@@ -3,6 +3,11 @@ name: CI
 # Verifica cada PR antes de fusionarla (issue #69). Sin filtro de rutas:
 # una comprobación obligatoria debe reportar siempre, también en PR de solo
 # documentación.
+#
+# La versión no se sube en las PR: la sube Release Please en su PR de release (ADR 0030). La
+# prueba ReleaseVersionParity.Tests.ps1, dentro de Pester, rechaza la PR que edite ModuleVersion a
+# mano o borre la marca x-release-please-version. Este workflow también corre en la PR de release,
+# porque Release Please la abre con RELEASE_PLEASE_TOKEN y no con GITHUB_TOKEN.
 on:
   pull_request:
     branches:
@@ -22,37 +27,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: Require version bump for code/powershell changes
-        run: |
-          $base = 'origin/${{ github.base_ref }}'
-          $changed = git diff --name-only "$base...HEAD" -- code/powershell
-          if ($LASTEXITCODE -ne 0) { throw "No se pudo comparar con $base." }
-          if (-not $changed) {
-              Write-Host 'La PR no toca code/powershell. No se exige subir la versión.'
-              exit 0
-          }
-
-          $manifestPath = Join-Path $PWD 'code/powershell/macss-devops.psd1'
-          $currentVersion = [version](Import-PowerShellDataFile $manifestPath).ModuleVersion
-
-          $baseManifestRaw = git show "${base}:code/powershell/macss-devops.psd1" 2>$null
-          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($baseManifestRaw)) {
-              Write-Host 'No hay manifiesto en la rama base. No se valida la versión.'
-              exit 0
-          }
-
-          $baseManifestPath = Join-Path $env:RUNNER_TEMP 'base-macss-devops.psd1'
-          Set-Content -Path $baseManifestPath -Value $baseManifestRaw -Encoding UTF8
-          $baseVersion = [version](Import-PowerShellDataFile $baseManifestPath).ModuleVersion
-
-          if ($currentVersion -le $baseVersion) {
-              throw "La PR cambia code/powershell pero no sube ModuleVersion. Base: $baseVersion PR: $currentVersion"
-          }
-
-          Write-Host "Versión validada. Base: $baseVersion PR: $currentVersion"
 
       - name: Install test dependencies
         run: |

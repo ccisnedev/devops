@@ -1,0 +1,65 @@
+# Releases de macss-devops (ADR 0030).
+#
+# En cada push a main, Release Please actualiza una sola PR de release con la próxima versión y el
+# CHANGELOG, calculados desde los títulos Conventional Commits de las PR fusionadas que tocan
+# code/powershell. Fusionar una PR de funcionalidad no publica nada.
+#
+# Fusionar la PR de release crea la etiqueta macss-devops-v<versión> y el release de GitHub, y el job
+# publish publica esa versión en PSGallery leyendo los outputs de Release Please. Ningún push de
+# etiqueta dispara nada.
+#
+# Token: RELEASE_PLEASE_TOKEN, un token fine-grained con Contents y Pull requests en escritura. Con
+# GITHUB_TOKEN, GitHub no corre CI en la PR de release que abre (los checks requeridos nunca
+# reportan), y en este repositorio Actions tampoco puede crear PR. Por eso no hay alternativa: si
+# falta el secreto, el job falla con un mensaje que lo dice.
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: release-please
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.rp.outputs['code/powershell--release_created'] }}
+      version: ${{ steps.rp.outputs['code/powershell--version'] }}
+    steps:
+      - name: Require RELEASE_PLEASE_TOKEN
+        env:
+          RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: |
+          if [ -z "$RELEASE_PLEASE_TOKEN" ]; then
+            echo "::error::Falta el secreto RELEASE_PLEASE_TOKEN (ADR 0030). Sin él no se abre la PR de release ni corre su CI."
+            exit 1
+          fi
+
+      - uses: googleapis/release-please-action@v5
+        id: rp
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  publish:
+    name: publish
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/publish-macss-devops.yml
+    with:
+      version: ${{ needs.release-please.outputs.version }}
+    secrets: inherit
