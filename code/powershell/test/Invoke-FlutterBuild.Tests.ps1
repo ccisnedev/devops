@@ -183,3 +183,162 @@ Describe 'Invoke-FlutterBuild — contrato .env.example' {
         $script:calls | Should -HaveCount 1
     }
 }
+
+# ADR 0032: el App Bundle se comprueba en el archivo generado, antes de llegar a release/.
+Describe 'Invoke-FlutterBuild -AppBundle' {
+    BeforeEach {
+        $script:calls = [System.Collections.Generic.List[object]]::new()
+        $script:subject = 'CN=Upload, O=Example'
+        $script:flutterExit = 0
+        $script:proj = New-FlutterProject
+        Push-Location $script:proj
+
+        Mock -ModuleName macss-devops flutter {
+            $argList = @($args)
+            $defineArg = $argList | Where-Object { "$_" -like '--dart-define-from-file=*' }
+            $json = if ($defineArg) { Get-Content ("$defineArg" -replace '^--dart-define-from-file=', '') -Raw | ConvertFrom-Json } else { $null }
+            $script:calls.Add([pscustomobject]@{ Args = $argList; Defines = $json })
+            'Running Gradle task...'
+            $global:LASTEXITCODE = $script:flutterExit
+            if ($script:flutterExit -ne 0) { return }
+
+            $flavorIdx = [array]::IndexOf($argList, '--flavor')
+            $flavor = if ($flavorIdx -ge 0) { $argList[$flavorIdx + 1] } else { '' }
+            $dash = if ($flavor) { "-$flavor" } else { '' }
+            $file = switch ($argList[1]) {
+                'apk'       { "build/app/outputs/flutter-apk/app$dash-release.apk" }
+                'appbundle' { "build/app/outputs/bundle/${flavor}Release/app$dash-release.aab" }
+                'web'       { 'build/web/main.dart.js' }
+            }
+            New-Item -ItemType Directory -Path (Split-Path $file) -Force | Out-Null
+            Set-Content -Path $file -Value "build $($script:calls.Count)"
+        }
+        Mock -ModuleName macss-devops Resolve-Keytool { 'keytool' }
+        Mock -ModuleName macss-devops Get-JarSignerSubject { $script:subject }
+        Mock -ModuleName macss-devops New-Object { throw 'sin GUI' } -ParameterFilter { $ComObject }
+    }
+
+    AfterEach { Pop-Location }
+
+    It 'sin flavor: compila solo el bundle, con los flags del APK, y lo deja en release/' {
+        Invoke-FlutterBuild -AppBundle 6>$null | Out-Null
+        $script:calls | Should -HaveCount 1
+        $script:calls[0].Args -join ' ' |
+            Should -Be 'build appbundle --release --obfuscate --split-debug-info=build/debug_info/'
+        Test-Path 'release/app_demoapp_v1.2.3.aab' | Should -BeTrue
+    }
+
+    It 'con -EnvFile pasa defines y flavor, y el nombre lleva el flavor' {
+        Set-Content -Path '.env.uat' -Encoding UTF8 -Value @(
+            'APP_ENV=uat', 'MACSS_FLUTTER_FLAVOR=uat', 'MACSS_DEPLOY_SSH_ALIAS=uat')
+        Invoke-FlutterBuild -AppBundle -EnvFile .env.uat 6>$null | Out-Null
+        $call = $script:calls[0]
+        $call.Args[[array]::IndexOf($call.Args, '--flavor') + 1] | Should -Be 'uat'
+        $call.Defines.APP_ENV | Should -Be 'uat'
+        $call.Defines.MACSS_FLUTTER_FLAVOR | Should -Be 'uat'
+        $call.Defines.PSObject.Properties.Name | Should -Not -Contain 'MACSS_DEPLOY_SSH_ALIAS'
+        Test-Path 'release/app_demoapp_v1.2.3_uat.aab' | Should -BeTrue
+    }
+
+    It 'devuelve solo la ruta absoluta del bundle, sin la salida de flutter' {
+        $result = @(Invoke-FlutterBuild -AppBundle 6>$null)
+        $result | Should -HaveCount 1
+        $result[0] | Should -BeOfType [string]
+        $result[0] | Should -Be (Get-Item 'release/app_demoapp_v1.2.3.aab').FullName
+    }
+
+    It 'reemplaza el bundle anterior' {
+        Invoke-FlutterBuild -AppBundle 6>$null | Out-Null
+        Invoke-FlutterBuild -AppBundle 6>$null | Out-Null
+        Get-Content 'release/app_demoapp_v1.2.3.aab' | Should -Be 'build 2'
+    }
+
+    It 'si flutter falla, falla y no queda el bundle anterior en release/' {
+        Invoke-FlutterBuild -AppBundle 6>$null | Out-Null
+        $script:flutterExit = 1
+        { Invoke-FlutterBuild -AppBundle 6>$null } | Should -Throw '*flutter build appbundle*'
+        @(Get-ChildItem release -Filter *.aab) | Should -HaveCount 0
+    }
+
+    It 'si falla otra plataforma antes, tampoco queda el bundle anterior' {
+        Invoke-FlutterBuild -AppBundle 6>$null | Out-Null
+        $script:flutterExit = 1
+        { Invoke-FlutterBuild -Apk -AppBundle 6>$null } | Should -Throw '*flutter build apk*'
+        @(Get-ChildItem release -Filter *.aab) | Should -HaveCount 0
+    }
+
+    It 'no toma un bundle viejo de build/ si el build nuevo dejo otro' {
+        # Con default-flavor en pubspec.yaml y sin MACSS_FLUTTER_FLAVOR, el build deja el de dev.
+        New-Item -ItemType Directory -Path 'build/app/outputs/bundle/release' -Force | Out-Null
+        Set-Content -Path 'build/app/outputs/bundle/release/app-release.aab' -Value 'viejo'
+        Mock -ModuleName macss-devops flutter {
+            New-Item -ItemType Directory -Path 'build/app/outputs/bundle/devRelease' -Force | Out-Null
+            Set-Content -Path 'build/app/outputs/bundle/devRelease/app-dev-release.aab' -Value 'dev'
+            $global:LASTEXITCODE = 0
+        }
+        { Invoke-FlutterBuild -AppBundle 6>$null } | Should -Throw '*app-dev-release.aab*declare MACSS_FLUTTER_FLAVOR*'
+        @(Get-ChildItem release -Filter *.aab) | Should -HaveCount 0
+    }
+
+    It 'con .env.example y sin -EnvFile falla antes de compilar' {
+        Set-Content -Path '.env.example' -Encoding UTF8 -Value 'API_URL='
+        { Invoke-FlutterBuild -AppBundle 6>$null } | Should -Throw '*API_URL*-EnvFile*'
+        $script:calls | Should -HaveCount 0
+    }
+
+    It 'firmado con el certificado de debug: falla y no deja nada en release/' {
+        $script:subject = 'C=US, O=Android, CN=Android Debug'
+        { Invoke-FlutterBuild -AppBundle 6>$null } | Should -Throw '*android/key.properties*'
+        @(Get-ChildItem release -Filter *.aab) | Should -HaveCount 0
+    }
+
+    It 'con -AllowDebugSigning acepta el de debug y avisa' {
+        $script:subject = 'C=US, O=Android, CN=Android Debug'
+        Invoke-FlutterBuild -AppBundle -AllowDebugSigning -WarningVariable w -WarningAction SilentlyContinue 6>$null | Out-Null
+        Test-Path 'release/app_demoapp_v1.2.3.aab' | Should -BeTrue
+        "$w" | Should -BeLike '*debug*'
+    }
+
+    It 'sin firma: falla y no deja nada en release/' {
+        Mock -ModuleName macss-devops Get-JarSignerSubject { }
+        { Invoke-FlutterBuild -AppBundle 6>$null } | Should -Throw '*no tiene firma*'
+        @(Get-ChildItem release -Filter *.aab) | Should -HaveCount 0
+    }
+
+    It 'sin keytool falla antes de compilar' {
+        Mock -ModuleName macss-devops Resolve-Keytool { throw 'No se encontro keytool' }
+        { Invoke-FlutterBuild -AppBundle 6>$null } | Should -Throw '*keytool*'
+        $script:calls | Should -HaveCount 0
+    }
+
+    It 'se combina con las otras plataformas; -SplitPerAbi solo llega al APK' {
+        Set-Content -Path '.env.uat' -Value @('APP_ENV=uat', 'MACSS_FLUTTER_FLAVOR=uat') -Encoding UTF8
+        Mock -ModuleName macss-devops Resolve-FlutterApkOutput { 'build/app/outputs/flutter-apk/app-uat-release.apk' }
+        $result = @(Invoke-FlutterBuild -Apk -SplitPerAbi -AppBundle -Web -EnvFile .env.uat 6>$null)
+        @($script:calls | ForEach-Object { $_.Args[1] }) | Should -Be @('apk', 'appbundle', 'web')
+        $script:calls[0].Args | Should -Contain '--split-per-abi'
+        $script:calls[1].Args | Should -Not -Contain '--split-per-abi'
+        $script:calls[2].Args | Should -Not -Contain '--flavor'
+        Test-Path 'release/app_demoapp_v1.2.3_uat.apk' | Should -BeTrue
+        Test-Path 'release/app_demoapp_v1.2.3_web' | Should -BeTrue
+        $result[-1] | Should -Be (Get-Item 'release/app_demoapp_v1.2.3_uat.aab').FullName
+    }
+
+    It '-SplitPerAbi sin -Apk se ignora con un aviso' {
+        Invoke-FlutterBuild -AppBundle -SplitPerAbi -WarningVariable w -WarningAction SilentlyContinue 6>$null | Out-Null
+        "$w" | Should -BeLike '*-SplitPerAbi*'
+        $script:calls | Should -HaveCount 1
+        $script:calls[0].Args | Should -Not -Contain '--split-per-abi'
+    }
+
+    It '-AllowDebugSigning sin -AppBundle se ignora con un aviso' {
+        Invoke-FlutterBuild -Apk -AllowDebugSigning -WarningVariable w -WarningAction SilentlyContinue 6>$null | Out-Null
+        "$w" | Should -BeLike '*-AllowDebugSigning*'
+    }
+
+    It 'sin switches sigue compilando solo el APK, sin exigir keytool' {
+        Invoke-FlutterBuild 6>$null | Out-Null
+        @($script:calls | ForEach-Object { $_.Args[1] }) | Should -Be @('apk')
+        Should -Invoke -ModuleName macss-devops Resolve-Keytool -Times 0
+    }
+}

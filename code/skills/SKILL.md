@@ -258,9 +258,26 @@ Every deploy and rollback appends a line to `<app>/.macss/history` (UTC time, ac
 
 ---
 
+### Invoke-FlutterBuild
+
+Build a Flutter app into `release/` (ADR 0018). Run it from the folder with `pubspec.yaml`.
+
+**Parameters:** `-Apk` (default when no platform is given), `-AppBundle`, `-Web`, `-Windows`, `-SplitPerAbi` (APK only), `-AllowDebugSigning` (App Bundle only), `-EnvFile`.
+
+**Env file:** every key except `MACSS_*` becomes a dart-define; `MACSS_FLUTTER_FLAVOR` is the Android flavor. With `.env.example`, missing or empty keys fail before compiling.
+
+```powershell
+Invoke-FlutterBuild -Apk -EnvFile .env.uat                          # release/app_<name>_v<version>_uat.apk
+$aab = Invoke-FlutterBuild -AppBundle -EnvFile .env.production      # returns the absolute path of the .aab
+```
+
+`-AppBundle` reads the signing certificate of the generated file with `keytool` (from `JAVA_HOME` or `PATH`) and fails if it is unsigned or signed with the Android debug certificate (ADR 0032). `-AllowDebugSigning` accepts the debug certificate, for example to check in CI that the project compiles. The upload key is the project's own Gradle setup (`android/key.properties`).
+
+---
+
 ### Publish-AppGoogle
 
-Publish an already built and signed Android App Bundle to a Google Play track through the Google Play Developer API (ADR 0028). Run it from the folder with `pubspec.yaml`. It does not build.
+Publish an already built and signed Android App Bundle to a Google Play track through the Google Play Developer API (ADR 0028). Run it from the folder with `pubspec.yaml`. It does not build: use `Invoke-FlutterBuild -AppBundle`.
 
 **Parameters:** `-Plan`, `-Apply`, `-Bundle <path.aab>` (required), `-EnvFile` (default `.env`), `-AutoApprove`.
 
