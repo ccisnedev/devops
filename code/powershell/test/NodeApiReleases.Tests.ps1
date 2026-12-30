@@ -1,4 +1,4 @@
-﻿# NodeApiReleases.Tests.ps1
+# NodeApiReleases.Tests.ps1
 # Lo propio de Publish-NodeApi en -RollbackTo (ADR 0027): las filas del plan (configuración, claves
 # del .env solo por nombre, puerto, lo que no vuelve), la lectura de desde qué release corren los
 # procesos, y que el reinicio y el healthcheck son los mismos del despliegue. Sin servidor: el
@@ -9,7 +9,6 @@ BeforeAll {
     . "$PSScriptRoot/../Private/DeployPlan.ps1"
     . "$PSScriptRoot/../Private/ReleaseHelpers.ps1"
     . "$PSScriptRoot/../Private/NodeApiReleases.ps1"
-    . "$PSScriptRoot/../Private/NodeApiBuild.ps1"
 
     $script:Cfg = [pscustomobject]@{
         Name = 'api'; Entrypoint = 'server.js'; ProcessManager = 'pm2'; UseSudo = $false
@@ -425,121 +424,6 @@ Describe 'ConvertTo-NodeProcessCheck' {
             $r.Level | Should -Be 'error'
             $r.Text | Should -Match 'incompleta'
         }
-    }
-}
-
-Describe 'El Node con que corren los procesos (ADR 0031)' {
-    # El séptimo campo de PROC: la versión de Node del proceso vivo ('-' binario nativo, '?' ilegible).
-
-    It 'ConvertFrom-NodeProcessProbe lee el séptimo campo; sin él, el Node es ilegible' {
-        $r = ConvertFrom-NodeProcessProbe -Lines @("PROC:api`t101`tv1`tv1`t-`tfork`tv22.11.0", "PROC:old`t102`tv1`tv1`t-`tfork", 'PROBE:end') -ExitCode 0 -ProcessManager pm2
-        $r.Error | Should -BeNullOrEmpty
-        $r.Procs[0].Node | Should -Be 'v22.11.0'
-        $r.Procs[1].Node | Should -Be '?'
-    }
-
-    It 'ConvertFrom-NodeProcessProbe: una salida incompleta es un error, como en el sondeo de procesos' {
-        (ConvertFrom-NodeProcessProbe -Lines @("PROC:api`t101`tv1`tv1`t-`tfork`tv22.1.0") -ExitCode 0 -ProcessManager pm2).Error | Should -Match 'incompleta'
-        (ConvertFrom-NodeProcessProbe -Lines @() -ExitCode 255 -ProcessManager pm2).Error | Should -Match 'ssh'
-        (ConvertFrom-NodeProcessProbe -Lines @('PM:unavailable', 'PROBE:end') -ExitCode 0 -ProcessManager pm2).Error | Should -Match 'no se encontró pm2'
-    }
-
-    It 'el mismo major que el build: ok, y lo dice' {
-        $p = (ConvertFrom-NodeProcessProbe -Lines @("PROC:api`t101`tv1`tv1`t-`tfork`tv22.11.0", 'PROBE:end') -ExitCode 0 -ProcessManager pm2).Procs
-        $r = Test-NodeProcessNodeMajor -Procs $p -ExpectedNodeMajor 22 -ProcessManager pm2
-        $r.Level | Should -Be 'ok'
-        $r.Text | Should -Match 'Node 22'
-    }
-
-    It 'otro major (pm2 fork con interpreter): error, con el proceso, las versiones y qué revisar' {
-        $p = (ConvertFrom-NodeProcessProbe -Lines @("PROC:api`t101`tv1`tv1`t-`tfork`tv20.20.2", 'PROBE:end') -ExitCode 0 -ProcessManager pm2).Procs
-        $r = Test-NodeProcessNodeMajor -Procs $p -ExpectedNodeMajor 22 -ProcessManager pm2
-        $r.Level | Should -Be 'error'
-        $r.Text | Should -Match 'api \(pid 101\) corre con Node v20\.20\.2'
-        $r.Text | Should -Match 'Node 22'
-        $r.Text | Should -Match 'interpreter'
-        $r.Text | Should -Match 'allowNodeMajorMismatch'
-    }
-
-    It 'otro major en modo cluster: el texto apunta al node del daemon de pm2' {
-        $p = (ConvertFrom-NodeProcessProbe -Lines @("PROC:api`t101`tv1`tv1`t-`tcluster`tv20.20.2", 'PROBE:end') -ExitCode 0 -ProcessManager pm2).Procs
-        $r = Test-NodeProcessNodeMajor -Procs $p -ExpectedNodeMajor 22 -ProcessManager pm2
-        $r.Level | Should -Be 'error'
-        $r.Text | Should -Match 'daemon de pm2'
-    }
-
-    It 'con runtime.allowNodeMajorMismatch: true, otro major es un aviso' {
-        $p = (ConvertFrom-NodeProcessProbe -Lines @("PROC:api`t101`tv1`tv1`t-`tfork`tv20.20.2", 'PROBE:end') -ExitCode 0 -ProcessManager pm2).Procs
-        $r = Test-NodeProcessNodeMajor -Procs $p -ExpectedNodeMajor 22 -ProcessManager pm2 -AllowMismatch
-        $r.Level | Should -Be 'warn'
-        $r.Text | Should -Match 'v20\.20\.2'
-    }
-
-    It 'un Node ilegible es un error; un proceso detenido o un binario nativo no cuentan' {
-        $p = (ConvertFrom-NodeProcessProbe -Lines @("PROC:api`t101`tv1`tv1`t-`t-`t?", 'PROBE:end') -ExitCode 0 -ProcessManager systemd).Procs
-        $r = Test-NodeProcessNodeMajor -Procs $p -ExpectedNodeMajor 22 -ProcessManager systemd
-        $r.Level | Should -Be 'error'
-        $r.Text | Should -Match 'no se pudo leer con qué Node corre'
-        $p = (ConvertFrom-NodeProcessProbe -Lines @("PROC:api`t101`tv1`tv1`t-`t-`t-", "PROC:jobs`t0`t-`t-`t-`t-`t-", 'PROBE:end') -ExitCode 0 -ProcessManager systemd).Procs
-        (Test-NodeProcessNodeMajor -Procs $p -ExpectedNodeMajor 22 -ProcessManager systemd).Level | Should -Be 'ok'
-    }
-
-    It 'sin el major del build (un release anterior a este registro): no se compara, y lo dice' {
-        $p = (ConvertFrom-NodeProcessProbe -Lines @("PROC:api`t101`tv1`tv1`t-`tfork`tv20.20.2", 'PROBE:end') -ExitCode 0 -ProcessManager pm2).Procs
-        $r = Test-NodeProcessNodeMajor -Procs $p -ExpectedNodeMajor 0 -ProcessManager pm2
-        $r.Level | Should -Be 'ok'
-        $r.Text | Should -Match 'no registra'
-        $r.Text | Should -Match 'v20\.20\.2'
-    }
-
-    It 'ConvertTo-NodeProcessCheck con -ExpectedNodeMajor: otro major es un fallo de la verificación' {
-        $r = ConvertTo-NodeProcessCheck -Lines @("PROC:api`t101`tv1`tv1`t-`tfork`tv20.20.2", "LISTEN:101`tapp`tnode", 'PROBE:end') -ExitCode 0 `
-            -Release 'v1' -ProcessManager pm2 -Port '3000' -ExpectedNodeMajor 22
-        $r.Level | Should -Be 'error'
-        $r.Text | Should -Match 'corre con Node v20'
-        $r = ConvertTo-NodeProcessCheck -Lines @("PROC:api`t101`tv1`tv1`t-`tfork`tv22.3.0", "LISTEN:101`tapp`tnode", 'PROBE:end') -ExitCode 0 `
-            -Release 'v1' -ProcessManager pm2 -Port '3000' -ExpectedNodeMajor 22
-        $r.Level | Should -Be 'ok'
-        $r.Text | Should -Match 'Node 22'
-    }
-
-    It 'Invoke-NodeApiActivation compara con el node_major que registra el release destino' {
-        $ctx = @{
-            Config = $script:Cfg; AppDir = '/opt/app/api'
-            Ssh = [pscustomobject]@{ User = 'deploy'; HostName = '192.0.2.10'; Port = 22; IdentityFile = 'k' }
-        }
-        Mock Invoke-RemoteScript { 0 }
-        Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = @('OK'); ExitCode = 0 } } -ParameterFilter { $ScriptPrefix -eq 'psdevops_health_nodeapi_' }
-        Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = @("PROC:api`t101`tv1`tv1`t-`tfork`tv20.20.2", "LISTEN:101`tapp`tnode", 'PROBE:end'); ExitCode = 0 } } -ParameterFilter { $ScriptPrefix -eq 'psdevops_procs_nodeapi_' }
-        $r = Invoke-NodeApiActivation -Release 'v1' -Info ([pscustomobject]@{ Details = @{ port = '3000'; node_major = '22' } }) -Context $ctx 6>$null
-        $r.Level | Should -Be 'error'
-        $r.Text | Should -Match 'corre con Node v20\.20\.2'
-        $r = Invoke-NodeApiActivation -Release 'v1' -Info ([pscustomobject]@{ Details = @{ port = '3000'; node_major = '20' } }) -Context $ctx 6>$null
-        $r.Level | Should -Be 'ok'
-    }
-
-    It 'Invoke-NodeApiActivation con AllowNodeMajorMismatch en la config: otro major no falla' {
-        $cfg = $script:Cfg.PSObject.Copy()
-        $cfg | Add-Member -NotePropertyName AllowNodeMajorMismatch -NotePropertyValue $true
-        $ctx = @{ Config = $cfg; AppDir = '/opt/app/api'; Ssh = [pscustomobject]@{ User = 'deploy'; HostName = '192.0.2.10'; Port = 22; IdentityFile = 'k' } }
-        Mock Invoke-RemoteScript { 0 }
-        Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = @('OK'); ExitCode = 0 } } -ParameterFilter { $ScriptPrefix -eq 'psdevops_health_nodeapi_' }
-        Mock Invoke-RemoteScriptCapture { [pscustomobject]@{ Lines = @("PROC:api`t101`tv1`tv1`t-`tfork`tv20.20.2", "LISTEN:101`tapp`tnode", 'PROBE:end'); ExitCode = 0 } } -ParameterFilter { $ScriptPrefix -eq 'psdevops_procs_nodeapi_' }
-        $r = Invoke-NodeApiActivation -Release 'v1' -Info ([pscustomobject]@{ Details = @{ port = '3000'; node_major = '22' } }) -Context $ctx 6>$null
-        $r.Level | Should -Be 'ok'
-        $r.Text | Should -Match 'AVISO'
-    }
-
-    It 'Resolve-NodeApiReleaseConfig lee runtime.allowNodeMajorMismatch' {
-        $root = Join-Path ([IO.Path]::GetTempPath()) "nm-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
-        New-Item -ItemType Directory -Path $root | Out-Null
-        try {
-            Set-Content (Join-Path $root 'package.json') '{"name":"api","version":"1.0.0"}'
-            Set-Content (Join-Path $root 'publish.yaml') @('runtime:', '  processManager: pm2', '  allowNodeMajorMismatch: true')
-            (Resolve-NodeApiReleaseConfig -ProjectRoot $root).AllowNodeMajorMismatch | Should -BeTrue
-            Set-Content (Join-Path $root 'publish.yaml') @('runtime:', '  processManager: pm2')
-            (Resolve-NodeApiReleaseConfig -ProjectRoot $root).AllowNodeMajorMismatch | Should -BeFalse
-        } finally { Remove-Item -Recurse -Force $root }
     }
 }
 

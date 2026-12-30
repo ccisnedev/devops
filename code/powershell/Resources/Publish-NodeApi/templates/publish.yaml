@@ -14,8 +14,6 @@ runtime:
                               # el artefacto desde git HEAD en un temporal de Linux (WSL en Windows), no en esta carpeta
   entrypoint: dist/main.js    # ejecutable relativo dentro de la release (build:false suele ser server.js)
   nodeVersion: ">=18"
-  # allowNodeMajorMismatch: true  # el major de Node del build (WSL) tiene que ser el del servidor, o -Apply se
-                              # niega: npm ci compila ahí los módulos nativos. Solo si no hay módulos nativos o son N-API
   useSudo: false              # true: instala archivos con sudo (deploy a un dir que no es tuyo); false (default): rootless
 
 # ─── API ──────────────────────────────────────────────

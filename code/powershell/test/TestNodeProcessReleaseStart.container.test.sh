@@ -7,7 +7,7 @@
 # de node, módulos que se precargan) no se analiza: lo que prueba qué código responde es
 # health.releaseField, en el healthcheck. Cada caso arranca procesos con cwd en el release r1 y
 # mira lo que devuelve el sondeo:
-#   PROC:<nombre>\t<pid>\t<release del directorio>\t<release del script>\t<arranque>\t<modo>\t<node>
+#   PROC:<nombre>\t<pid>\t<release del directorio>\t<release del script>\t<arranque>\t<modo>
 #   LISTEN:<pid>\t<app|child|pm2|other>\t<comando> | LISTEN:? | LISTEN:none
 #
 # pm2:
@@ -87,7 +87,6 @@ ending() { # $1 pm2|systemd [$2 línea antes del 'exit 0' final del sondeo] -> "
 FAILS=0
 T=$'\t'
 PID='[1-9][0-9]*'
-NV="$(node -v)"   # la versión de Node con que corre cada proceso (el séptimo campo, ADR 0031)
 check() { # $1 descripción  $2 texto  $3 regex (bash) que alguna línea tiene que cumplir
     local l
     while IFS= read -r l; do
@@ -142,7 +141,7 @@ start_pm2() { # $1 apps del ecosystem de r1, en JSON (un objeto o una lista)
 echo "==> pm2"
 start_pm2 '{}'
 out="$(probe pm2)"
-check "1. el arranque del despliegue: nada que señalar" "$out" "^PROC:demo${T}${PID}${T}r1${T}r1${T}-${T}fork${T}${NV}\$"
+check "1. el arranque del despliegue: nada que señalar" "$out" "^PROC:demo${T}${PID}${T}r1${T}r1${T}-${T}fork\$"
 check "1. el puerto lo atiende el proceso de la app" "$out" "^LISTEN:$(pm2 pid demo)${T}app${T}"
 check "18a. pm2: termina con 0 y PROBE:end al final" "$(ending pm2)" '^0 PROBE:end$'
 check "19a. pm2: con exit 3 al final, sin PROBE:end" "$(ending pm2 'exit 3')" '^3 '
@@ -157,15 +156,15 @@ check "2c. node_args --eval=: el arranque dice --eval" "$(probe pm2)" "^PROC:dem
 
 start_pm2 '{"node_args":["--max-old-space-size=128","--enable-source-maps","--inspect=127.0.0.1:0","-r","./hook.js"]}'
 out="$(probe pm2)"
-check "3. arranques legítimos: nada que señalar" "$out" "^PROC:demo${T}${PID}${T}r1${T}r1${T}-${T}fork${T}${NV}\$"
+check "3. arranques legítimos: nada que señalar" "$out" "^PROC:demo${T}${PID}${T}r1${T}r1${T}-${T}fork\$"
 check "3. y el puerto lo atiende la app" "$out" "^LISTEN:$(pm2 pid demo)${T}app${T}"
 
 start_pm2 '{"node_args":["-r","../r2/hook.js"]}'
-check "4. un -r de otro release ya no se analiza: nada que señalar" "$(probe pm2)" "^PROC:demo${T}${PID}${T}r1${T}r1${T}-${T}fork${T}${NV}\$"
+check "4. un -r de otro release ya no se analiza: nada que señalar" "$(probe pm2)" "^PROC:demo${T}${PID}${T}r1${T}r1${T}-${T}fork\$"
 
 start_pm2 '{"exec_mode":"cluster","instances":2,"node_args":"--max-old-space-size=128"}'
 out="$(probe pm2)"
-check "5. cluster: un worker" "$out" "^PROC:demo${T}${PID}${T}r1${T}r1${T}-${T}cluster${T}${NV}\$"
+check "5. cluster: un worker" "$out" "^PROC:demo${T}${PID}${T}r1${T}r1${T}-${T}cluster\$"
 n="$(grep -c "^PROC:demo${T}" <<< "$out" || true)"
 check "5. cluster: los dos workers" "$n" '^2$'
 check "5. cluster: el puerto lo atiende el daemon de pm2" "$out" "^LISTEN:$(cat /root/.pm2/pm2.pid)${T}pm2${T}"
@@ -174,17 +173,17 @@ check_not "5. cluster: ningún otro proceso en el puerto" "$out" "^LISTEN:.*${T}
 ln -sfn "$REL/r2" /tmp/demo-alias
 start_pm2 '[{"script":"/tmp/demo-alias/server.js","cwd":"/tmp/demo-alias"},{"name":"demo-worker","script":"worker.js"}]'
 out="$(probe pm2)"
-check "6. el proceso del alias, con su nombre, aparece desde r2 (H5)" "$out" "^PROC:demo${T}${PID}${T}r2${T}r2${T}-${T}fork${T}${NV}\$"
-check "6. y el señuelo bajo current, también" "$out" "^PROC:demo-worker${T}${PID}${T}r1${T}r1${T}-${T}fork${T}${NV}\$"
+check "6. el proceso del alias, con su nombre, aparece desde r2 (H5)" "$out" "^PROC:demo${T}${PID}${T}r2${T}r2${T}-${T}fork\$"
+check "6. y el señuelo bajo current, también" "$out" "^PROC:demo-worker${T}${PID}${T}r1${T}r1${T}-${T}fork\$"
 
 start_pm2 '{}'
 (cd /tmp/demo-alias && PORT=3992 pm2 start /tmp/demo-alias/server.js --name legacy --cwd /tmp/demo-alias >/dev/null 2>&1); sleep 1
-check "7. un proceso por el alias que el ecosystem no nombra aparece (H5)" "$(probe pm2)" "^PROC:legacy${T}${PID}${T}r2${T}r2${T}-${T}fork${T}${NV}\$"
+check "7. un proceso por el alias que el ecosystem no nombra aparece (H5)" "$(probe pm2)" "^PROC:legacy${T}${PID}${T}r2${T}r2${T}-${T}fork\$"
 pm2 delete legacy >/dev/null 2>&1 || true
 
 start_pm2 '[{},{"name":"demo-jobs","script":"worker.js"}]'
 pm2 delete demo-jobs >/dev/null 2>&1; sleep 1
-check "8. un nombre del ecosystem que no corre se informa" "$(probe pm2)" "^PROC:demo-jobs${T}0${T}-${T}-${T}-${T}[^${T}]*${T}-\$"
+check "8. un nombre del ecosystem que no corre se informa" "$(probe pm2)" "^PROC:demo-jobs${T}0${T}-${T}-${T}-${T}"
 
 start_pm2 '{"env":{"PORT":"3993"}}'
 start_stray
@@ -215,15 +214,15 @@ start_unit() { # [-u] el proceso que sería el MainPID (con -u, como deploy), co
 }
 start_unit node "$REL/r1/server.js"
 out="$(probe systemd)"
-check "12. node <script>: nada que señalar" "$out" "^PROC:demo${T}${PID}${T}r1${T}r1${T}-${T}-${T}${NV}\$"
+check "12. node <script>: nada que señalar" "$out" "^PROC:demo${T}${PID}${T}r1${T}r1${T}-${T}-\$"
 check "12. el puerto lo atiende el MainPID" "$out" "^LISTEN:$(cat /tmp/main.pid)${T}app${T}node\$"
 check "18b. systemd: termina con 0 y PROBE:end al final" "$(ending systemd)" '^0 PROBE:end$'
 start_unit node --eval "require('$REL/r2/server.js')"
 check "13. node --eval: el arranque dice --eval" "$(probe systemd)" "^PROC:demo${T}${PID}${T}r1${T}[^${T}]*${T}--eval${T}"
 start_unit node --title demo-api server.js
-check "14a. una opción con valor no se toma por el script" "$(probe systemd)" "^PROC:demo${T}${PID}${T}r1${T}r1${T}-${T}-${T}${NV}\$"
+check "14a. una opción con valor no se toma por el script" "$(probe systemd)" "^PROC:demo${T}${PID}${T}r1${T}r1${T}-${T}-\$"
 start_unit node --inspect_port 9230 server.js
-check "14b. también escrita con '_', como la acepta node" "$(probe systemd)" "^PROC:demo${T}${PID}${T}r1${T}r1${T}-${T}-${T}${NV}\$"
+check "14b. también escrita con '_', como la acepta node" "$(probe systemd)" "^PROC:demo${T}${PID}${T}r1${T}r1${T}-${T}-\$"
 
 start_unit env PORT=3994 node server.js
 start_stray
@@ -234,12 +233,12 @@ start_unit node spawn.js
 wait_port $PORT
 out="$(probe systemd)"
 check "16. un hijo del MainPID en el puerto: child" "$out" "^LISTEN:${PID}${T}child${T}node\$"
-check "16. y el MainPID es el de spawn.js" "$out" "^PROC:demo${T}$(cat /tmp/main.pid)${T}r1${T}r1${T}-${T}-${T}${NV}\$"
+check "16. y el MainPID es el de spawn.js" "$out" "^PROC:demo${T}$(cat /tmp/main.pid)${T}r1${T}r1${T}-${T}-\$"
 
 start_unit -u env PORT=3994 node server.js
 start_stray
 out="$(probe systemd deploy)"
-check "17. el MainPID de deploy se lee..." "$out" "^PROC:demo${T}$(cat /tmp/main.pid)${T}r1${T}r1${T}-${T}-${T}${NV}\$"
+check "17. el MainPID de deploy se lee..." "$out" "^PROC:demo${T}$(cat /tmp/main.pid)${T}r1${T}r1${T}-${T}-\$"
 check "17. ...pero el que escucha es de root y no se puede leer: ?" "$out" '^LISTEN:\?$'
 stop_stray; kill "$(cat /tmp/main.pid)" 2>/dev/null || true
 
@@ -285,7 +284,7 @@ unit "$NODE /opt/app/demo/current/server.js"
 wait_port $PORT
 main="$(systemctl show -p MainPID --value demo)"
 out="$(probe systemd deploy)"
-check "20. la unidad: su MainPID corre desde r1" "$out" "^PROC:demo${T}${main}${T}r1${T}r1${T}-${T}-${T}${NV}\$"
+check "20. la unidad: su MainPID corre desde r1" "$out" "^PROC:demo${T}${main}${T}r1${T}r1${T}-${T}-\$"
 check "20. y el puerto lo atiende él" "$out" "^LISTEN:${main}${T}app${T}node\$"
 
 # C10-06: con la unidad detenida queda un proceso suelto de r2 en el puerto, y el server de r1
@@ -296,7 +295,7 @@ echo 'process.on("uncaughtException", () => {}); require("./server.js"); setInte
 unit "$NODE /opt/app/demo/current/tolerant.js"
 main="$(systemctl show -p MainPID --value demo)"
 out="$(probe systemd deploy)"
-check "21. la unidad corre desde r1..." "$out" "^PROC:demo${T}${main}${T}r1${T}r1${T}-${T}-${T}${NV}\$"
+check "21. la unidad corre desde r1..." "$out" "^PROC:demo${T}${main}${T}r1${T}r1${T}-${T}-\$"
 check "21. ...pero el puerto lo atiende otro proceso: other (H6)" "$out" "^LISTEN:${PID}${T}other${T}node\$"
 pkill -u deploy -f 'node server.js' || true
 systemctl stop demo; sleep 0.5

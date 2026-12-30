@@ -56,7 +56,7 @@ BeforeAll {
         & git -C $Path config core.autocrlf false
     }
 
-    # Bytes de cabecera de cada formato de binario: con eso basta para el chequeo de ELF.
+    # Bytes de cabecera de cada formato de binario: un .node falso de cada plataforma.
     function Get-MagicBytes([string]$Kind) {
         switch ($Kind) {
             'elf'   { [byte[]](0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0) + [byte[]](1..24) }
@@ -361,7 +361,7 @@ Describe "El plan dice dónde y desde qué commit compila" {
         $all | Should -Match 'npm ci --omit=dev'
         $all | Should -Match 'carpeta del proyecto no se toca'
         $all | Should -Match 'dist/main\.js'
-        $all | Should -Match 'ELF'
+        $all | Should -Not -Match 'ELF'
     }
 
     It "build:false: también dice el commit y dónde se instala" {
@@ -452,7 +452,7 @@ Describe "Invoke-NodeApiLinuxBuild — compila en una copia temporal del commit,
             ($script:entries | Where-Object { $_ -like 'node_modules/dev-only*' }) | Should -BeNullOrEmpty
         }
 
-        It "el .node empaquetado es el de Linux (ELF), no el de la carpeta local" {
+        It "el .node empaquetado sale del build en Linux, no de la carpeta local" {
             $script:entries | Should -Contain 'node_modules/fake-native/build/Release/addon.node'
         }
 
@@ -469,23 +469,18 @@ Describe "Invoke-NodeApiLinuxBuild — compila en una copia temporal del commit,
             if ($script:o) { Remove-Item -Force $script:o -ErrorAction SilentlyContinue }
         }
 
-        It "un .node que no es ELF falla, nombra el archivo, y no deja tarball" {
-            $script:p = New-BuildFixture -NativeFiles @{ 'build/Release/addon.node' = 'pe' }
-            $script:o = New-OutTarball
-            { Invoke-NodeApiLinuxBuild -ProjectRoot $script:p -Mode build -Entrypoint 'dist/main.js' -OutTarball $script:o 6>$null } |
-                Should -Throw -ExpectedMessage '*node_modules/fake-native/build/Release/addon.node*ELF*'
-            Test-Path $script:o | Should -BeFalse
-        }
-
-        It "un binario precompilado para otra plataforma (prebuilds/win32-x64) no bloquea" {
+        It "los .node no se inspeccionan: los de otras plataformas se empaquetan tal cual (ADR 0031)" {
             $script:p = New-BuildFixture -NativeFiles @{
-                'build/Release/addon.node'               = 'elf'
-                'prebuilds/win32-x64/node.napi.node'     = 'pe'
-                'prebuilds/darwin-x64+arm64/node.napi.node' = 'macho'
+                'build/Release/addon.node'                     = 'pe'
+                'prebuilds/darwin-x64+arm64/node.napi.node'    = 'macho'
+                'build/Release/oracledb-6.10.0-win32-x64.node' = 'pe'
             }
             $script:o = New-OutTarball
-            Invoke-NodeApiLinuxBuild -ProjectRoot $script:p -Mode build -Entrypoint 'dist/main.js' -OutTarball $script:o 6>$null
-            Test-Path $script:o | Should -BeTrue
+            $out = Invoke-NodeApiLinuxBuild -ProjectRoot $script:p -Mode build -Entrypoint 'dist/main.js' -OutTarball $script:o 6>&1 | Out-String
+            $out | Should -Not -Match 'ELF|Native modules'
+            $e = Get-TarEntries $script:o
+            $e | Should -Contain 'node_modules/fake-native/build/Release/addon.node'
+            $e | Should -Contain 'node_modules/fake-native/build/Release/oracledb-6.10.0-win32-x64.node'
         }
 
         It "un build que no produce el entrypoint falla con un mensaje claro, y no deja tarball" {
@@ -509,63 +504,12 @@ Describe "Invoke-NodeApiLinuxBuild — compila en una copia temporal del commit,
     }
 }
 
-Describe "Invoke-NodeApiLinuxBuild — paquetes con binarios de varias plataformas, CRLF y ecosystem" -Skip:(-not $script:hasLinuxBuilder) {
+Describe "Invoke-NodeApiLinuxBuild — CRLF y ecosystem" -Skip:(-not $script:hasLinuxBuilder) {
 
-    BeforeAll {
-        # La estructura de oracledb 6.10.0 (npm pack): los cinco binarios precompilados en la misma
-        # carpeta, con la plataforma en el NOMBRE del archivo. El contenido es una cabecera falsa.
-        $script:oracledbLayout = @{
-            'build/Release/oracledb-6.10.0-darwin-arm64.node' = 'macho'
-            'build/Release/oracledb-6.10.0-darwin-x64.node'   = 'macho'
-            'build/Release/oracledb-6.10.0-linux-arm64.node'  = 'elf'
-            'build/Release/oracledb-6.10.0-linux-x64.node'    = 'elf'
-            'build/Release/oracledb-6.10.0-win32-x64.node'    = 'pe'
-        }
-    }
     AfterEach {
         if ($script:p) { Remove-Item -Recurse -Force $script:p -ErrorAction SilentlyContinue }
         if ($script:o) { Remove-Item -Force $script:o -ErrorAction SilentlyContinue }
         $script:p = $null; $script:o = $null
-    }
-
-    It "build:<Mode>: la estructura de oracledb (plataforma en el nombre del archivo) no bloquea" -ForEach @(
-        @{ Mode = 'build'; Entry = 'dist/main.js' }
-        @{ Mode = 'source'; Entry = 'build.js' }
-    ) {
-        $script:p = New-BuildFixture -NativeFiles $script:oracledbLayout
-        $script:o = New-OutTarball
-        $out = Invoke-NodeApiLinuxBuild -ProjectRoot $script:p -Mode $Mode -Entrypoint $Entry -OutTarball $script:o 6>&1 | Out-String
-        Test-Path $script:o | Should -BeTrue
-        $out | Should -Match 'Native modules: 2 ELF, 3 prebuilt for other platforms \(ignored\)'
-        $e = Get-TarEntries $script:o
-        $e | Should -Contain 'node_modules/fake-native/build/Release/oracledb-6.10.0-linux-x64.node'
-        $e | Should -Contain 'node_modules/fake-native/build/Release/oracledb-6.10.0-win32-x64.node'
-    }
-
-    It "build:<Mode>: un paquete que solo trae binarios de otras plataformas falla, y lo nombra" -ForEach @(
-        @{ Mode = 'build'; Entry = 'dist/main.js' }
-        @{ Mode = 'source'; Entry = 'build.js' }
-    ) {
-        $script:p = New-BuildFixture -NativeFiles @{
-            'build/Release/oracledb-6.10.0-win32-x64.node'  = 'pe'
-            'build/Release/oracledb-6.10.0-darwin-x64.node' = 'macho'
-        }
-        $script:o = New-OutTarball
-        $err = { Invoke-NodeApiLinuxBuild -ProjectRoot $script:p -Mode $Mode -Entrypoint $Entry -OutTarball $script:o 6>$null } |
-            Should -Throw -PassThru
-        $err.Exception.Message | Should -Match 'node_modules/fake-native'
-        $err.Exception.Message | Should -Match 'ELF'
-        $err.Exception.Message | Should -Not -Match 'committed'
-        Test-Path $script:o | Should -BeFalse
-    }
-
-    It "un .node que no es ELF en una ruta que carga Linux: el mensaje no supone que está versionado" {
-        $script:p = New-BuildFixture -NativeFiles @{ 'build/Release/addon.node' = 'pe' }
-        $script:o = New-OutTarball
-        $err = { Invoke-NodeApiLinuxBuild -ProjectRoot $script:p -Mode build -Entrypoint 'dist/main.js' -OutTarball $script:o 6>$null } |
-            Should -Throw -PassThru
-        $err.Exception.Message | Should -Match 'addon\.node \(PE'
-        $err.Exception.Message | Should -Not -Match 'committed'
     }
 
     It "con core.autocrlf=true, un script de shell del build corre (el árbol sale con LF)" {

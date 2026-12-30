@@ -6,8 +6,7 @@
 #   2. instalar y compilar Build-NodeApiPackage.sh lo desempaqueta en un directorio temporal de
 #                          Linux (mktemp -d; en Windows, dentro de WSL y no en /mnt/c) y corre ahí
 #                          npm ci / npm run build / npm ci --omit=dev
-#   3. empaquetar          el mismo script verifica el entrypoint y que los .node sean ELF, y
-#                          escribe el .tar.gz
+#   3. empaquetar          el mismo script verifica el entrypoint y escribe el .tar.gz
 #
 # La carpeta del proyecto solo se lee (git archive). Su node_modules, su dist y lo que haya
 # generado el desarrollador no se tocan (issue #189).
@@ -120,10 +119,10 @@ function Get-NodeApiBuildPlanSteps {
     $steps = @("Copiar el commit $c (git archive de HEAD) a $Location; la carpeta del proyecto no se toca")
     if ($Build) {
         $steps += "Compilar ahí: npm ci (con devDependencies) + npm run build, y npm ci --omit=dev (módulos nativos para Linux)"
-        $steps += "Verificar que exista $Entrypoint y que los .node sean ELF; empaquetar $(Get-NodeApiBuildOutputDir -Entrypoint $Entrypoint)/ + node_modules(prod) + package.json en tar.gz"
+        $steps += "Verificar que exista $Entrypoint; empaquetar $(Get-NodeApiBuildOutputDir -Entrypoint $Entrypoint)/ + node_modules(prod) + package.json en tar.gz"
     } else {
         $steps += "Sin build (runtime.build=false): npm ci --omit=dev ahí (módulos nativos para Linux)"
-        $steps += "Verificar que los .node sean ELF; empaquetar el fuente del commit + node_modules(prod) en tar.gz"
+        $steps += "Empaquetar el fuente del commit + node_modules(prod) en tar.gz"
     }
     return $steps
 }
@@ -153,11 +152,8 @@ pm2 si está versionado (ecosystem.config.json, .cjs o .js).
 Mode 'source' (runtime.build: false): npm ci --omit=dev; el tarball lleva el fuente del commit y
 node_modules de producción.
 
-En los dos, antes de escribir el tarball, el script comprueba que el entrypoint exista y que
-cada .node sea ELF. Un .node cuya carpeta o nombre de archivo nombra otra plataforma
-(prebuilds/win32-x64/node.napi.node, oracledb-6.10.0-darwin-x64.node) se ignora, pero cada
-paquete con módulos nativos tiene que traer al menos un ELF. Si algo falla no queda tarball, y el
-error repite las líneas ERROR del script.
+En los dos, antes de escribir el tarball, el script comprueba que el entrypoint exista. Si algo
+falla no queda tarball, y el error repite las líneas ERROR del script.
 
 En Windows corre en WSL; en Linux, con bash. La única escritura fuera del directorio temporal de
 Linux es el tarball de salida.
@@ -169,9 +165,7 @@ function Invoke-NodeApiLinuxBuild {
         [Parameter(Mandatory = $true)][ValidateSet('build', 'source')][string]$Mode,
         [Parameter(Mandatory = $true)][string]$Entrypoint,
         [Parameter(Mandatory = $true)][string]$OutTarball,
-        [Parameter()][bool]$IsWindowsHost = ($env:OS -eq 'Windows_NT'),
-        # Major de Node que tiene que tener el node que compila (el del servidor); 0 = no se verifica.
-        [Parameter()][int]$ExpectedNodeMajor = 0
+        [Parameter()][bool]$IsWindowsHost = ($env:OS -eq 'Windows_NT')
     )
 
     $strategy = Get-ProdModulesPlan -IsWindowsHost $IsWindowsHost
@@ -191,7 +185,6 @@ function Invoke-NodeApiLinuxBuild {
         Export-GitSubtreeTar -Path $ProjectRoot -OutTar $srcTar
 
         # 2 y 3. Instalar, compilar, verificar y empaquetar, en Linux.
-        $expect = if ($ExpectedNodeMajor -gt 0) { [string]$ExpectedNodeMajor } else { '' }
         $show = {
             process {
                 $line = "$_"
@@ -205,10 +198,10 @@ function Invoke-NodeApiLinuxBuild {
             $where = "WSL ($distro)"
             $lines = @(& wsl.exe -d $distro -- bash (ConvertTo-WSLPath -winPath $scriptTmp -WSLDistro $distro) `
                     (ConvertTo-WSLPath -winPath $srcTar -WSLDistro $distro) $Entrypoint `
-                    (ConvertTo-WSLPath -winPath $OutTarball -WSLDistro $distro) $Mode $expect 2>&1 | & $show)
+                    (ConvertTo-WSLPath -winPath $OutTarball -WSLDistro $distro) $Mode 2>&1 | & $show)
         } else {
             $where = 'Linux'
-            $lines = @(& bash $scriptTmp $srcTar $Entrypoint $OutTarball $Mode $expect 2>&1 | & $show)
+            $lines = @(& bash $scriptTmp $srcTar $Entrypoint $OutTarball $Mode 2>&1 | & $show)
         }
         $code = $LASTEXITCODE
 
@@ -231,7 +224,7 @@ function Invoke-NodeApiLinuxBuild {
 # npm ci compila los módulos nativos con el node del entorno de build. Un addon que no sea N-API
 # queda atado al ABI de ese major: compilado con Node 22 no carga con Node 20, y el despliegue
 # terminaría en verde con una app que no arranca. Por eso el plan y el apply comparan los majors y
-# bloquean si difieren, y bloquean también si no pueden saber la versión del servidor.
+# bloquean si difieren, o si no pueden leer alguno de los dos. No hay opt-out.
 
 <#
 .SYNOPSIS
@@ -310,36 +303,12 @@ function Get-NodeApiBuildNodeVersion {
 
 <#
 .SYNOPSIS
-runtime.allowNodeMajorMismatch de publish.yaml: true o false, por defecto false.
-
-.DESCRIPTION
-Es la única forma de desplegar con majors distintos, y tiene que ser explícita: un valor que no
-sea un booleano de YAML falla, en vez de interpretarse.
-#>
-function Get-NodeApiAllowNodeMajorMismatch {
-    [CmdletBinding()]
-    param([Parameter()]$PublishConfig)
-
-    $runtime = if ($PublishConfig) { $PublishConfig.runtime } else { $null }
-    if (-not $runtime -or $null -eq $runtime.allowNodeMajorMismatch) { return $false }
-    $v = $runtime.allowNodeMajorMismatch
-    if ($v -is [bool]) { return $v }
-    throw "runtime.allowNodeMajorMismatch en publish.yaml tiene que ser true o false (sin comillas); vale '$v'."
-}
-
-<#
-.SYNOPSIS
 Compara el major de Node del entorno de build con el del servidor.
 
 .DESCRIPTION
-Devuelve Level (ok | warn | error), Text (qué pasa y qué hacer), Versions (las dos versiones, para
-la fila Node: del plan y del resumen), BuildMajor (el major del node que compila, 0 si no se
-encontró: se registra en el RELEASE y se compara con el node con que corre la app) y
-ExpectedMajor (el major que el build tiene que tener, para que Build-NodeApiPackage.sh lo
-verifique con el node que compila; 0 si no se verifica).
-
-  - Sin la versión del servidor o sin node en el build: error. No se supone una versión.
-  - Majors distintos: error, salvo AllowMismatch (runtime.allowNodeMajorMismatch: true): warn.
+Devuelve Level (ok | error), Text (qué pasa y qué hacer) y Versions (las dos versiones, para la
+fila Node: del plan y del resumen). Sin la versión de uno de los dos lados, o con majors
+distintos: error. No se supone una versión, y no hay opt-out.
 #>
 function Get-NodeApiNodeMajorCheck {
     [CmdletBinding()]
@@ -348,20 +317,17 @@ function Get-NodeApiNodeMajorCheck {
         [Parameter()]$ServerNode,
         [Parameter(Mandatory = $true)][string]$BuildWhere,
         [Parameter(Mandatory = $true)][string]$Server,
-        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$User,
-        [Parameter()][bool]$AllowMismatch = $false
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$User
     )
 
     $b = if ($BuildNode) { "v$($BuildNode.Version)" } else { 'desconocido' }
     $s = if ($ServerNode) { "v$($ServerNode.Version)" } else { 'desconocido' }
     $versions = "$b en $BuildWhere (build), $s en el servidor $Server"
     $who = if ($User) { " para el usuario $User" } else { '' }
-    # El major con que npm ci compila: se registra en el RELEASE y se compara con el node que corre.
-    $buildMajor = if ($BuildNode) { [int]$BuildNode.Major } else { 0 }
 
     if (-not $ServerNode) {
         return [pscustomobject]@{
-            Level = 'error'; Versions = $versions; ExpectedMajor = 0; BuildMajor = $buildMajor
+            Level = 'error'; Versions = $versions
             Text = "No se pudo determinar la versión de Node.js en el servidor $Server$who (se busca como al " +
                    "arrancar la app: nvm si existe, luego el PATH). Instale Node.js en el servidor, o revise " +
                    "~/.nvm de ese usuario; el despliegue no supone una versión."
@@ -369,30 +335,22 @@ function Get-NodeApiNodeMajorCheck {
     }
     if (-not $BuildNode) {
         return [pscustomobject]@{
-            Level = 'error'; Versions = $versions; ExpectedMajor = 0; BuildMajor = $buildMajor
+            Level = 'error'; Versions = $versions
             Text = "No se encontró node en $BuildWhere, donde se arma el artefacto (npm ci compila ahí los " +
                    "módulos nativos). Instale Node $($ServerNode.Major) en $BuildWhere, el major del servidor."
         }
     }
     if ($BuildNode.Major -eq $ServerNode.Major) {
         return [pscustomobject]@{
-            Level = 'ok'; Versions = $versions; ExpectedMajor = $ServerNode.Major; BuildMajor = $buildMajor
+            Level = 'ok'; Versions = $versions
             Text = "mismo major (Node $($ServerNode.Major))"
         }
     }
-    if ($AllowMismatch) {
-        return [pscustomobject]@{
-            Level = 'warn'; Versions = $versions; ExpectedMajor = 0; BuildMajor = $buildMajor
-            Text = "Node $($BuildNode.Major) en $BuildWhere y Node $($ServerNode.Major) en el servidor: se acepta por " +
-                   "runtime.allowNodeMajorMismatch: true. Un módulo nativo que no sea N-API puede no cargar en el servidor."
-        }
-    }
     return [pscustomobject]@{
-        Level = 'error'; Versions = $versions; ExpectedMajor = $ServerNode.Major; BuildMajor = $buildMajor
+        Level = 'error'; Versions = $versions
         Text = "Node $($BuildNode.Major) en $BuildWhere, donde npm ci compila los módulos nativos, y Node " +
                "$($ServerNode.Major) en el servidor $Server`: un módulo nativo compilado para Node $($BuildNode.Major) " +
                "puede no cargar con Node $($ServerNode.Major). Instale Node $($ServerNode.Major) en $BuildWhere " +
-               "(o Node $($BuildNode.Major) en el servidor $Server). Si la app no tiene módulos nativos, o solo " +
-               "usa N-API, declare runtime.allowNodeMajorMismatch: true en publish.yaml."
+               "(o Node $($BuildNode.Major) en el servidor $Server)."
     }
 }

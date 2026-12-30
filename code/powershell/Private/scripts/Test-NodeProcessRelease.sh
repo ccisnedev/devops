@@ -19,10 +19,6 @@
 #     lee node, con '_' igual a '-'. Las opciones del intérprete salen de node_args e
 #     interpreter_args de pm2 (en modo cluster pm2 reescribe la línea de comando) o de la línea
 #     de comando del MainPID.
-#   - con qué Node corre cada proceso (ADR 0031): el binario del proceso vivo, /proc/<pid>/exe
-#     (o, si no se puede leer, el primer argumento de su línea de comando, si es una ruta), con
-#     --version. Cubre lo que pm2 decide aparte del PATH: 'interpreter' en el ecosystem (fork) y
-#     el node del daemon (cluster, los workers corren con el node del daemon).
 #   - otro proceso en el puerto del healthcheck: el healthcheck solo dice que alguien respondió.
 #     Se buscan los sockets que escuchan en PORT (/proc/net/tcp y tcp6) y sus dueños
 #     (/proc/<pid>/fd), sin instalar nada.
@@ -36,15 +32,13 @@
 #   systemd  el MainPID de la unidad <name>.
 #
 # Salida:
-#   PROC:<nombre>\t<pid>\t<release>\t<script>\t<arranque>\t<modo>\t<node>
+#   PROC:<nombre>\t<pid>\t<release>\t<script>\t<arranque>\t<modo>
 #       release: la carpeta bajo releases/ de su directorio de trabajo; script: la de su
 #       script. En los dos, '-' si no está corriendo, '?' si no se pudo leer y '!<ruta>' si
 #       está fuera de releases/.
 #       arranque: '-' si su código sale de un archivo, '?' si no se pudo leer, o la opción con
 #       que no (--eval, '- (stdin)').
 #       modo: fork | cluster con pm2; '-' con systemd.
-#       node: la versión de Node del proceso (v22.11.0); '-' si no está corriendo o es un binario
-#       nativo de la app; '?' si no se pudo leer.
 #   LISTEN:<pid>\t<rol>\t<comando>    uno por proceso dueño de un socket que escucha en PORT;
 #       rol: app (un proceso de la app), child (un descendiente de uno), pm2 (el daemon de pm2,
 #       que en modo cluster tiene el socket) u other.
@@ -112,35 +106,17 @@ eval_option() {
     esac
 }
 
-# node_of_pid <pid>: la versión de Node con que corre el proceso, '-' si es un binario nativo de
-# la app, '?' si no se pudo leer.
-node_of_pid() {
-    local pid="$1" exe v
-    local -a argv=()
-    exe="$(readlink -f "/proc/$pid/exe" 2>/dev/null)"
-    if [ -z "$exe" ]; then
-        { mapfile -d '' -t argv < "/proc/$pid/cmdline"; } 2>/dev/null
-        case "${argv[0]:-}" in /*) exe="${argv[0]}" ;; esac
-    fi
-    if [ -z "$exe" ] || [ ! -x "$exe" ]; then echo '?'; return; fi
-    case "$exe" in "$APP_REAL"/*|"$REL_ROOT"/*) echo '-'; return ;; esac
-    if command -v timeout >/dev/null 2>&1; then v="$(timeout 10 "$exe" --version 2>/dev/null | head -n 1)"
-    else v="$("$exe" --version 2>/dev/null | head -n 1)"; fi
-    case "$v" in v[0-9]*) echo "${v//[$'\t\r']/}" ;; *) echo '?' ;; esac
-}
-
 # print_proc <nombre> <pid> <ruta del script> <arranque> <modo>: la línea del proceso.
 print_proc() {
     local name="$1" pid="$2" script="$3" start="$4" mode="$5"
     if [ -z "$pid" ] || [ "$pid" = "0" ]; then
-        printf 'PROC:%s\t0\t-\t-\t-\t%s\t-\n' "$name" "$mode"
+        printf 'PROC:%s\t0\t-\t-\t-\t%s\n' "$name" "$mode"
         return
     fi
     APP_PIDS+="$pid "
-    printf 'PROC:%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$pid" \
+    printf 'PROC:%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$pid" \
         "$(release_of_path "$(readlink -f "/proc/$pid/cwd" 2>/dev/null)")" \
-        "$(release_of_path "$(readlink -f "$script" 2>/dev/null)")" "${start//$'\t'/ }" "$mode" \
-        "$(node_of_pid "$pid")"
+        "$(release_of_path "$(readlink -f "$script" 2>/dev/null)")" "${start//$'\t'/ }" "$mode"
 }
 
 # systemd_proc <pid>: el MainPID, leído de su línea de comando (ver arriba).

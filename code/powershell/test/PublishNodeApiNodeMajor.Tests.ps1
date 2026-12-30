@@ -7,9 +7,9 @@
 # Node 22 no carga con Node 20. El despliegue terminaba en verde y la app fallaba al arrancar.
 #
 # El plan y el apply leen `node -v` de los dos lados; si los majors difieren, bloquean y dicen
-# qué instalar dónde. Si no se puede saber la versión del servidor, bloquean: no se supone. La
-# única salida es explícita: runtime.allowNodeMajorMismatch: true en publish.yaml, que el plan
-# muestra como aviso.
+# qué instalar dónde. Si no se puede leer alguno de los dos, bloquean: no se supone. No hay
+# opt-out, y no se mira el node de los procesos que arrancan: eso lo tiene que detectar el
+# /health de la app.
 
 BeforeDiscovery {
     . "$PSScriptRoot/../Private/PublishHelpers.ps1"
@@ -102,65 +102,34 @@ Describe "Get-NodeApiNodeMajorCheck — el mismo major de los dos lados" {
         $c.Level | Should -Be 'error'
         $c.Text | Should -Match 'Instale Node 20 en WSL \(Ubuntu\)'
         $c.Text | Should -Match 'Node 22 en el servidor prod'
-        $c.Text | Should -Match 'runtime\.allowNodeMajorMismatch: true'
+        $c.Text | Should -Not -Match 'allowNodeMajorMismatch'
         $c.Versions | Should -Match '20\.19\.4'
     }
 
-    It "majors distintos con runtime.allowNodeMajorMismatch: true: aviso, no bloqueo" {
-        $c = Get-NodeApiNodeMajorCheck -BuildNode (V 'v22.24.0') -ServerNode (V 'v20.19.4') `
-                -BuildWhere 'WSL (Ubuntu)' -Server 'prod' -User 'deploy' -AllowMismatch $true
-        $c.Level | Should -Be 'warn'
-        $c.Text | Should -Match 'runtime\.allowNodeMajorMismatch'
-        $c.Text | Should -Match 'N-API'
+    It "no hay opt-out: sin parámetro para aceptar majors distintos, y solo ok o error" {
+        (Get-Command Get-NodeApiNodeMajorCheck).Parameters.Keys | Should -Not -Contain 'AllowMismatch'
+        Get-Command Get-NodeApiAllowNodeMajorMismatch -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+        $c = Get-NodeApiNodeMajorCheck -BuildNode (V 'v22.1.0') -ServerNode (V 'v22.2.0') -BuildWhere 'x' -Server 's' -User 'u'
+        @($c.PSObject.Properties.Name | Sort-Object) | Should -Be @('Level', 'Text', 'Versions')
     }
 
-    It "sin la versión del servidor: bloquea, aunque se declare el opt-out" {
-        foreach ($allow in $false, $true) {
-            $c = Get-NodeApiNodeMajorCheck -BuildNode (V 'v22.24.0') -ServerNode $null `
-                    -BuildWhere 'WSL (Ubuntu)' -Server 'prod' -User 'deploy' -AllowMismatch $allow
-            $c.Level | Should -Be 'error'
-            $c.Text | Should -Match 'servidor prod'
-            $c.Text | Should -Match 'deploy'
-            $c.Text | Should -Match 'nvm'
-            $c.Versions | Should -Match 'desconocid'
-        }
+    It "sin la versión del servidor: bloquea" {
+        $c = Get-NodeApiNodeMajorCheck -BuildNode (V 'v22.24.0') -ServerNode $null `
+                -BuildWhere 'WSL (Ubuntu)' -Server 'prod' -User 'deploy'
+        $c.Level | Should -Be 'error'
+        $c.Text | Should -Match 'servidor prod'
+        $c.Text | Should -Match 'deploy'
+        $c.Text | Should -Match 'nvm'
+        $c.Versions | Should -Match 'desconocid'
     }
 
     It "sin node en el entorno de build: bloquea y dice qué instalar ahí" {
         $c = Get-NodeApiNodeMajorCheck -BuildNode $null -ServerNode (V 'v20.19.4') `
-                -BuildWhere 'WSL (Ubuntu)' -Server 'prod' -User 'deploy' -AllowMismatch $true
+                -BuildWhere 'WSL (Ubuntu)' -Server 'prod' -User 'deploy'
         $c.Level | Should -Be 'error'
         $c.Text | Should -Match 'Instale Node 20 en WSL \(Ubuntu\)'
     }
 
-    It "el major que el build tiene que tener: el del servidor, o ninguno con el opt-out" {
-        (Get-NodeApiNodeMajorCheck -BuildNode (V 'v22.1.0') -ServerNode (V 'v22.2.0') -BuildWhere 'x' -Server 's' -User 'u').ExpectedMajor | Should -Be 22
-        (Get-NodeApiNodeMajorCheck -BuildNode (V 'v22.1.0') -ServerNode (V 'v20.2.0') -BuildWhere 'x' -Server 's' -User 'u' -AllowMismatch $true).ExpectedMajor | Should -Be 0
-    }
-
-    It "el major del build, el que se registra en el release y se compara con el node que corre" {
-        (Get-NodeApiNodeMajorCheck -BuildNode (V 'v22.1.0') -ServerNode (V 'v22.2.0') -BuildWhere 'x' -Server 's' -User 'u').BuildMajor | Should -Be 22
-        (Get-NodeApiNodeMajorCheck -BuildNode (V 'v22.1.0') -ServerNode (V 'v20.2.0') -BuildWhere 'x' -Server 's' -User 'u' -AllowMismatch $true).BuildMajor | Should -Be 22
-        (Get-NodeApiNodeMajorCheck -BuildNode $null -ServerNode (V 'v20.2.0') -BuildWhere 'x' -Server 's' -User 'u').BuildMajor | Should -Be 0
-    }
-}
-
-Describe "Get-NodeApiAllowNodeMajorMismatch — el opt-out es explícito" {
-
-    It "por defecto, no" {
-        Get-NodeApiAllowNodeMajorMismatch -PublishConfig @{ runtime = @{ build = $true } } | Should -BeFalse
-        Get-NodeApiAllowNodeMajorMismatch -PublishConfig @{} | Should -BeFalse
-    }
-
-    It "true o false de YAML" {
-        Get-NodeApiAllowNodeMajorMismatch -PublishConfig @{ runtime = @{ allowNodeMajorMismatch = $true } } | Should -BeTrue
-        Get-NodeApiAllowNodeMajorMismatch -PublishConfig @{ runtime = @{ allowNodeMajorMismatch = $false } } | Should -BeFalse
-    }
-
-    It "otra cosa falla, en vez de interpretarse" {
-        { Get-NodeApiAllowNodeMajorMismatch -PublishConfig @{ runtime = @{ allowNodeMajorMismatch = 'yes' } } } |
-            Should -Throw '*allowNodeMajorMismatch*'
-    }
 }
 
 Describe "Publish-NodeApi — cableado del chequeo de Node" {
@@ -192,33 +161,17 @@ Describe "Publish-NodeApi — cableado del chequeo de Node" {
         $iCheck | Should -BeLessThan $script:Apply.IndexOf('Invoke-RemoteCopy')
     }
 
-    It "-Apply pasa el major esperado al build, que lo verifica con el node que compila" {
-        $script:Apply | Should -Match 'Invoke-NodeApiLinuxBuild[^\r\n]*`?\s*[\s\S]{0,200}-ExpectedNodeMajor \$nodeCheck\.ExpectedMajor'
+    It "-Apply no pasa un major al build, no lo registra en el RELEASE ni sondea los procesos después de arrancar" {
+        $script:Apply | Should -Not -Match 'ExpectedNodeMajor|__NODE_MAJOR__|Test-NodeProcessNodeMajor|psdevops_procs_nodeapi_'
+        Get-Content "$PSScriptRoot/../Private/scripts/Install-NodeApi.sh" -Raw | Should -Not -Match 'node_major'
+        Get-Content "$PSScriptRoot/../Private/scripts/ReleaseCheck-NodeApi.sh" -Raw | Should -Not -Match 'node_major'
+        Get-Content "$PSScriptRoot/../Private/scripts/Test-NodeProcessRelease.sh" -Raw | Should -Not -Match 'node_of_pid'
+        Get-Content "$PSScriptRoot/../Private/scripts/Build-NodeApiPackage.sh" -Raw | Should -Not -Match 'EXPECT_NODE_MAJOR'
     }
 
-    It "-Apply registra en el RELEASE el major del build" {
-        $script:Apply | Should -Match "'__NODE_MAJOR__'\s*=\s*`\`$nodeCheck\.BuildMajor"
-        $install = Get-Content "$PSScriptRoot/../Private/scripts/Install-NodeApi.sh" -Raw
-        $install | Should -Match 'node_major='
-        Get-Content "$PSScriptRoot/../Private/scripts/ReleaseCheck-NodeApi.sh" -Raw | Should -Match 'node_major'
-    }
-
-    It "-Apply, después del healthcheck y antes de dar el éxito, lee con qué Node corren los procesos y falla si no es el del build" {
-        $h = $script:Apply.IndexOf('Invoke-NodeHealthcheck')
-        $probe = $script:Apply.IndexOf("'psdevops_procs_nodeapi_'")
-        $test = $script:Apply.IndexOf('Test-NodeProcessNodeMajor')
-        $ok = $script:Apply.IndexOf('Deploy completado')
-        $h | Should -BeGreaterThan 0
-        $probe | Should -BeGreaterThan $h
-        $test | Should -BeGreaterThan $probe
-        $ok | Should -BeGreaterThan $test
-        $script:Apply.Substring($test, $ok - $test) | Should -Match "Level -eq 'error'[\s\S]*throw"
-        $script:Apply | Should -Match 'Test-NodeProcessNodeMajor[^\r\n]*-ExpectedNodeMajor \$nodeCheck\.BuildMajor'
-    }
-
-    It "lee el opt-out de publish.yaml en los dos" {
-        $script:Plan | Should -Match 'Get-NodeApiAllowNodeMajorMismatch'
-        $script:Apply | Should -Match 'Get-NodeApiAllowNodeMajorMismatch'
+    It "el módulo no lee runtime.allowNodeMajorMismatch" {
+        $code = Get-ChildItem "$PSScriptRoot/../Functions", "$PSScriptRoot/../Private" -Recurse -File | Get-Content -Raw
+        ($code -join "`n") | Should -Not -Match 'allowNodeMajorMismatch'
     }
 }
 
@@ -260,35 +213,5 @@ echo "$H"
                 & wsl.exe -d $script:distro -- rm -rf $h
             }
         } finally { Remove-Item -LiteralPath $f, $p -ErrorAction SilentlyContinue }
-    }
-
-    It "el build se niega si el node que compila no es el major esperado, y no deja tarball" {
-        $proj = Join-Path ([IO.Path]::GetTempPath()) "d189-nm-$([guid]::NewGuid().ToString('N').Substring(0,8))"
-        New-Item -ItemType Directory -Path $proj -Force | Out-Null
-        $out = Join-Path ([IO.Path]::GetTempPath()) "d189-nm-$([guid]::NewGuid().ToString('N').Substring(0,8)).tar.gz"
-        try {
-            # Una dependencia local (file:), para que npm ci cree node_modules sin la red.
-            New-Item -ItemType Directory -Path (Join-Path $proj 'vendor/dep') -Force | Out-Null
-            Set-Content (Join-Path $proj 'vendor/dep/package.json') '{"name":"dep","version":"1.0.0"}'
-            Set-Content (Join-Path $proj 'package.json') '{"name":"nm","version":"1.0.0","dependencies":{"dep":"file:vendor/dep"}}'
-            Set-Content (Join-Path $proj 'server.js') 'console.log(1)'
-            Push-Location $proj
-            try { & npm install --package-lock-only --ignore-scripts --offline --no-audit --no-fund 2>&1 | Out-Null } finally { Pop-Location }
-            & git -C $proj init -q
-            & git -C $proj config core.autocrlf false
-            & git -C $proj add -A
-            & git -C $proj -c user.email=t@example.test -c user.name=t commit -q -m init
-
-            $wrong = $script:wslMajor + 1
-            { Invoke-NodeApiLinuxBuild -ProjectRoot $proj -Mode source -Entrypoint 'server.js' -OutTarball $out `
-                -ExpectedNodeMajor $wrong 6>$null } | Should -Throw "*Node $($script:wslMajor)*$wrong*"
-            Test-Path -LiteralPath $out | Should -BeFalse
-
-            Invoke-NodeApiLinuxBuild -ProjectRoot $proj -Mode source -Entrypoint 'server.js' -OutTarball $out `
-                -ExpectedNodeMajor $script:wslMajor 6>$null
-            Test-Path -LiteralPath $out | Should -BeTrue
-        } finally {
-            Remove-Item -Recurse -Force $proj, $out -ErrorAction SilentlyContinue
-        }
     }
 }
