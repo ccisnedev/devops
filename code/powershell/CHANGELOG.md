@@ -8,6 +8,13 @@ Después de 10.9.2, las entradas las genera Release Please a partir de los títu
 (Conventional Commits, en inglés), y la versión la sube su PR de release (ADR 0030). Las entradas
 de 10.9.2 y anteriores se escribieron a mano y quedan como estaban.
 
+## [10.10.0](https://github.com/ccisnedev/devops/compare/macss-devops-v10.9.2...macss-devops-v10.10.0) (2026-12-30)
+
+
+### Features
+
+* **powershell:** add -AppBundle to Invoke-FlutterBuild ([#196](https://github.com/ccisnedev/devops/issues/196)) ([22538d5](https://github.com/ccisnedev/devops/commit/22538d55bb20b1222b44364774de2f6fd602d51f)), refs [#195](https://github.com/ccisnedev/devops/issues/195)
+
 ## [10.9.2] - 2026-12-29
 
 ### Fixed
