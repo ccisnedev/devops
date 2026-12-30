@@ -119,6 +119,11 @@ function New-NodeProcessScript {
     Lo usan el despliegue y el rollback. Que sea el mismo es la garantía contra la trampa de pm2:
     con delete + start desde 'current' + save, pm2 no se queda con la ruta resuelta de un release
     anterior (#110).
+
+    -EcosystemCheck: enforce (default) = con un ecosystem cuyas apps no tienen el cwd en
+    'current', el script sale con 7 (8 si no se pudo evaluar) antes de 'pm2 delete' (#148); warn =
+    solo avisa. warn es para la vuelta automática de un rollback: el release de origen ya corría
+    así, y dejarlo sin arrancar sería peor.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -128,7 +133,8 @@ function New-NodeProcessScript {
         [Parameter(Mandatory)][string]$ProcessManager,
         [Parameter(Mandatory)][string]$Entrypoint,
         [Parameter(Mandatory)][string]$Port,
-        [Parameter(Mandatory)][string]$User
+        [Parameter(Mandatory)][string]$User,
+        [ValidateSet('enforce', 'warn')][string]$EcosystemCheck = 'enforce'
     )
 
     $current = "$AppDir/current"
@@ -140,6 +146,7 @@ function New-NodeProcessScript {
         '__ENV_FILE__'        = "$current/.env"
         '__PORT__'            = $Port
         '__USER__'            = $User
+        '__ECOSYSTEM_CHECK__' = $EcosystemCheck
     }
 }
 
@@ -270,7 +277,10 @@ function Get-NodeApiRollbackDetails {
     que nadie declaró. Con -Target vacío (no habrá cambio) no agrega nada.
 
     SwitchPlaceholders lleva el PORT con que se verificará el destino: Switch-Release.sh lo exige
-    en el .env del destino antes de mover 'current' (ADR 0027 §4).
+    en el .env del destino antes de mover 'current' (ADR 0027 §4). Con pm2 lleva también
+    __ECOSYSTEM_CWD__=1: el cambio vuelve a revisar, bajo el bloqueo, que cada app del ecosystem
+    del destino tenga su cwd en 'current' (#148). Un destino que no pasa ya bloquea en el plan
+    (ecocwd en DETAIL).
     #>
     [CmdletBinding()]
     param(
@@ -359,6 +369,22 @@ function Get-NodeApiRollbackDetails {
 
     $notes['Base de datos'] = New-DeployPlanRow 'no vuelve atrás: si el release activo aplicó migraciones, el destino tiene que funcionar con ese esquema' 'warn'
     $notes['No vuelve'] = New-DeployPlanRow 'shared/ (incluido un .env compartido) y la versión de Node del servidor' 'muted'
+    # Un destino cuyo ecosystem lo anclaría a releases/ no se activa (#148): pm2 seguiría corriendo
+    # ese release después de cualquier cambio de 'current'.
+    $ecoRc = "$($td['ecocwd'])"
+    if ($Config.ProcessManager -eq 'pm2' -and $ecoRc -in '7', '8') {
+        $eco = if ($td['ecosystem']) { "$($td['ecosystem'])" } else { 'el ecosystem' }
+        $why = "$($td['ecocwdwhy'])"
+        $text = if ($ecoRc -eq '7') {
+            "$eco del destino no declara un cwd dentro de current, o tiene el script en releases/, en: $why. " +
+            "pm2 quedaría anclado a ese release (#110); el rollback no procede. Corríjalo en un release nuevo " +
+            "(cwd en current, o runtime.processes en publish.yaml) y despliéguelo"
+        } else {
+            "no se pudo evaluar $eco del destino ($why): pm2 tampoco podría cargarlo; el rollback no procede"
+        }
+        $notes['Ecosystem'] = New-DeployPlanRow $text 'error'
+    }
+
     $field = "$($Config.ReleaseField)"
     $notes['Identidad'] = Get-NodeReleaseIdentityRow -ReleaseField $field -Release $Target
 
@@ -377,7 +403,9 @@ function Get-NodeApiRollbackDetails {
         ("Comprobar que los procesos de $($Config.Name) corren desde releases/${Target} (directorio y script), " +
             "que ninguno arranca con código en línea (--eval y parecidos) y que el puerto $portText lo atiende uno de ellos")
     )
-    return @{ Notes = $notes; Actions = $actions; SwitchPlaceholders = @{ '__EXPECTED_PORT__' = $tPort } }
+    $switch = @{ '__EXPECTED_PORT__' = $tPort }
+    if ($Config.ProcessManager -eq 'pm2') { $switch['__ECOSYSTEM_CWD__'] = '1' }
+    return @{ Notes = $notes; Actions = $actions; SwitchPlaceholders = $switch }
 }
 
 function ConvertTo-NodeProcessCheck {
@@ -542,7 +570,10 @@ function Invoke-NodeApiActivation {
     param(
         [Parameter(Mandatory)][string]$Release,
         $Info,
-        [Parameter(Mandatory)]$Context
+        [Parameter(Mandatory)]$Context,
+        # La vuelta automática de un rollback que no verificó: arranca el release de origen aunque
+        # su ecosystem no tenga el cwd en 'current' (solo avisa); ya corría así (#148).
+        [switch]$Revert
     )
 
     $cfg = $Context.Config
@@ -555,8 +586,15 @@ function Invoke-NodeApiActivation {
 
     Write-Host "  Reiniciando ($($cfg.ProcessManager)) desde current -> releases/$Release..." -ForegroundColor Cyan
     $manage = New-NodeProcessScript -AppDir $Context.AppDir -Name $cfg.Name -ProcessManager $cfg.ProcessManager `
-        -Entrypoint $cfg.Entrypoint -Port $port -User $ssh.User
+        -Entrypoint $cfg.Entrypoint -Port $port -User $ssh.User -EcosystemCheck $(if ($Revert) { 'warn' } else { 'enforce' })
     $code = Invoke-RemoteScript -ScriptContent $manage @sshArgs -ScriptPrefix 'psdevops_manage_nodeapi_'
+    if ($code -eq 7) {
+        return [pscustomobject]@{ Level = 'error'; Text = ("pm2 no se tocó: el ecosystem de releases/$Release no declara un cwd " +
+            "dentro de current en cada app, o tiene el script en releases/ (la salida anterior dice cuál y cómo corregirlo)") }
+    }
+    if ($code -eq 8) {
+        return [pscustomobject]@{ Level = 'error'; Text = "pm2 no se tocó: no se pudo evaluar el ecosystem de releases/$Release (la salida anterior dice por qué)" }
+    }
     if ($code -ne 0) {
         return [pscustomobject]@{ Level = 'error'; Text = "el reinicio con $($cfg.ProcessManager) falló (código $code)" }
     }
@@ -606,16 +644,28 @@ function Invoke-NodeApiReleaseCommand {
         param($Release, $Info, $Ctx)
         Invoke-NodeApiActivation -Release $Release -Info $Info -Context $Ctx
     }
+    $revert = {
+        param($Release, $Info, $Ctx)
+        Invoke-NodeApiActivation -Release $Release -Info $Info -Context $Ctx -Revert
+    }
+
+    # El listado de un rollback con pm2 evalúa el ecosystem del destino, y solo ese (#148): el de
+    # los demás releases sería código que pm2 no va a cargar. Un nombre que no es de release no
+    # se pasa al script (y no resolvería como destino de todos modos).
+    $ecoTarget = if ($cfg.ProcessManager -eq 'pm2' -and $Mode -ne 'ShowReleases' -and
+        $RollbackTo.Trim() -match '^[A-Za-z0-9._+-]+$') { $RollbackTo.Trim() } else { '' }
+    # Resolve-RollbackTarget acepta 'previous' en cualquier capitalización; el script compara exacto.
+    if ($ecoTarget -eq 'previous') { $ecoTarget = 'previous' }
 
     Invoke-ReleaseCommand -Mode $Mode -Cmdlet 'Publish-NodeApi' -Name $cfg.Name -Server $server -Ssh $ssh `
-        -AppDir $appDir -Kind 'NodeApi' -CheckPlaceholders @{ '__ENTRYPOINT__' = $cfg.Entrypoint } `
+        -AppDir $appDir -Kind 'NodeApi' -CheckPlaceholders @{ '__ENTRYPOINT__' = $cfg.Entrypoint; '__ECOSYSTEM_ROLLBACK_TO__' = $ecoTarget } `
         -SwitchPlaceholders @{ '__USE_SUDO__' = $(if ($cfg.UseSudo) { '1' } else { '0' }) } `
         -EnvFile $EnvFile -ProjectRoot $ProjectRoot -RollbackTo $RollbackTo -AutoApprove:$AutoApprove -Context $context `
         -PlanDetails {
             param($List, $Target, $Ctx)
             Get-NodeApiRollbackDetails -List $List -Target $Target -Config $Ctx.Config
         } `
-        -AfterSwitch $activate -AfterRevert $activate `
+        -AfterSwitch $activate -AfterRevert $revert `
         -ManualRestart {
             param($Release, $Info, $Ctx)
             $eco = if ($Info -and $Info.Details) { "$($Info.Details['ecosystem'])" } else { '' }

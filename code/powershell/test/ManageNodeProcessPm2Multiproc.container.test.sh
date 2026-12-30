@@ -32,8 +32,8 @@ EOF
   # El artefacto que renderiza Publish-NodeApi desde runtime.processes (api + worker).
   cat > "$D/ecosystem.config.json" <<EOF
 { "apps": [
-  { "name": "api",    "script": "server.js", "env": { "ROLE": "api" } },
-  { "name": "worker", "script": "worker.js", "env": { "ROLE": "worker" } }
+  { "name": "api",    "script": "server.js", "cwd": "/opt/app/demo/current", "env": { "ROLE": "api" } },
+  { "name": "worker", "script": "worker.js", "cwd": "/opt/app/demo/current", "env": { "ROLE": "worker" } }
 ] }
 EOF
   : > "$D/.env"

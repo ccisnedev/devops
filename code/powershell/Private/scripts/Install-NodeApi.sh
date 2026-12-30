@@ -27,6 +27,12 @@
 # Va precedido de Release-Lib.sh (Get-ReleaseScript): toma el bloqueo de la app y registra el
 # cambio de 'current' en <app>/.macss/history, como Install-StaticWeb.sh (ADR 0026):
 #   __ACTOR__       : usuario@equipo de quien ejecuta el cmdlet (default 'desconocido')
+#
+# Ecosystem de pm2 (#148): antes de mover 'current', cada app del ecosystem del release tiene que
+# tener su cwd en 'current' (macss_ecosystem_cwd, más abajo); si no, sale con 7 (8 si no se pudo
+# evaluar) y 'current' no se mueve.
+#   __PROCESS_MANAGER__ : systemd | pm2. Solo con systemd no se revisa (no usa el archivo); sin
+#                         reemplazar, se revisa el ecosystem del release si tiene uno
 
 set -e
 
@@ -71,6 +77,134 @@ RELEASE_DIR="$APP_DIR/releases/$RELEASE_ID"
 CURRENT_LINK="$APP_DIR/current"
 TARBALL="/tmp/${NAME}-${RELEASE_ID}.tar.gz"
 ENV_FILE="/tmp/${NAME}.env.production"
+
+# >>> macss_ecosystem_cwd (#148). El mismo bloque está en Install-NodeApi.sh,
+# Manage-NodeProcess.sh y ReleaseCheck-NodeApi.sh; Pm2EcosystemCwd.Tests.ps1 comprueba que las
+# tres copias son idénticas.
+#
+# Cada app del ecosystem de pm2 tiene que declarar un cwd absoluto que sea 'current' o una carpeta
+# dentro, y su script (resuelto contra ese cwd, como pm2) no puede caer en <app>/releases/. Si no,
+# pm2 registra el release físico, y un 'pm2 restart', un 'pm2 resurrect' o un rollback siguen
+# corriendo ese release sin ninguna señal (#110).
+#
+# El archivo se evalúa como pm2 lo evalúa un momento después, así que no agrega ejecución de
+# código: un .json como expresión JavaScript con vm (sin el BOM, timeout de 1 s), un .cjs/.js con
+# require, desde la carpeta del release (pm2 corre desde 'current', que resuelve a la misma carpeta
+# física; un .json sin require ni module, que no son globales donde pm2 lo evalúa). Las líneas del
+# programa empiezan con MACSS_ECO: para ignorar lo que imprima el propio
+# ecosystem. 'timeout 30' acota la evaluación: el instalador la hace con el bloqueo de la app.
+
+# macss_ecosystem_eval <dir> <current>: deja en MACSS_ECO_FILE el ecosystem que usa pm2 en <dir>
+# (.json, luego .cjs, luego .js; vacío si no hay), en MACSS_ECO_RC 0 (pasa o no hay), 7 (una app
+# no cumple) u 8 (no se pudo evaluar), y en MACSS_ECO_OUT las apps que no cumplen, una por línea
+# ('  - <app>: <problema>'), o por qué no se pudo evaluar.
+macss_ecosystem_eval() {
+    local dir="$1" current="${2%/}" f out="" rc=0 to=""
+    MACSS_ECO_FILE=""
+    MACSS_ECO_RC=0
+    MACSS_ECO_OUT=""
+    for f in ecosystem.config.json ecosystem.config.cjs ecosystem.config.js; do
+        if [ -f "$dir/$f" ]; then MACSS_ECO_FILE="$f"; break; fi
+    done
+    [ -n "$MACSS_ECO_FILE" ] || return 0
+    if ! command -v node >/dev/null 2>&1; then
+        MACSS_ECO_RC=8
+        MACSS_ECO_OUT="node no está en el PATH"
+        return 0
+    fi
+    if command -v timeout >/dev/null 2>&1; then to="timeout 30"; fi
+    out="$(cd "$dir" && $to node -e '
+        const path = require("path"), fs = require("fs"), vm = require("vm");
+        const [file, cur0] = process.argv.slice(1);
+        const say = s => fs.writeSync(1, "MACSS_ECO:" + String(s).replace(/[\r\n]+/g, " ") + "\n");
+        const cannot = e => { say((e && e.message) || e); process.exit(2); };
+        process.on("uncaughtException", cannot);
+        const norm = p => path.posix.normalize(p).replace(/\/+$/, "") || "/";
+        const inside = (p, d) => p === d || p.startsWith(d + "/");
+        const current = norm(cur0);
+        const full = path.resolve(file);
+        let cfg;
+        try {
+            if (file.endsWith(".json")) {
+                const src = fs.readFileSync(full, "utf8").replace(/^\uFEFF/, "");
+                // pm2 lo evalúa desde su módulo: require, module y exports no son globales allí.
+                ["require", "module", "exports", "__filename", "__dirname"].forEach(k => { delete globalThis[k]; });
+                cfg = vm.runInThisContext("(" + src + ")", { filename: full, displayErrors: false, timeout: 1000 });
+            } else {
+                cfg = require(full);
+            }
+        } catch (e) { cannot(e); }
+        if (cfg === null || typeof cfg !== "object") cannot(file + " no define un objeto con apps, y pm2 no podría cargarlo");
+        const list = cfg.apps || cfg.pm2 || cfg;
+        const apps = Array.isArray(list) ? list : [list];
+        const releases = [norm(path.posix.dirname(current) + "/releases")];
+        try { releases.push(fs.realpathSync(releases[0])); } catch (e) {}
+        let bad = 0;
+        apps.forEach((a, i) => {
+            const s = a && (a.script || a.cmd || a.command);
+            const name = (a && a.name) || (s ? path.posix.basename(String(s), path.posix.extname(String(s))) : "") || "#" + (i + 1);
+            if (!s) {
+                const esm = cfg.default !== undefined ? ": parece un módulo ESM (export default), y pm2 lo carga con require; use ecosystem.config.cjs con module.exports" : "";
+                cannot("la app " + name + " no declara script, y pm2 no podría arrancarla" + esm);
+            }
+            const c = a.cwd;
+            const n = typeof c === "string" && c.startsWith("/") ? norm(c) : "";
+            let why = "";
+            if (n === "" || !inside(n, current)) {
+                why = c === undefined ? "sin cwd" : "cwd " + JSON.stringify(c);
+            } else if (String(s).indexOf(" ") < 0) {
+                const exec = norm(path.posix.resolve(n, String(s)));
+                if (releases.some(r => inside(exec, r))) why = "script " + JSON.stringify(s) + " dentro de releases/";
+            }
+            if (why) { bad++; say("  - " + name + ": " + why); }
+        });
+        process.exit(bad ? 1 : 0);
+    ' "$MACSS_ECO_FILE" "$current" 2>&1)" || rc=$?
+    MACSS_ECO_OUT="$(printf '%s\n' "$out" | sed -n 's/^MACSS_ECO://p')"
+    case "$rc" in
+        0) ;;
+        1) MACSS_ECO_RC=7 ;;
+        124)
+            MACSS_ECO_RC=8
+            MACSS_ECO_OUT="su evaluación no terminó en 30 s"
+            ;;
+        *)
+            MACSS_ECO_RC=8
+            [ -n "$MACSS_ECO_OUT" ] || MACSS_ECO_OUT="node terminó con código $rc"
+            ;;
+    esac
+    return 0
+}
+
+# macss_ecosystem_cwd <dir> <current> [enforce|warn]: 0 si el ecosystem de <dir> pasa (o no hay);
+# si no, el mensaje en stderr y 7 u 8 (ver macss_ecosystem_eval). Con warn solo avisa y devuelve
+# 0: es la vuelta automática a un release que ya corría así, y no se puede dejar sin arrancar.
+macss_ecosystem_cwd() {
+    local dir="$1" current="${2%/}" mode="${3:-enforce}" level="ERROR"
+    macss_ecosystem_eval "$dir" "$current"
+    [ "$MACSS_ECO_RC" = 0 ] && return 0
+    [ "$mode" = "warn" ] && level="AVISO"
+    if [ "$MACSS_ECO_RC" = 7 ]; then
+        echo "$level: $MACSS_ECO_FILE no declara un cwd dentro de $current, o tiene el script en releases/, en estas apps de pm2:" >&2
+        printf '%s\n' "$MACSS_ECO_OUT" >&2
+        echo "  Así pm2 registra el directorio físico del release, y un 'pm2 restart', un 'pm2 resurrect'" >&2
+        echo "  o un rollback seguirían corriendo ese release (#110). Corríjalo de una de estas formas:" >&2
+        echo "    - declare cwd: '$current' (o una carpeta dentro de current) en cada app de $MACSS_ECO_FILE," >&2
+        echo "      con su script dentro de current o relativo a él;" >&2
+        echo "    - o declare runtime.processes en publish.yaml: el ecosystem.config.json que genera el módulo" >&2
+        echo "      ya lo declara (y tiene prioridad sobre $MACSS_ECO_FILE, que puede quitar del repositorio)." >&2
+    else
+        echo "$level: no se pudo evaluar $MACSS_ECO_FILE para revisar el cwd de sus apps: $MACSS_ECO_OUT" >&2
+        echo "  Se evalúa como lo hace pm2 (un .json como expresión JavaScript, un .cjs/.js con require):" >&2
+        echo "  pm2 tampoco podría cargarlo así." >&2
+    fi
+    if [ "$mode" = "warn" ]; then
+        echo "  Se arranca igual: es la vuelta a un release que ya corría así." >&2
+        return 0
+    fi
+    return "$MACSS_ECO_RC"
+}
+# <<< macss_ecosystem_cwd
 
 # ─── 1. Verificar Node.js ───────────────────────────────
 if [ "$NODE_VERSION_REQ" = "none" ]; then
@@ -245,6 +379,19 @@ if [ "$PROCESS_MANAGER" = "pm2" ] && [ -f "$RELEASE_DIR/.env" ] \
         echo "  Ponga entre comillas simples los valores con espacios o caracteres de shell: CLAVE='valor con espacios'." >&2
         echo "  No se movió 'current': la app sigue con el release que corre; $RELEASE_ID quedó sin activar." >&2
         exit 9
+    fi
+fi
+
+# ─── 6b. Ecosystem de pm2: cada app con cwd en 'current' (#148) ───
+# Antes de mover 'current': si falla, el release que corre y sus procesos no se tocan. La carpeta
+# del release nuevo queda, sin activar, como después de cualquier otro paso fallido.
+if [ "$PROCESS_MANAGER" != "systemd" ]; then
+    ECO_RC=0
+    macss_ecosystem_cwd "$RELEASE_DIR" "$CURRENT_LINK" || ECO_RC=$?
+    if [ "$ECO_RC" != 0 ]; then
+        PREV="$(macss_current_release "$APP_DIR")"
+        echo "  No se movió 'current' (${PREV:+sigue en $PREV; }el release $RELEASE_ID quedó sin activar): la app sigue como estaba." >&2
+        exit "$ECO_RC"
     fi
 fi
 

@@ -208,7 +208,7 @@ GOD_PID="$(cat "${PM2_HOME:-$HOME/.pm2}/pm2.pid" 2>/dev/null)"
 # estar vacío), una línea O por opción del intérprete, y E. Un nombre declarado que no corre: P
 # con pid 0.
 pm2_out="$(pm2 jlist 2>/dev/null | node -e '
-    const fs = require("fs"), path = require("path");
+    const fs = require("fs"), path = require("path"), vm = require("vm");
     let raw = ""; process.stdin.on("data", d => raw += d).on("end", () => {
         let apps;
         try { apps = JSON.parse(raw.slice(raw.indexOf("["))); } catch (e) { console.log("PM:unreadable"); return; }
@@ -224,8 +224,11 @@ pm2_out="$(pm2 jlist 2>/dev/null | node -e '
             const file = path.join(appDir, "current", f);
             if (!fs.existsSync(file)) continue;
             try {
-                const cfg = f.endsWith(".json") ? JSON.parse(fs.readFileSync(file, "utf8")) : require(file);
-                names = [].concat((cfg && cfg.apps) || cfg || []).map(a => a && (a.name ||
+                // Como pm2 (y macss_ecosystem_cwd, #148): un .json es una expresión, sin el BOM.
+                const cfg = f.endsWith(".json")
+                    ? vm.runInThisContext("(" + fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "") + ")", { filename: file, timeout: 1000 })
+                    : require(file);
+                names = [].concat((cfg && (cfg.apps || cfg.pm2)) || cfg || []).map(a => a && (a.name ||
                     (a.script ? path.basename(String(a.script), path.extname(String(a.script))) : ""))).filter(Boolean).map(String);
             } catch (e) { console.log("PM:ecosystem"); return; }
             break;

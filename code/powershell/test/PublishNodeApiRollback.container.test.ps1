@@ -21,9 +21,9 @@ se dice, la verificación prueba qué código responde.
   H. Un destino que no arranca: vuelta automática al release en que estaba, reiniciado y verificado.
   I. Un proceso que sigue corriendo desde otro release es un fallo aunque el healthcheck esté en
      verde: vuelta automática.
-  J. Un proceso cuyo directorio es el del destino pero cuyo script es de otro release también es
-     un fallo, con health.releaseField (responde otro release) y sin él (el script): vuelta
-     automática.
+  J. Un ecosystem del destino con cwd en current pero el script fijado a otro release: el plan lo
+     bloquea (#148, pm2 guardaría esa ruta) y current no se mueve. Un script de otro release que
+     la revisión del ecosystem no ve (un alias fuera de la app) lo encuentra el sondeo: caso U.
   K. Si el destino pierde PORT, o lo cambia, entre el plan y el cambio, el servidor se niega a
      mover current y no escribe el historial.
   L. Si current cambia entre el plan y el cambio, el error dice a qué apunta ahora.
@@ -60,13 +60,17 @@ El empaquetado (build:false) corre en WSL, como en un despliegue real desde Wind
 Opt-in: no lo recoge la corrida Pester de CI (igual que los *.container.test.*).
 
 .NOTES
-Requiere: docker, ssh, scp, ssh-keygen, git, npm y WSL con node/npm. Usa el puerto host 22026.
+Requiere: docker, ssh, scp, ssh-keygen, git, npm y WSL con node/npm. Usa el puerto host 22026
+(-SshHostPort) y el contenedor -ContainerName.
 #>
 [CmdletBinding()]
-param([int]$SshHostPort = 22026)
+param(
+    [int]$SshHostPort = 22026,
+    [string]$ContainerName = 'macss-nodeapi-rollback-test'
+)
 
 $ErrorActionPreference = 'Stop'
-$CONTAINER = 'macss-nodeapi-rollback-test'
+$CONTAINER = $ContainerName
 $IMG = 'node:22-bookworm-slim'
 $APP = 'demo'
 $PORT = 3100
@@ -371,29 +375,20 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP
 
         # ── J. El script de otro release ────────────────────────────────────
         Write-Host "==> J. El ecosystem del destino ancla el script a otro release" -ForegroundColor Cyan
-        # cwd en current (resuelve al destino) y el script fijado a releases/<r1>: el healthcheck
-        # responde y el directorio del proceso es el del destino, pero el código que corre no.
+        # cwd en current (resuelve al destino) y el script fijado a releases/<r1>: pm2 guardaría esa
+        # ruta física (pm_exec_path). Desde #148 el plan del rollback lo bloquea.
         Reset-ToR1
         $eco = "$rel/$r2/ecosystem.config.json"
         Invoke-InContainer -AsDeploy @"
 cp $eco /tmp/eco.bak
 node -e 'const fs = require("fs"), [p, s] = process.argv.slice(1); const e = JSON.parse(fs.readFileSync(p)); e.apps[0].script = s; fs.writeFileSync(p, JSON.stringify(e));' $eco $rel/$r1/server.js
 "@ | Out-Null
+        $before = (Get-ServerHistory).Count
         $err = Invoke-Rollback $r2
         Write-Host "    $err" -ForegroundColor DarkGray
-        Write-Host "    current: $(Current); sirve: $(Served)" -ForegroundColor DarkGray
-        Check ($err -match "/health responde con release=$([regex]::Escape($r1)), pero se esperaba release=$([regex]::Escape($r2)): el código que responde no es el de releases/$([regex]::Escape($r2))") 'con health.releaseField: responde el otro release, y lo dice'
-        Check ($err -match "Se volvió a $([regex]::Escape($r1)).*reiniciado y verificado") 'vuelve al release en que estaba, verificado'
-        Check ((Current) -eq $r1) 'current quedó en r1'
-        Check ((Get-LiveRelease) -eq $r1) 'el proceso vivo corre desde r1'
-        Check ((Get-ServerHistory)[-1] -match "`trevert`t$([regex]::Escape($r2))`t$([regex]::Escape($r1))`t") 'el historial registra la vuelta como revert'
-        # Sin health.releaseField, el sondeo de procesos lo encuentra por el script.
-        Set-Identity $false
-        $err = Invoke-Rollback $r2
-        Set-Identity $true
-        Write-Host "    $err" -ForegroundColor DarkGray
-        Check ($err -match "$APP \(pid \d+\) corre desde releases/$([regex]::Escape($r2)), pero su script viene de releases/$([regex]::Escape($r1))") 'sin health.releaseField: nombra el proceso y el release del que viene su script'
-        Check (((Current) -eq $r1) -and ((Get-LiveRelease) -eq $r1)) 'y también vuelve a r1'
+        Check ($err -match 'No se puede volver atrás' -and $err -match "Ecosystem: .*script `"$([regex]::Escape("$rel/$r1/server.js"))`" dentro de releases/") 'el plan lo bloquea y nombra el script'
+        Check (((Current) -eq $r1) -and ((Get-LiveRelease) -eq $r1)) 'current y el proceso siguen en r1'
+        Check ((Get-ServerHistory).Count -eq $before) 'nada quedó en el historial'
         Invoke-InContainer -AsDeploy "cp /tmp/eco.bak $eco" | Out-Null
 
         # ── K. El destino pierde o cambia PORT después del plan ─────────────

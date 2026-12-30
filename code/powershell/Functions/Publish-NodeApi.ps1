@@ -23,6 +23,11 @@ El cmdlet `Publish-NodeApi` gestiona el ciclo completo de despliegue de APIs Typ
 - Sube dist/ + node_modules/ + package.json al servidor (no requiere internet en el servidor).
 - Usa releases versionados con symlink `current`, movido en un solo paso.
 - Soporta systemd (default) y PM2 como process managers.
+- Con pm2, cada app del ecosystem tiene que declarar un cwd dentro de `current` (#148, ADR 0005
+  §4): sin él pm2 la ancla al release físico y un restart o un rollback siguen corriendo el
+  código viejo. El ecosystem.config.json que genera el módulo (runtime.env / runtime.processes)
+  ya lo declara. Uno escrito a mano en .json se revisa en -Plan y antes de confirmar; un .js o
+  .cjs es código y lo evalúa el servidor antes de mover `current`. Si falta, no se despliega.
 - Verifica con un healthcheck en {basePath}/health: health.retries intentos, cada
   health.interval segundos. Cada intento va directo a 127.0.0.1 (sin proxy), tiene un tope de
   10 s (5 s para conectar) y pasa solo con una respuesta 2xx completa (no sigue redirecciones);
@@ -523,6 +528,17 @@ function Publish-NodeApi {
                 if ($nodeCheck.Level -eq 'error') {
                     throw "Publish-NodeApi no despliega: $($nodeCheck.Text)"
                 }
+                # El ecosystem de pm2: cada app con cwd en current (#148). Un .js/.cjs lo revisa el
+                # servidor, antes de mover current.
+                $ecoCheck = Get-NodeApiEcosystemCheck -ProjectRoot $cwd -PublishConfig $deployConfig `
+                    -ProcessManager $processManager -AppName $appName -Entrypoint $entrypoint -Current $currentLink
+                if ($ecoCheck.Level -eq 'error') {
+                    throw "Publish-NodeApi no despliega: $($ecoCheck.Text)"
+                }
+                if ($ecoCheck.Level -ne 'none') {
+                    Write-Host "  Ecosystem:  $($ecoCheck.Text)" -ForegroundColor Cyan
+                    Write-Host ""
+                }
 
                 # ─── Confirmation (ADR 0002): the summary above is the plan; confirm before applying. ───
                 if (-not (Confirm-MacssChange -Action "Deploy $appName $release to '$server' ($processManager)" -AutoApprove:$AutoApprove)) {
@@ -630,6 +646,12 @@ function Publish-NodeApi {
                     if ($exitCode -eq 75) {
                         throw "No se instaló: otra operación (despliegue o rollback) está en curso en $remoteRoot/$appName. Espere a que termine y repita."
                     }
+                    if ($exitCode -eq 7) {
+                        throw "No se instaló: el ecosystem del release no declara un cwd dentro de $currentLink en cada app, o tiene el script en releases/ (la salida anterior dice cuál y cómo corregirlo). 'current' no se movió."
+                    }
+                    if ($exitCode -eq 8) {
+                        throw "No se instaló: no se pudo evaluar el ecosystem del release para revisar el cwd de sus apps (la salida anterior dice por qué). 'current' no se movió."
+                    }
                     if ($exitCode -ne 0) {
                         throw "Instalación falló con código $exitCode. Revise la salida anterior."
                     }
@@ -646,6 +668,9 @@ function Publish-NodeApi {
                                                     -KeyPath $privateKeyPath `
                                                     -ScriptPrefix "psdevops_manage_nodeapi_"
 
+                    if ($exitCode -in 7, 8) {
+                        throw "Configuración de ${processManager}: el ecosystem de current no pasó la revisión de cwd (#148; la salida anterior dice por qué). pm2 no se tocó: los procesos siguen corriendo el release anterior, aunque 'current' ya apunta al nuevo."
+                    }
                     if ($exitCode -ne 0) {
                         throw "Configuración de $processManager falló con código $exitCode"
                     }
@@ -836,6 +861,14 @@ function Publish-NodeApi {
                 }
                 $identidad = Get-NodeReleaseIdentityRow -ReleaseField $releaseField -Release $release
                 Write-Host "  Identidad:  $($identidad.Text)" -ForegroundColor $(if ($identidad.Level -eq 'ok') { 'White' } else { 'Yellow' })
+                # El ecosystem de pm2 (#148): -Apply no procede si una app no tiene cwd en current.
+                $ecoCheck = Get-NodeApiEcosystemCheck -ProjectRoot $cwd -PublishConfig $deployConfig `
+                    -ProcessManager $processManager -AppName $appName -Entrypoint $entrypoint -Current "$remoteRoot/$appName/current"
+                if ($ecoCheck.Level -eq 'error') {
+                    Write-Host "  Ecosystem:  BLOQUEANTE: $($ecoCheck.Text) -Apply no procederá." -ForegroundColor Red
+                } elseif ($ecoCheck.Level -ne 'none') {
+                    Write-Host "  Ecosystem:  $($ecoCheck.Text)" -ForegroundColor White
+                }
                 Write-Host ""
 
                 # ─── 5. Consultar estado del servidor ────────

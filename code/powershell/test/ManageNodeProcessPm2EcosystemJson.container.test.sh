@@ -42,7 +42,7 @@ EOF
 
   # The artifact Publish-NodeApi renders from publish.yaml (name + script + env as DATA).
   cat > "$D/ecosystem.config.json" <<EOF
-{ "apps": [ { "name": "worker", "script": "server.js", "env": { "ROLE": "worker" } } ] }
+{ "apps": [ { "name": "worker", "script": "server.js", "cwd": "/opt/app/demo/current", "env": { "ROLE": "worker" } } ] }
 EOF
   : > "$D/.env"
 

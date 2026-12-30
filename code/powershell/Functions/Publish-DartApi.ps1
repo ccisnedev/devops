@@ -424,6 +424,13 @@ function Publish-DartApi {
                     if ($exitCode -eq 75) {
                         throw "No se instaló: otra operación (despliegue o rollback) está en curso en $remoteRoot/$appName. Espere a que termine y repita."
                     }
+                    # Ecosystem de pm2 sin cwd en 'current' (7) o que no se pudo evaluar (8), #148.
+                    if ($exitCode -eq 7) {
+                        throw "No se instaló: el ecosystem del release no declara un cwd dentro de $remoteRoot/$appName/current en cada app, o tiene el script en releases/ (la salida anterior dice cuál y cómo corregirlo). 'current' no se movió."
+                    }
+                    if ($exitCode -eq 8) {
+                        throw "No se instaló: no se pudo evaluar el ecosystem del release para revisar el cwd de sus apps (la salida anterior dice por qué). 'current' no se movió."
+                    }
                     if ($exitCode -ne 0) {
                         throw "Instalación falló con código $exitCode. Revise la salida anterior."
                     }
@@ -446,6 +453,9 @@ function Publish-DartApi {
                                                     -User $user -IP $ip -Port $sshPort `
                                                     -KeyPath $privateKeyPath `
                                                     -ScriptPrefix "psdevops_manage_dartapi_"
+                    if ($exitCode -in 7, 8) {
+                        throw "Configuración de ${processManager}: el ecosystem de current no pasó la revisión de cwd (#148; la salida anterior dice por qué). pm2 no se tocó: los procesos siguen corriendo el release anterior, aunque 'current' ya apunta al nuevo."
+                    }
                     if ($exitCode -ne 0) {
                         throw "Configuración de $processManager falló con código $exitCode"
                     }
