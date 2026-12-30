@@ -1,56 +1,150 @@
 #!/usr/bin/env bash
-# Build-NodeApiPackage.sh (ADR 0003, build:false)
-# Builds the deploy package for a no-build Node API in an EPHEMERAL temp dir
-# (mktemp -d), so it never mutates the user's working tree and never runs the
-# heavy npm ci over drvfs (/mnt/c) when invoked from WSL on a Windows host.
+# Build-NodeApiPackage.sh (ADR 0003, ADR 0031)
+# Builds the deploy package of a Node API from a commit, in an EPHEMERAL Linux temp dir
+# (mktemp -d). It never touches the developer's project folder, and never runs npm over drvfs
+# (/mnt/c) when invoked from WSL on a Windows host: native modules (*.node) are compiled for Linux.
 #
-# Read from stdin (bash -s). Positional args:
-#   $1 = SRC_TAR      path to the source tar (git archive HEAD, tracked files only)
-#   $2 = ENTRYPOINT   entrypoint relative path (e.g. server.js); validated as versioned
-#   $3 = OUT_TARBALL  output .tar.gz path (source + production node_modules)
+# Positional args:
+#   $1 = SRC_TAR      the commit's tree (git archive HEAD, tracked files only)
+#   $2 = ENTRYPOINT   entrypoint relative path (dist/main.js, server.js)
+#   $3 = OUT_TARBALL  output .tar.gz path
+#   $4 = MODE         source (runtime.build: false, default) | build (runtime.build: true)
 #
-# The only filesystem touch points on drvfs (when in WSL) are reading SRC_TAR and
-# writing OUT_TARBALL: two single-file operations. All the npm ci churn stays on
-# the native (ext4) filesystem under mktemp.
+# Three stages, one function each, so a different package manager (pnpm workspaces, issue #191)
+# replaces install_and_build (and, if it needs the workspace root, prepare_tree) only:
+#   prepare_tree       unpack the commit into the temp dir; check the lockfile
+#   install_and_build  source: npm ci --omit=dev
+#                      build:  npm ci (with devDependencies) + npm run build + npm ci --omit=dev
+#   package_release    check the entrypoint and that every *.node is ELF; write the tarball
+#
+# The only touch points outside the temp dir are reading SRC_TAR and writing OUT_TARBALL.
+#
+# Exit codes: 2 bad MODE, 3 entrypoint not in the commit (source), 4 no node_modules,
+# 5 no lockfile, 6 the build did not produce the entrypoint, 7 a *.node is not ELF,
+# 8 the temp dir is not on a Linux filesystem, 10 npm ci, 11 npm run build, 12 npm ci --omit=dev.
 set -euo pipefail
 
 SRC_TAR="${1:?missing SRC_TAR}"
 ENTRYPOINT="${2:?missing ENTRYPOINT}"
 OUT_TARBALL="${3:?missing OUT_TARBALL}"
+MODE="${4:-source}"
+
+fail() {
+  local code="$1"; shift
+  local line
+  for line in "$@"; do echo "ERROR: $line" >&2; done
+  exit "$code"
+}
+
+case "$MODE" in
+  source|build) ;;
+  *) fail 2 "unknown MODE '$MODE' (expected: source | build)." ;;
+esac
 
 BUILD_DIR="$(mktemp -d)"
 trap 'rm -rf "$BUILD_DIR"' EXIT
 
-# 1. Unpack the versioned source into the ephemeral build dir.
-tar -xf "$SRC_TAR" -C "$BUILD_DIR"
+# ── 1. prepare_tree ──────────────────────────────────────────────────────────
+prepare_tree() {
+  case "$BUILD_DIR" in
+    /mnt/*) fail 8 "the temp dir '$BUILD_DIR' is on a Windows drive; set TMPDIR to a Linux path." ;;
+  esac
+  echo "Build dir: $BUILD_DIR (Linux filesystem, removed at the end)"
 
-# 2. The entrypoint must be a tracked file (present in the git archive).
-if [ ! -f "$BUILD_DIR/$ENTRYPOINT" ]; then
-  echo "ERROR: entrypoint '$ENTRYPOINT' is not versioned in git (absent from HEAD)." >&2
-  exit 3
-fi
+  tar -xf "$SRC_TAR" -C "$BUILD_DIR"
 
-# 2b. npm ci needs a committed lockfile for a reproducible install. build:false
-# ships from git HEAD, so the lockfile must be tracked (not gitignored).
-if [ ! -f "$BUILD_DIR/package-lock.json" ] && [ ! -f "$BUILD_DIR/npm-shrinkwrap.json" ]; then
-  echo "ERROR: no package-lock.json (nor npm-shrinkwrap.json) is versioned in HEAD." >&2
-  echo "       build:false uses 'npm ci' for a reproducible install, which requires the lockfile." >&2
-  echo "       Fix: commit the lockfile in the project repo:" >&2
-  echo "         1) remove 'package-lock.json' from .gitignore" >&2
-  echo "         2) git add package-lock.json && git commit" >&2
-  echo "         3) re-run Publish-NodeApi -Apply" >&2
-  exit 5
-fi
+  # build:false ships the source as is: the entrypoint must be a tracked file.
+  if [ "$MODE" = source ] && [ ! -f "$BUILD_DIR/$ENTRYPOINT" ]; then
+    fail 3 "entrypoint '$ENTRYPOINT' is not versioned in git (absent from HEAD)."
+  fi
 
-# 3. Production node_modules, built natively (ext4) for the Linux target.
-cd "$BUILD_DIR"
-npm ci --omit=dev
+  # npm ci needs a committed lockfile for a reproducible install.
+  if [ ! -f "$BUILD_DIR/package-lock.json" ] && [ ! -f "$BUILD_DIR/npm-shrinkwrap.json" ]; then
+    fail 5 "no package-lock.json (nor npm-shrinkwrap.json) is versioned in HEAD." \
+           "      Publish-NodeApi uses 'npm ci' for a reproducible install, which requires the lockfile." \
+           "      Fix: commit the lockfile in the project repo:" \
+           "        1) remove 'package-lock.json' from .gitignore" \
+           "        2) git add package-lock.json && git commit" \
+           "        3) re-run Publish-NodeApi -Apply"
+  fi
+}
 
-if [ ! -d node_modules ]; then
-  echo "ERROR: node_modules missing after 'npm ci --omit=dev'." >&2
-  exit 4
-fi
+# ── 2. install_and_build ─────────────────────────────────────────────────────
+install_and_build() {
+  cd "$BUILD_DIR"
+  if [ "$MODE" = build ]; then
+    echo "npm ci (with devDependencies)..."
+    npm ci --include=dev --no-audit --no-fund || fail 10 "npm ci failed (exit $?)."
+    echo "npm run build..."
+    npm run build || fail 11 "npm run build failed (exit $?)."
+    if [ ! -f "$ENTRYPOINT" ]; then
+      fail 6 "the build finished but did not produce the entrypoint '$ENTRYPOINT'." \
+             "      Check tsconfig.json (outDir) and runtime.entrypoint in publish.yaml."
+    fi
+    echo "Build OK ($ENTRYPOINT)"
+  fi
+  echo "npm ci --omit=dev (production)..."
+  npm ci --omit=dev --no-audit --no-fund || fail 12 "npm ci --omit=dev failed (exit $?)."
+  if [ ! -d node_modules ]; then
+    fail 4 "node_modules missing after 'npm ci --omit=dev'."
+  fi
+}
 
-# 4. Package source + node_modules into the output tarball.
-tar -czf "$OUT_TARBALL" .
-echo "OK: package built at $OUT_TARBALL"
+# ── 3. package_release ───────────────────────────────────────────────────────
+describe_binary() {
+  case "$1" in
+    4d5a*) echo "PE, a Windows binary" ;;
+    feedface|feedfacf|cefaedfe|cffaedfe|cafebabe) echo "Mach-O, a macOS binary" ;;
+    *) echo "unknown format, first bytes $1" ;;
+  esac
+}
+
+package_release() {
+  cd "$BUILD_DIR"
+  local items=()
+  if [ "$MODE" = build ]; then
+    # The compiled output (the entrypoint's top folder: dist/main.js -> dist), production
+    # node_modules, package.json, and ecosystem.config.js when it is versioned.
+    items=("${ENTRYPOINT%%/*}" node_modules package.json)
+    if [ -f ecosystem.config.js ]; then items+=(ecosystem.config.js); fi
+  else
+    items=(.)
+  fi
+
+  if [ ! -f "$ENTRYPOINT" ]; then
+    fail 6 "the package does not contain the entrypoint '$ENTRYPOINT'."
+  fi
+
+  # Every *.node must load on the Linux server. A binary under a folder named for another
+  # platform (prebuilds/win32-x64, prebuilds/darwin-x64+arm64) is a prebuild the package picks
+  # at runtime by platform: it is not the one Linux loads, so it does not block.
+  local f magic rel elf=0 other=0
+  local bad=()
+  while IFS= read -r -d '' f; do
+    rel="${f#./}"
+    magic="$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')"
+    if [ "$magic" = "7f454c46" ]; then elf=$((elf + 1)); continue; fi
+    if printf '/%s\n' "$rel" | grep -Eq '/(win32|darwin|freebsd|openbsd|sunos|aix|android)([-_.+][^/]*)?/'; then
+      other=$((other + 1)); continue
+    fi
+    bad+=("$rel ($(describe_binary "$magic"))")
+  done < <(find "${items[@]}" -type f -name '*.node' -print0)
+
+  if [ "${#bad[@]}" -gt 0 ]; then
+    echo "ERROR: these native modules are not ELF (Linux) binaries and would not load on the server:" >&2
+    for f in "${bad[@]}"; do echo "ERROR:   $f" >&2; done
+    fail 7 "the server needs ELF binaries: native modules must be compiled on Linux by npm ci; a committed binary for another platform cannot be deployed."
+  fi
+  if [ "$other" -gt 0 ]; then
+    echo "Native modules: $elf ELF, $other prebuilt for other platforms (ignored)"
+  else
+    echo "Native modules: $elf ELF"
+  fi
+
+  tar -czf "$OUT_TARBALL" "${items[@]}"
+  echo "OK: package built at $OUT_TARBALL"
+}
+
+prepare_tree
+install_and_build
+package_release

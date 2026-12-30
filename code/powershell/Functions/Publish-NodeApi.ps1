@@ -6,7 +6,13 @@ Despliega una API Node.js/TypeScript a un servidor Linux remoto vía SSH.
 El cmdlet `Publish-NodeApi` gestiona el ciclo completo de despliegue de APIs TypeScript:
 - Lee `name` y `version` de `package.json` (single source of truth).
 - Lee la configuración de despliegue de `publish.yaml`.
-- Ejecuta build local (npm ci + tsc) y empaqueta los artefactos compilados.
+- Arma el artefacto desde el commit HEAD, nunca en la carpeta del proyecto (ADR 0031): copia el
+  commit (git archive) a un directorio temporal de Linux -en Windows, dentro de WSL, en su sistema
+  de archivos y no en /mnt/c- y ahí corre npm ci + npm run build + npm ci --omit=dev
+  (build:true) o npm ci --omit=dev (build:false). El node_modules, el dist y los archivos
+  generados de la carpeta del proyecto no se tocan, y los módulos nativos (*.node) salen
+  compilados para Linux. Antes de subir verifica que exista el entrypoint y que cada .node sea
+  ELF (los de una carpeta de otra plataforma, como prebuilds/win32-x64, se ignoran).
 - Sube dist/ + node_modules/ + package.json al servidor (no requiere internet en el servidor).
 - Usa releases versionados con symlink `current`, movido en un solo paso.
 - Soporta systemd (default) y PM2 como process managers.
@@ -45,6 +51,12 @@ desplegar se comprueba que el servidor tenga las claves que .env.example declara
 .PARAMETER DeployReport
 Muestra las acciones que realizará -Publish sin ejecutarlas.
 Consulta el servidor para mostrar: versión actual, si la release existe, estado del servicio.
+Dice también desde qué commit y dónde se arma el artefacto (fila Origen).
+
+.PARAMETER AllowDirty
+Con cambios sin commitear en la carpeta del componente, -Apply se niega: el artefacto se arma
+desde HEAD y esos cambios no irían en el release. -AllowDirty despliega HEAD igual, sin esos
+cambios, y marca el release -dirty. Vale para build:true y build:false.
 
 .PARAMETER ShowReleases
 Lista los releases del servidor (fecha, tamaño, si están completos), marca `current` y
@@ -94,7 +106,8 @@ Versión: 2.0.0
 Autor: @ccisnedev
 Requiere:
   - Configuración del host en ~/.ssh/config (Host, HostName, User, Port, IdentityFile)
-  - Node.js y npm instalados localmente para el build
+  - Un repositorio git: el artefacto se arma desde HEAD, con el lockfile versionado
+  - Node.js y npm en Linux para el build: en Windows, dentro de WSL; en Linux, los del equipo
   - Node.js en el servidor remoto (solo runtime, no necesita internet)
   - PM2 o systemd según la configuración de publish.yaml
   - Módulo powershell-yaml para parseo de publish.yaml
@@ -138,7 +151,7 @@ function Publish-NodeApi {
         [switch]$AutoApprove,
 
         [Parameter(ParameterSetName = 'Apply',
-            HelpMessage = "Allow deploying a dirty worktree in build:false (packages the working dir, tags +dirty)")]
+            HelpMessage = "Deploy HEAD even with uncommitted changes (they are not included; the release is tagged -dirty)")]
         [switch]$AllowDirty,
 
         [Parameter(Mandatory, ParameterSetName = 'PushShared',
@@ -348,26 +361,12 @@ function Publish-NodeApi {
                     throw "No se encontró tsconfig.json en $cwd (requerido en modo build:true). Para una API sin build declare 'runtime.build: false' en publish.yaml."
                 }
 
-                # ─── Identidad de release: v{version}+{shortSha} (ADR 0003) ───
-                $gitSha = (& git -C $cwd rev-parse --short HEAD 2>$null)
-                $inGitRepo = ($LASTEXITCODE -eq 0 -and $gitSha)
-                if ($inGitRepo) {
-                    # Guard de árbol limpio: build:false despliega desde HEAD.
-                    if (-not $runtime.Build -and -not (Test-CleanWorktree -Path $cwd)) {
-                        if (-not $AllowDirty) {
-                            throw "El árbol de trabajo tiene cambios sin commitear. build:false despliega desde HEAD (git archive); commitee los cambios o use -AllowDirty."
-                        }
-                        Write-Warning "Árbol sucio: -AllowDirty empaqueta el working dir. La release se marcará +dirty."
-                        $gitSha = "$gitSha-dirty"
-                    }
-                    $release = Get-ReleaseId -Version $appVersion -ShortSha $gitSha
-                } else {
-                    if (-not $runtime.Build) {
-                        throw "build:false requiere un repositorio git (el artefacto se arma desde HEAD). No se detectó repo en $cwd."
-                    }
-                    $gitSha = ''
-                    $release = "v$appVersion"
-                }
+                # ─── Identidad de release: v{version}+{shortSha} (ADR 0003, ADR 0031) ───
+                # build:true y build:false arman el artefacto desde HEAD (git archive), así que
+                # los dos exigen el árbol limpio, salvo -AllowDirty (despliega HEAD, marca -dirty).
+                $source = Resolve-NodeApiSourceCommit -ProjectRoot $cwd -Version $appVersion -AllowDirty:$AllowDirty
+                $gitSha = $source.GitSha
+                $release = $source.ReleaseId
 
                 # env file (PORT + destino). ADR 0004: el destino sale de MACSS_DEPLOY_SSH_ALIAS
                 # del env elegido, no de publish.yaml (que ya no lleva 'server').
@@ -463,6 +462,10 @@ function Publish-NodeApi {
                 Write-Host "  Proyecto:   $appName" -ForegroundColor Cyan
                 Write-Host "  Release:    $release" -ForegroundColor Cyan
                 Write-Host "  Runtime:    $(if ($runtime.Build) { 'build (TypeScript)' } else { 'no-build (source)' }) → $entrypoint" -ForegroundColor Cyan
+                $isWindowsHost = ($env:OS -eq 'Windows_NT')
+                $buildStrategy = Get-ProdModulesPlan -IsWindowsHost $isWindowsHost
+                $buildDistro = if ($buildStrategy -eq 'wsl') { Get-ValidWSLDistro } else { '' }
+                Write-Host "  Origen:     commit $($source.Commit) (HEAD), se arma en $(Get-NodeApiBuildLocation -Strategy $buildStrategy -Distro $buildDistro)" -ForegroundColor Cyan
                 if (@($runtime.SharedPaths).Count -gt 0) {
                     Write-Host "  Shared:     $(@($runtime.SharedPaths) -join ', ') (symlink desde shared/, no versionado)" -ForegroundColor Cyan
                 }
@@ -485,106 +488,19 @@ function Publish-NodeApi {
                     return
                 }
 
-                # ─── 5. Preparar artefactos ──────────────────
+                # ─── 5. Preparar artefactos (ADR 0031) ───────
+                # build:true y build:false arman el artefacto igual: git archive de HEAD,
+                # desempaquetado en un directorio temporal de Linux (WSL en Windows, ext4 y no
+                # /mnt/c), y ahí npm ci / npm run build / npm ci --omit=dev. La carpeta del
+                # proyecto solo se lee: su node_modules y su dist no se tocan (issue #189), y los
+                # módulos nativos salen compilados para Linux. Antes de subir se verifica el
+                # entrypoint y que cada .node sea ELF.
                 $localTarball = Join-Path ([System.IO.Path]::GetTempPath()) $tarballName
-                $isWindowsHost = ($env:OS -eq 'Windows_NT')
-
-                if ($runtime.Build) {
-                    # ══ Modo build:true (TypeScript) — flujo original ══
-                    Write-Host "  Compilando localmente..." -ForegroundColor Cyan
-
-                    # 5a. Instalar TODAS las dependencias (incluye devDeps para tsc)
-                    Write-Host "    npm ci..." -ForegroundColor DarkGray
-                    $npmCiResult = & npm ci 2>&1
-                    if ($LASTEXITCODE -ne 0) {
-                        $npmCiResult | ForEach-Object { Write-Host "    $_" -ForegroundColor Red }
-                        throw "npm ci falló con código $LASTEXITCODE"
-                    }
-                    Write-Host "    Dependencias instaladas" -ForegroundColor Green
-
-                    # 5b. Build TypeScript
-                    Write-Host "    npm run build..." -ForegroundColor DarkGray
-                    $buildResult = & npm run build 2>&1
-                    if ($LASTEXITCODE -ne 0) {
-                        $buildResult | ForEach-Object { Write-Host "    $_" -ForegroundColor Red }
-                        throw "npm run build falló con código $LASTEXITCODE"
-                    }
-
-                    # Verificar que el entrypoint compilado se generó
-                    $entryLocal = Join-Path $cwd ($entrypoint -replace '/', '\')
-                    if (-not (Test-Path $entryLocal)) {
-                        throw "Build completó pero el entrypoint '$entrypoint' no existe. Verifique tsconfig.json / runtime.entrypoint."
-                    }
-                    Write-Host "    Build completado ($entrypoint OK)" -ForegroundColor Green
-
-                    # 5c. Reinstalar solo dependencias de producción (para tarball liviano)
-                    Write-Host "    npm ci --omit=dev (producción)..." -ForegroundColor DarkGray
-                    $npmProdResult = & npm ci --omit=dev 2>&1
-                    if ($LASTEXITCODE -ne 0) {
-                        $npmProdResult | ForEach-Object { Write-Host "    $_" -ForegroundColor Red }
-                        throw "npm ci --omit=dev falló con código $LASTEXITCODE"
-                    }
-                    Write-Host "    node_modules optimizado para producción" -ForegroundColor Green
-
-                    # 6. Empaquetar: dist/ + node_modules/ + package.json (+ ecosystem.config.js)
-                    Write-Host "  Empaquetando artefactos..." -ForegroundColor Cyan
-                    $tarItems = @('dist', 'node_modules', 'package.json')
-                    if (Test-Path (Join-Path $cwd 'ecosystem.config.js')) {
-                        $tarItems += 'ecosystem.config.js'
-                        Write-Host "  ecosystem.config.js detected (config-as-code)" -ForegroundColor Green
-                    }
-                    $tarCmd = "tar -czf `"$localTarball`" -C `"$cwd`" $($tarItems -join ' ')"
-                    $tarResult = Invoke-Expression $tarCmd 2>&1
-                    if (-not (Test-Path $localTarball)) {
-                        throw "Error al crear tarball: $tarResult"
-                    }
-                } else {
-                    # ══ Modo build:false (ADR 0003) — empaquetar el fuente desde HEAD ══
-                    Write-Host "  Modo build:false (sin compilación)" -ForegroundColor Cyan
-
-                    # Empaquetado build:false: fuente versionado (git archive HEAD) +
-                    # node_modules de producción. Todo se construye en un dir temporal
-                    # ext4 (mktemp) vía Build-NodeApiPackage.sh — NO muta el working tree
-                    # (no borra devDependencies) y NO corre npm ci sobre drvfs (/mnt/c en
-                    # WSL, que da EIO). En Windows se ejecuta dentro de WSL; en Linux, nativo.
-                    $modulesPlan = Get-ProdModulesPlan -IsWindowsHost $isWindowsHost
-                    Write-Host "  Empaquetando (git archive HEAD + npm ci --omit=dev, $modulesPlan)..." -ForegroundColor Cyan
-
-                    $srcTar = Join-Path ([System.IO.Path]::GetTempPath()) "psdevops_src_$([guid]::NewGuid().ToString('N').Substring(0,8)).tar"
-
-                    # Materializar el script a un temp con LF (sin BOM) y ejecutarlo como
-                    # archivo — NO por stdin: al pipear, PowerShell añade un CRLF final que
-                    # bash interpreta como un comando `\r` (exit 127 espurio tras el build).
-                    $buildScript = (Get-BashScript -ScriptName 'Build-NodeApiPackage.sh' -Placeholders @{}) -replace "`r`n", "`n" -replace "`r", "`n"
-                    $buildScriptTmp = Join-Path ([System.IO.Path]::GetTempPath()) "psdevops_build_$([guid]::NewGuid().ToString('N').Substring(0,8)).sh"
-                    [System.IO.File]::WriteAllText($buildScriptTmp, $buildScript, (New-Object System.Text.UTF8Encoding $false))
-                    try {
-                        # Empaqueta el subarbol versionado del componente desde el TOPLEVEL del
-                        # repo (depth-agnostico; ver Export-GitSubtreeTar). Evita el tar vacio que
-                        # producia 'git -C <subdir> archive HEAD:<prefix>' cuando el api vive en un
-                        # subdir del monorepo (p. ej. code/api).
-                        Export-GitSubtreeTar -Path $cwd -OutTar $srcTar
-                        if ($modulesPlan -eq 'wsl') {
-                            $distro = Get-ValidWSLDistro
-                            $wslSrc = ConvertTo-WSLPath -winPath $srcTar -WSLDistro $distro
-                            $wslOut = ConvertTo-WSLPath -winPath $localTarball -WSLDistro $distro
-                            $wslScript = ConvertTo-WSLPath -winPath $buildScriptTmp -WSLDistro $distro
-                            & wsl.exe -d $distro -- bash $wslScript $wslSrc $entrypoint $wslOut 2>&1 |
-                                ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
-                            if ($LASTEXITCODE -ne 0) { throw "Empaquetado en WSL falló con código $LASTEXITCODE" }
-                        } else {
-                            & bash $buildScriptTmp $srcTar $entrypoint $localTarball 2>&1 |
-                                ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
-                            if ($LASTEXITCODE -ne 0) { throw "Empaquetado falló con código $LASTEXITCODE" }
-                        }
-                        if (-not (Test-Path $localTarball)) {
-                            throw "Error al crear el tarball de fuente."
-                        }
-                    } finally {
-                        Remove-Item -LiteralPath $srcTar, $buildScriptTmp -ErrorAction SilentlyContinue
-                    }
-                    Write-Host "    node_modules (producción) listo — working tree intacto" -ForegroundColor Green
-                }
+                $buildMode = if ($runtime.Build) { 'build' } else { 'source' }
+                Write-Host "  Armando el artefacto desde $($source.Commit) en $(Get-NodeApiBuildLocation -Strategy $buildStrategy -Distro $buildDistro)..." -ForegroundColor Cyan
+                Invoke-NodeApiLinuxBuild -ProjectRoot $cwd -Mode $buildMode -Entrypoint $entrypoint `
+                    -OutTarball $localTarball -IsWindowsHost $isWindowsHost
+                Write-Host "    Artefacto listo — la carpeta del proyecto no se tocó" -ForegroundColor Green
 
                 $tarSize = [math]::Round((Get-Item $localTarball).Length / 1MB, 1)
                 Write-Host "  Tarball: $tarballName ($($tarSize) MB)" -ForegroundColor Green
@@ -789,13 +705,20 @@ function Publish-NodeApi {
                     }
                 }
 
-                $gitSha = (& git -C $cwd rev-parse --short HEAD 2>$null)
-                if ($LASTEXITCODE -eq 0 -and $gitSha) {
-                    if (-not $runtime.Build -and -not (Test-CleanWorktree -Path $cwd)) { $gitSha = "$gitSha-dirty" }
-                    $release = Get-ReleaseId -Version $appVersion -ShortSha $gitSha
-                } else {
-                    $release = "v$appVersion"
+                # Mismo cálculo que -Apply (ADR 0031): el release sale de HEAD; con el árbol sucio
+                # el plan no falla, marca -dirty y avisa lo que hará -Apply.
+                $source = Resolve-NodeApiSourceCommit -ProjectRoot $cwd -Version $appVersion -Lenient
+                $release = $source.ReleaseId
+
+                # Dónde se arma el artefacto. Si WSL no está disponible, el plan lo dice en vez de
+                # fallar: es lo que -Apply necesitaría y no tendría.
+                $buildStrategy = Get-ProdModulesPlan -IsWindowsHost ($env:OS -eq 'Windows_NT')
+                $buildLocationError = $null
+                $buildDistro = ''
+                if ($buildStrategy -eq 'wsl') {
+                    try { $buildDistro = Get-ValidWSLDistro } catch { $buildLocationError = $_.Exception.Message }
                 }
+                $buildLocation = Get-NodeApiBuildLocation -Strategy $buildStrategy -Distro $buildDistro
 
                 # env file (PORT + destino). ADR 0004: destino desde MACSS_DEPLOY_SSH_ALIAS.
                 if ($envEsSharedPlan) {
@@ -835,6 +758,17 @@ function Publish-NodeApi {
                 Write-Host "  Proyecto:   $appName" -ForegroundColor White
                 Write-Host "  Release:    $release" -ForegroundColor White
                 Write-Host "  Runtime:    $(if ($runtime.Build) { 'build (TypeScript)' } else { 'no-build (source)' }) → $entrypoint" -ForegroundColor White
+                if (-not $source.InGitRepo) {
+                    Write-Host "  BLOQUEANTE: $cwd no es un repositorio git con commits: -Apply arma el artefacto desde HEAD (git archive) y no procederá" -ForegroundColor Red
+                } else {
+                    Write-Host "  Origen:     commit $($source.Commit) (HEAD), se arma en $buildLocation" -ForegroundColor White
+                }
+                if ($source.Dirty) {
+                    Write-Host "  AVISO:      el árbol tiene cambios sin commitear: no van en el release, y -Apply no procederá sin -AllowDirty" -ForegroundColor Yellow
+                }
+                if ($buildLocationError) {
+                    Write-Host "  BLOQUEANTE: WSL no está disponible para armar el artefacto: $buildLocationError" -ForegroundColor Red
+                }
                 Write-Host "  Servidor:   $server ($ip)" -ForegroundColor White
                 Write-Host "  Proceso:    $processManager" -ForegroundColor White
                 if (-not $envEsSharedPlan) {
@@ -1002,13 +936,8 @@ $envKeysBlock
                 # ─── 6. Acciones que realizará -Apply ──────
                 # Lista derivada de la config real (no genérica): el paso de build y el
                 # archivo de entorno reflejan runtime.build y -EnvFile efectivamente resueltos.
-                $acciones = @()
-                if ($runtime.Build) {
-                    $acciones += "Compilar TypeScript localmente (npm ci + tsc)"
-                    $acciones += "Empaquetar dist/ + node_modules(prod) + package.json en tar.gz"
-                } else {
-                    $acciones += "Sin build (runtime.build=false): empaquetar el fuente desde git HEAD + node_modules(prod) en tar.gz"
-                }
+                $acciones = @(Get-NodeApiBuildPlanSteps -Build $runtime.Build -Commit $source.Commit `
+                    -Location $buildLocation -Entrypoint $entrypoint)
                 # Lo que el plan anuncia tiene que ser lo que apply hace: con el .env en shared/
                 # ya no se sube nada de configuración desde esta máquina.
                 if ($envEsSharedPlan) {
