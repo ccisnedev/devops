@@ -33,3 +33,13 @@ health:
                               # La app lo lee del RELEASE junto a su propio código (no del cwd ni
                               # del entorno). Con él, el despliegue y el rollback prueban qué
                               # código generó la respuesta; sin él, el plan lo avisa (ADR 0027 §6).
+
+# ─── Retención de releases ────────────────────────────
+# Cada despliegue deja un release en <app>/releases. Con 'keep', después de un despliegue que
+# verificó se borran los más viejos hasta que queden 'keep' (current incluido; mínimo 2). Nunca
+# se borra current, previous (el destino de -RollbackTo previous) ni un release que usa un
+# proceso. Sin esta clave no se borra nada. -PruneReleases limpia sin desplegar. Ver ADR 0033.
+# Lo que la app escribe DENTRO de su release (subidas, logs, una base local) se borra con él:
+# eso va en shared/.
+releases:
+  keep: 5

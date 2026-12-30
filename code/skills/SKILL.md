@@ -230,7 +230,7 @@ New-DeployUser -Server web -Apply   # then: ssh web-deploy
 
 Build any static site (Next.js export, Vite, Astro, Flutter Web) with the command declared in `publish.yaml` and publish it to a Linux server with nginx via SSH (ADR 0023).
 
-**Parameters:** `-Init`, `-Plan`, `-Apply`, `-ShowReleases`, `-RollbackTo <previous|release>`, `-EnvFile` (default `.env`; its `MACSS_DEPLOY_SSH_ALIAS` names the target and its other keys reach the build), `-AutoApprove`, `-Force`, `-AllowDirty`.
+**Parameters:** `-Init`, `-Plan`, `-Apply`, `-ShowReleases`, `-RollbackTo <previous|release>`, `-PruneReleases [-Keep <n>]`, `-EnvFile` (default `.env`; its `MACSS_DEPLOY_SSH_ALIAS` names the target and its other keys reach the build), `-AutoApprove`, `-Force`, `-AllowDirty`.
 
 **publish.yaml:**
 
@@ -241,6 +241,8 @@ build:
   command: npm run build
   output: out
 routing: files         # spa (default) | files
+releases:
+  keep: 5              # optional; without it no release is ever deleted
 ```
 
 Each release is `v{version}+{commit}` under `/var/www/<name>/releases`; `current` moves atomically; the final check reads `macss-release.json` on the port and requires that exact release.
@@ -252,9 +254,13 @@ Publish-StaticWeb -Apply -EnvFile .env.production
 Publish-StaticWeb -EnvFile .env.production -ShowReleases                 # releases on the server, current and previous
 Publish-StaticWeb -EnvFile .env.production -RollbackTo previous         # plan only
 Publish-StaticWeb -EnvFile .env.production -RollbackTo previous -Apply  # move current, verify, revert on failure
+Publish-StaticWeb -EnvFile .env.production -PruneReleases               # which old releases would be deleted, and the space freed
+Publish-StaticWeb -EnvFile .env.production -PruneReleases -Apply        # delete them
 ```
 
 Every deploy and rollback appends a line to `<app>/.macss/history` (UTC time, action, from, to, user@machine); `previous` is the release left in the last change, so repeating `-RollbackTo previous` undoes a rollback. Deploy and rollback hold `flock` on `<app>/.macss/lock` (ADR 0026).
+
+Release retention (ADR 0033, also in `Publish-NodeApi` and `Publish-DartApi`): with `releases.keep: N` (integer, minimum 2, `current` included), after a deploy whose final check passed, a separate step (its own ssh, same lock) deletes the releases least recently used until N remain. Never deleted: `current`, `previous`, the release just deployed, a release a process uses (its working directory, executable, an open or mapped file, an absolute path in its command line, a pm2 process registered from it even if stopped, or in pm2's resurrect dump, a systemd unit's `WorkingDirectory`/`ExecStart`), or a name the module does not write. Protected releases count toward N. Order is the last time a release was `current` (deploy, rollback or revert in the history), then the deploy date. If what is in use cannot be determined (e.g. pm2 data but no `node` to read it), nothing is deleted. A failed or skipped retention after a deploy is a warning, never a failed deploy. `-Plan` shows what would be deleted and the space freed; `-ShowReleases` marks it; `-PruneReleases` (plan) / `-PruneReleases -Apply` does the same without deploying (`-Keep <n>` overrides `releases.keep`). Each deletion appends a `prune` line to the history. Data the app writes inside its release directory is deleted with it: keep it in `shared/`. Only this user's processes are visible to the probe, plus what pm2 and systemd declare.
 
 ---
 
@@ -311,7 +317,7 @@ Invoke-DartBuild -EnvFile .env.production -TargetOs linux -TargetArch x64   # re
 
 Deploy a Node.js/TypeScript API to a Linux server via SSH, as versioned releases with a `current` symlink, run by pm2 or systemd and checked by a healthcheck on `{api.basePath}/health`.
 
-**Parameters:** `-Init`, `-Plan`, `-Apply`, `-ShowReleases`, `-RollbackTo <previous|release>`, `-EnvFile` (default `.env`; its `MACSS_DEPLOY_SSH_ALIAS` names the target), `-AutoApprove`, `-AllowDirty`, `-PushShared`.
+**Parameters:** `-Init`, `-Plan`, `-Apply`, `-ShowReleases`, `-RollbackTo <previous|release>`, `-PruneReleases [-Keep <n>]`, `-EnvFile` (default `.env`; its `MACSS_DEPLOY_SSH_ALIAS` names the target), `-AutoApprove`, `-AllowDirty`, `-PushShared`.
 
 **publish.yaml:**
 
@@ -378,7 +384,10 @@ Publish-NodeApi -Apply -EnvFile .env.production
 Publish-NodeApi -EnvFile .env.production -ShowReleases                 # releases on the server, current and previous
 Publish-NodeApi -EnvFile .env.production -RollbackTo previous         # plan only
 Publish-NodeApi -EnvFile .env.production -RollbackTo previous -Apply  # move current, restart, verify, revert on failure
+Publish-NodeApi -EnvFile .env.production -PruneReleases               # old releases that releases.keep would delete (plan only)
 ```
+
+With `releases.keep: N` in publish.yaml, the releases beyond N are deleted after a deploy whose healthcheck passed (same rules as `Publish-StaticWeb`, ADR 0033); a failed healthcheck deletes nothing. `Publish-DartApi` does the same and also has `-PruneReleases`.
 
 A rollback brings back the release code, its `.env` and its `ecosystem.config.json`; it does not bring back the database, `shared/` or the server's Node version, and the plan says so. The plan says where each release's `.env` comes from (a file or a link inside the release, `shared/.env`, or a link elsewhere, shown with its path as a warning even when both releases link to the same file), lists `.env` keys present in only one of the two releases (names only, never values) and the `PORT` of each (a change is a warning: nginx still points at the current port). A target without `PORT` is a blocker, and the server checks again, under the lock, that the target still declares the `PORT` the plan saw before moving `current`. `-Apply` restarts the process the same way a deploy does, then runs the deploy's healthcheck on the target's port (with `health.releaseField`, it must answer the target release; a healthcheck that never answers is cut at 10 s per attempt, fails and reverts). In both cases a process probe catches common operational failures: a process that was not restarted or runs from another release (its working directory or its script), a start with inline code (`--eval`, `-e`, `--print`, `-p`, `-pe`, `--run`, `-i`, a `-` script, also spelled with `_`), and a port served by another process (systemd: the MainPID or a descendant; pm2 fork: an app process; pm2 cluster: the pm2 daemon, only when the app runs in cluster mode). pm2 processes are selected by their resolved paths and by the names the ecosystem declares, so an alias outside the app folder does not hide one. The probe does not parse `-r`/`--import`/`--loader`/`--env-file` values or `NODE_OPTIONS`: without `health.releaseField` the start configuration is trusted; ADR 0027 §6 lists the limits. A process probe that does not finish (ssh fails, a non-zero exit, or output without its end marker) is a failure too; on any failure it moves `current` back, restarts and checks again. If the revert cannot move `current` either, the error says where `current` was left, as the server reports it. The printed manual commands (symlink and restart) can be pasted as-is in pwsh 7 and in Windows PowerShell 5.1, even when a release name or the ecosystem path has a space, a quote (single or double), `$`, a backtick or `;`; the deploy user's shell on the server must be bash. Deploys and rollbacks append to `<app>/.macss/history` and hold `flock` on `<app>/.macss/lock` (ADR 0026, ADR 0027).
 

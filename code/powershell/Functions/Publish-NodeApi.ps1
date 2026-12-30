@@ -39,6 +39,9 @@ El cmdlet `Publish-NodeApi` gestiona el ciclo completo de despliegue de APIs Typ
 - -ShowReleases lista los releases del servidor y marca `current` y `previous`; -RollbackTo
   vuelve a uno de ellos sin compilar ni subir nada (ADR 0026, ADR 0027). Cada despliegue y cada
   rollback quedan en /opt/app/<name>/.macss/history.
+- Con `releases.keep: N` en publish.yaml, después de un despliegue con healthcheck OK se borran
+  los releases más viejos hasta que queden N (ADR 0033). -PruneReleases hace lo mismo sin
+  desplegar.
 
 Se debe ejecutar desde la raíz del proyecto donde existen:
   - package.json   (name, version)
@@ -94,6 +97,16 @@ antes de que la app expusiera el campo no sirve de destino: responde sin él, el
 por identidad y vuelve. Para volver a uno de esos, quite health.releaseField de publish.yaml
 para ese rollback y acepte el aviso de la fila Identidad.
 
+.PARAMETER PruneReleases
+Borra los releases viejos sin desplegar, con las reglas de releases.keep (ADR 0033): nunca
+current, previous ni uno que use un proceso (su directorio, un archivo abierto, pm2 aunque esté
+detenido, la unidad de systemd). Sin -Apply solo muestra qué borraría y cuánto libera. No
+compila, no sube nada, no mira el árbol git ni reinicia procesos.
+
+.PARAMETER Keep
+Con -PruneReleases: cuántos releases conservar (mínimo 2), en lugar del releases.keep de
+publish.yaml.
+
 .EXAMPLE
 Publish-NodeApi -Init
 
@@ -117,6 +130,11 @@ Publish-NodeApi -EnvFile .env.production -RollbackTo previous -Plan
 
 .EXAMPLE
 Publish-NodeApi -EnvFile .env.production -RollbackTo v1.2.3+abc1234 -Apply
+
+.EXAMPLE
+Publish-NodeApi -EnvFile .env.production -PruneReleases
+
+Muestra qué releases borraría la retención y cuánto espacio libera; con -Apply los borra.
 
 .NOTES
 Versión: 2.0.0
@@ -142,12 +160,16 @@ function Publish-NodeApi {
             HelpMessage = "Dry-run: show what -Apply would do, without making changes")]
         [Parameter(ParameterSetName = 'RollbackPlan',
             HelpMessage = "Show the rollback plan without making changes (the default for -RollbackTo)")]
+        [Parameter(ParameterSetName = 'PrunePlan',
+            HelpMessage = "Show which releases would be deleted, without deleting (the default for -PruneReleases)")]
         [switch]$Plan,
 
         [Parameter(Mandatory, ParameterSetName = 'Apply',
             HelpMessage = "Execute the deployment to the remote server")]
         [Parameter(Mandatory, ParameterSetName = 'RollbackApply',
             HelpMessage = "Move 'current' to the release, restart, verify it and revert if it fails")]
+        [Parameter(Mandatory, ParameterSetName = 'PruneApply',
+            HelpMessage = "Delete the old releases shown by the plan")]
         [switch]$Apply,
 
         [Parameter(Mandatory, ParameterSetName = 'ShowReleases',
@@ -160,11 +182,26 @@ function Publish-NodeApi {
             HelpMessage = "Release to go back to: 'previous' or the exact name shown by -ShowReleases")]
         [string]$RollbackTo,
 
+        [Parameter(Mandatory, ParameterSetName = 'PrunePlan',
+            HelpMessage = "Delete old releases without deploying, with the releases.keep rules (ADR 0033)")]
+        [Parameter(Mandatory, ParameterSetName = 'PruneApply',
+            HelpMessage = "Delete old releases without deploying, with the releases.keep rules (ADR 0033)")]
+        [switch]$PruneReleases,
+
+        [Parameter(ParameterSetName = 'PrunePlan',
+            HelpMessage = "Releases to keep (minimum 2), instead of releases.keep in publish.yaml")]
+        [Parameter(ParameterSetName = 'PruneApply',
+            HelpMessage = "Releases to keep (minimum 2), instead of releases.keep in publish.yaml")]
+        [ValidateRange(2, [int]::MaxValue)]
+        [int]$Keep,
+
         [Parameter(ParameterSetName = 'Apply',
             HelpMessage = "Skip the confirmation prompt for unattended/CI use (ADR 0002)")]
         [Parameter(ParameterSetName = 'PushShared',
             HelpMessage = "Skip the confirmation prompt for unattended/CI use (ADR 0002)")]
         [Parameter(ParameterSetName = 'RollbackApply',
+            HelpMessage = "Skip the confirmation prompt for unattended/CI use (ADR 0002)")]
+        [Parameter(ParameterSetName = 'PruneApply',
             HelpMessage = "Skip the confirmation prompt for unattended/CI use (ADR 0002)")]
         [switch]$AutoApprove,
 
@@ -188,6 +225,10 @@ function Publish-NodeApi {
             HelpMessage = "Env file selecting the environment (default .env). Its MACSS_DEPLOY_SSH_ALIAS names the target.")]
         [Parameter(ParameterSetName = 'RollbackApply',
             HelpMessage = "Env file selecting the environment (default .env). Its MACSS_DEPLOY_SSH_ALIAS names the target.")]
+        [Parameter(ParameterSetName = 'PrunePlan',
+            HelpMessage = "Env file selecting the environment (default .env). Its MACSS_DEPLOY_SSH_ALIAS names the target.")]
+        [Parameter(ParameterSetName = 'PruneApply',
+            HelpMessage = "Env file selecting the environment (default .env). Its MACSS_DEPLOY_SSH_ALIAS names the target.")]
         [string]$EnvFile = '.env'
     )
 
@@ -207,7 +248,16 @@ function Publish-NodeApi {
         if ($PSCmdlet.ParameterSetName -in 'ShowReleases', 'RollbackPlan', 'RollbackApply') {
             Ensure-YamlModule
             return Invoke-NodeApiReleaseCommand -Mode $PSCmdlet.ParameterSetName -ProjectRoot (Get-Location).Path `
-                -EnvFile $EnvFile -RollbackTo $RollbackTo -AutoApprove:$AutoApprove
+                -EnvFile $EnvFile -RollbackTo $RollbackTo -AutoApprove:$AutoApprove `
+                -Keep $(if ($PSCmdlet.ParameterSetName -eq 'ShowReleases') { Get-PublishRetention -ProjectRoot (Get-Location).Path } else { 0 })
+        }
+
+        # ─── -PruneReleases (ADR 0033): solo borra releases viejos ─
+        if ($PSCmdlet.ParameterSetName -in 'PrunePlan', 'PruneApply') {
+            Ensure-YamlModule
+            return Invoke-ApiPruneCommand -Cmdlet 'Publish-NodeApi' -Mode $PSCmdlet.ParameterSetName `
+                -ProjectRoot (Get-Location).Path -EnvFile $EnvFile -Keep $(if ($PSBoundParameters.ContainsKey('Keep')) { $Keep } else { 0 }) `
+                -AutoApprove:$AutoApprove
         }
 
         switch ($PSCmdlet.ParameterSetName) {
@@ -353,6 +403,7 @@ function Publish-NodeApi {
                 # ─── Runtime (ADR 0003): build (default true) + entrypoint ───
                 $runtime = Resolve-NodeRuntime -PublishConfig $deployConfig
                 $entrypoint = $runtime.Entrypoint
+                $retention = Resolve-ReleaseRetention -PublishConfig $deployConfig   # releases.keep (ADR 0033)
 
                 # El .env como sharedPath (ADR 0014): la configuración de runtime vive en el
                 # servidor y el release la enlaza. Opt-in por proyecto.
@@ -522,6 +573,9 @@ function Publish-NodeApi {
                 }
                 $identidad = Get-NodeReleaseIdentityRow -ReleaseField $releaseField -Release $release
                 Write-Host "  Identidad:  $($identidad.Text)" -ForegroundColor $(if ($identidad.Level -eq 'ok') { 'Cyan' } else { 'Yellow' })
+                if ($retention -ge 2) {
+                    Write-Host "  Retención:  conservar $retention releases; los que sobran se borran después del healthcheck" -ForegroundColor Cyan
+                }
                 Write-Host ""
 
                 # Antes de confirmar, compilar o subir nada.
@@ -698,6 +752,11 @@ function Publish-NodeApi {
                     }
                     Write-Host "  $($health.Text)" -ForegroundColor Green
 
+                    # ─── 11. Retención (ADR 0033): solo con healthcheck OK; un fallo es un aviso ─
+                    $pruneTarget = New-ApiPruneTarget -Cmdlet 'Publish-NodeApi' -Name $appName -Entrypoint $entrypoint `
+                        -ProcessManager $processManager -UseSudo $useSudo -Server $server -EnvFile $EnvFile -Ssh $sshConfig
+                    Invoke-PostDeployPrune -Target $pruneTarget -Keep $retention -Release $release | Out-Null
+
                     # ─── Éxito ───────────────────────────────
                     Write-Host ""
                     Write-Host "══════════════════════════════════════════════════" -ForegroundColor Green
@@ -760,6 +819,7 @@ function Publish-NodeApi {
                 # Runtime + release id (ADR 0003): mismo cálculo que -Apply.
                 $runtime = Resolve-NodeRuntime -PublishConfig $deployConfig
                 $entrypoint = $runtime.Entrypoint
+                $retention = Resolve-ReleaseRetention -PublishConfig $deployConfig   # releases.keep (ADR 0033)
 
                 # Mismo criterio que -Apply: con la configuración en el servidor, el env file
                 # local deja de ser obligatorio. Un plan que exija un archivo que el apply ya no
@@ -1037,6 +1097,15 @@ $envKeysBlock
                     }
                 }
 
+                # ─── Retención de releases (ADR 0033) ──────
+                $pruneSelection = $null
+                if ($retention -ge 2) {
+                    $useSudoPlan = [bool]($deployConfig.runtime -and ($null -ne $deployConfig.runtime.useSudo) -and [bool]$deployConfig.runtime.useSudo)
+                    $pruneTarget = New-ApiPruneTarget -Cmdlet 'Publish-NodeApi' -Name $appName -Entrypoint $entrypoint `
+                        -ProcessManager $processManager -UseSudo $useSudoPlan -Server $server -EnvFile $EnvFile -Ssh $sshConfig
+                    $pruneSelection = Show-ReleasePrunePreview -Target $pruneTarget -Keep $retention -Release $release
+                }
+
                 # ─── 6. Acciones que realizará -Apply ──────
                 # Lista derivada de la config real (no genérica): el paso de build y el
                 # archivo de entorno reflejan runtime.build y -EnvFile efectivamente resueltos.
@@ -1057,6 +1126,9 @@ $envKeysBlock
                 $acciones += "Configurar/reiniciar servicio ($processManager)"
                 $acciones += "Healthcheck en http://127.0.0.1:$port$apiBasePath/health" +
                     $(if ($releaseField) { ", que tiene que responder $releaseField=$release (health.releaseField)" } else { '' })
+                if ($pruneSelection -and -not $pruneSelection.Blocked -and @($pruneSelection.Delete).Count -gt 0) {
+                    $acciones += "Con el healthcheck OK, borrar $(@($pruneSelection.Delete).Count) release(s) viejo(s) (releases.keep: $retention)"
+                }
 
                 Write-Host ""
                 Write-Host "  ─── Acciones que realizará -Apply ───" -ForegroundColor Cyan

@@ -330,9 +330,11 @@ Describe 'Get-ReleaseScript' {
         $s | Should -Match 'MACSS_ENTRYPOINT="dist/main.js"'
         $s | Should -Match 'grep -qxF "release=\$r" "\$d/RELEASE"'
         $s | Should -Match 'macss_release_details\(\)'
-        # __EXPECTED_PORT__, __ECOSYSTEM_CWD__ y __ECOSYSTEM_ROLLBACK_TO__ solo los trae un rollback: el
-        # script los neutraliza si no se reemplazan.
-        ($s -replace 'case "\$MACSS_(EXPECTED_PORT|ECOSYSTEM_CWD|ECOSYSTEM_ROLLBACK_TO)" in __\*__\)', '') | Should -Not -Match '__(?!(EXPECTED_PORT|ECOSYSTEM_CWD|ECOSYSTEM_ROLLBACK_TO)__)[A-Z_]+__'
+        # __EXPECTED_PORT__, __ECOSYSTEM_CWD__ y __ECOSYSTEM_ROLLBACK_TO__ solo los trae un rollback, y
+        # __USAGE__/__UNIT__ el sondeo de la retención (ADR 0033): el script los neutraliza si no se
+        # reemplazan.
+        ($s -replace 'case "\$MACSS_(EXPECTED_PORT|ECOSYSTEM_CWD|ECOSYSTEM_ROLLBACK_TO|USAGE|UNIT)" in __\*__\)', '') |
+            Should -Not -Match '__(?!(EXPECTED_PORT|ECOSYSTEM_CWD|ECOSYSTEM_ROLLBACK_TO|USAGE|UNIT)__)[A-Z_]+__'
     }
 
     It 'en el cambio de un rollback, el chequeo de Node exige el PORT que vio el plan (F2)' {

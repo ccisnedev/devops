@@ -391,7 +391,8 @@ function Invoke-StaticWebReleaseCommand {
         [Parameter(Mandatory)][string]$EnvFile,
         [Parameter(Mandatory)][string]$ProjectRoot,
         [string]$RollbackTo = '',
-        [switch]$AutoApprove
+        [switch]$AutoApprove,
+        [int]$Keep = 0
     )
 
     $ssh = Read-SSHConfig -HostAlias $Server
@@ -400,6 +401,7 @@ function Invoke-StaticWebReleaseCommand {
     Invoke-ReleaseCommand -Mode $Mode -Cmdlet 'Publish-StaticWeb' -Name $Config.Name -Server $Server -Ssh $ssh `
         -AppDir "/var/www/$($Config.Name)" -Kind 'StaticWeb' -CheckPlaceholders @{ '__MANIFEST__' = $context.Manifest } `
         -EnvFile $EnvFile -ProjectRoot $ProjectRoot -RollbackTo $RollbackTo -AutoApprove:$AutoApprove -Context $context `
+        -Keep $Keep `
         -PlanDetails {
             param($List, $Target, $Ctx)
             @{

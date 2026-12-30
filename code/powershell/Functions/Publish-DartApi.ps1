@@ -13,6 +13,9 @@ Node, pero en vez de empaquetar fuentes compila un binario nativo en la máquina
   por ruta (`path: ../shared_pkg`) funcionan. El servidor no necesita el SDK de Dart.
 - Sube un tar.gz con `bin/server` y el env file como `.env` (sin las claves MACSS_DEPLOY_*).
 - Usa releases versionados (`releases/<versión>+<sha>`) con symlink `current` para rollback fácil.
+- Con `releases.keep: N` en publish.yaml, después de un despliegue con healthcheck OK se borran
+  los releases más viejos hasta que queden N (ADR 0033). -PruneReleases hace lo mismo sin
+  desplegar.
 - Soporta pm2 (default) y systemd. pm2 arranca el binario sin intérprete, con el directorio de
   trabajo en `current`: la app lee su `.env` del directorio de trabajo.
 - Verifica `http://127.0.0.1:<PORT><basePath>/health` tras arrancar, con `health.retries` y
@@ -59,6 +62,16 @@ Sube (reemplazo limpio) los runtime.sharedPaths locales al servidor. Modo propio
 Env file que selecciona el entorno (default .env). Su MACSS_DEPLOY_SSH_ALIAS nombra el destino y
 su PORT el puerto. Producción es explícita: -EnvFile .env.production.
 
+.PARAMETER PruneReleases
+Borra los releases viejos sin desplegar, con las reglas de releases.keep (ADR 0033): nunca
+current, previous ni uno que use un proceso (su directorio, un archivo abierto, pm2 aunque esté
+detenido, la unidad de systemd). Sin -Apply solo muestra qué borraría y cuánto libera. No
+compila, no sube nada ni reinicia procesos.
+
+.PARAMETER Keep
+Con -PruneReleases: cuántos releases conservar (mínimo 2), en lugar del releases.keep de
+publish.yaml.
+
 .EXAMPLE
 Publish-DartApi -Init
 
@@ -73,6 +86,11 @@ Muestra lo que haría un despliegue a producción sin realizarlo.
 Publish-DartApi -Apply -EnvFile .env.production -AutoApprove
 
 Compila, sube y despliega la API al servidor de .env.production sin pedir confirmación.
+
+.EXAMPLE
+Publish-DartApi -EnvFile .env.production -PruneReleases
+
+Muestra qué releases borraría la retención y cuánto espacio libera; con -Apply los borra.
 
 .NOTES
 Autor: @ccisnedev
@@ -93,15 +111,34 @@ function Publish-DartApi {
 
         [Parameter(Mandatory, ParameterSetName = 'Plan',
             HelpMessage = "Dry-run: show what -Apply would do, without making changes")]
+        [Parameter(ParameterSetName = 'PrunePlan',
+            HelpMessage = "Show which releases would be deleted, without deleting (the default for -PruneReleases)")]
         [switch]$Plan,
 
         [Parameter(Mandatory, ParameterSetName = 'Apply',
             HelpMessage = "Build the binary and execute the deployment to the remote server")]
+        [Parameter(Mandatory, ParameterSetName = 'PruneApply',
+            HelpMessage = "Delete the old releases shown by the plan")]
         [switch]$Apply,
+
+        [Parameter(Mandatory, ParameterSetName = 'PrunePlan',
+            HelpMessage = "Delete old releases without deploying, with the releases.keep rules (ADR 0033)")]
+        [Parameter(Mandatory, ParameterSetName = 'PruneApply',
+            HelpMessage = "Delete old releases without deploying, with the releases.keep rules (ADR 0033)")]
+        [switch]$PruneReleases,
+
+        [Parameter(ParameterSetName = 'PrunePlan',
+            HelpMessage = "Releases to keep (minimum 2), instead of releases.keep in publish.yaml")]
+        [Parameter(ParameterSetName = 'PruneApply',
+            HelpMessage = "Releases to keep (minimum 2), instead of releases.keep in publish.yaml")]
+        [ValidateRange(2, [int]::MaxValue)]
+        [int]$Keep,
 
         [Parameter(ParameterSetName = 'Apply',
             HelpMessage = "Skip the confirmation prompt for unattended/CI use (ADR 0002)")]
         [Parameter(ParameterSetName = 'PushShared',
+            HelpMessage = "Skip the confirmation prompt for unattended/CI use (ADR 0002)")]
+        [Parameter(ParameterSetName = 'PruneApply',
             HelpMessage = "Skip the confirmation prompt for unattended/CI use (ADR 0002)")]
         [switch]$AutoApprove,
 
@@ -119,6 +156,10 @@ function Publish-DartApi {
             HelpMessage = "Env file selecting the environment (default .env). Its MACSS_DEPLOY_SSH_ALIAS names the target.")]
         [Parameter(ParameterSetName = 'PushShared',
             HelpMessage = "Env file selecting the environment (default .env). Its MACSS_DEPLOY_SSH_ALIAS names the target.")]
+        [Parameter(ParameterSetName = 'PrunePlan',
+            HelpMessage = "Env file selecting the environment (default .env). Its MACSS_DEPLOY_SSH_ALIAS names the target.")]
+        [Parameter(ParameterSetName = 'PruneApply',
+            HelpMessage = "Env file selecting the environment (default .env). Its MACSS_DEPLOY_SSH_ALIAS names the target.")]
         [string]$EnvFile = '.env'
     )
 
@@ -128,6 +169,14 @@ function Publish-DartApi {
 
     process {
         Show-MacssBanner -Title 'Publish-DartApi'
+
+        # ─── -PruneReleases (ADR 0033): solo borra releases viejos ─
+        if ($PSCmdlet.ParameterSetName -in 'PrunePlan', 'PruneApply') {
+            Ensure-YamlModule
+            return Invoke-ApiPruneCommand -Cmdlet 'Publish-DartApi' -Mode $PSCmdlet.ParameterSetName `
+                -ProjectRoot (Get-Location).Path -EnvFile $EnvFile -Keep $(if ($PSBoundParameters.ContainsKey('Keep')) { $Keep } else { 0 }) `
+                -AutoApprove:$AutoApprove
+        }
 
         switch ($PSCmdlet.ParameterSetName) {
 
@@ -222,6 +271,7 @@ function Publish-DartApi {
                 $deployConfig = (Get-Content $publishYamlPath -Raw) | ConvertFrom-Yaml
                 $pubspec = Read-DartPubspec -Path $pubspecPath
                 $cfg = Resolve-DartApiConfig -PublishConfig $deployConfig -Pubspec $pubspec
+                $retention = Resolve-ReleaseRetention -PublishConfig $deployConfig   # releases.keep (ADR 0033)
 
                 $appName = $cfg.Name
                 $appVersion = $cfg.Version
@@ -336,6 +386,9 @@ function Publish-DartApi {
                     Write-Host "  BasePath:   $apiBasePath" -ForegroundColor Cyan
                 }
                 Write-Host "  Health:     $healthUrl ($($cfg.HealthRetries) intentos cada $($cfg.HealthInterval)s)" -ForegroundColor Cyan
+                if ($retention -ge 2) {
+                    Write-Host "  Retención:  conservar $retention releases; los que sobran se borran después del healthcheck" -ForegroundColor Cyan
+                }
                 Write-Host ""
 
                 # ─── Confirmation (ADR 0002): the summary above is the plan; confirm before applying. ───
@@ -483,6 +536,11 @@ function Publish-DartApi {
                         throw "Healthcheck falló en $healthUrl. Revise logs con: ssh $user@$ip '$logCmd'"
                     }
 
+                    # ─── 11. Retención (ADR 0033): solo con healthcheck OK; un fallo es un aviso ─
+                    $pruneTarget = New-ApiPruneTarget -Cmdlet 'Publish-DartApi' -Name $appName -Entrypoint $binaryRelPath `
+                        -ProcessManager $processManager -UseSudo $cfg.UseSudo -Server $server -EnvFile $EnvFile -Ssh $sshConfig
+                    Invoke-PostDeployPrune -Target $pruneTarget -Keep $retention -Release $release | Out-Null
+
                     # ─── Éxito ───────────────────────────────
                     Write-Host ""
                     Write-Host "══════════════════════════════════════════════════" -ForegroundColor Green
@@ -526,6 +584,7 @@ function Publish-DartApi {
                 $deployConfig = Get-Content $publishYamlPath -Raw | ConvertFrom-Yaml
                 $pubspec = Read-DartPubspec -Path $pubspecPath
                 $cfg = Resolve-DartApiConfig -PublishConfig $deployConfig -Pubspec $pubspec
+                $retention = Resolve-ReleaseRetention -PublishConfig $deployConfig   # releases.keep (ADR 0033)
 
                 $appName = $cfg.Name
                 $processManager = $cfg.ProcessManager
@@ -696,6 +755,14 @@ function Publish-DartApi {
                     }
                 }
 
+                # ─── Retención de releases (ADR 0033) ──────
+                $pruneSelection = $null
+                if ($retention -ge 2) {
+                    $pruneTarget = New-ApiPruneTarget -Cmdlet 'Publish-DartApi' -Name $appName -Entrypoint 'bin/server' `
+                        -ProcessManager $processManager -UseSudo $cfg.UseSudo -Server $server -EnvFile $EnvFile -Ssh $sshConfig
+                    $pruneSelection = Show-ReleasePrunePreview -Target $pruneTarget -Keep $retention -Release $release
+                }
+
                 # ─── 3. Acciones que realizará -Apply ──────
                 $healthUrl = "http://127.0.0.1:$port$apiBasePath/health"
                 $acciones = @()
@@ -712,6 +779,9 @@ function Publish-DartApi {
                 $acciones += "Actualizar symlink current -> $release"
                 $acciones += "Configurar/reiniciar servicio ($processManager, sin intérprete, cwd = current)"
                 $acciones += "Healthcheck en $healthUrl ($($cfg.HealthRetries) intentos cada $($cfg.HealthInterval)s)"
+                if ($pruneSelection -and -not $pruneSelection.Blocked -and @($pruneSelection.Delete).Count -gt 0) {
+                    $acciones += "Con el healthcheck OK, borrar $(@($pruneSelection.Delete).Count) release(s) viejo(s) (releases.keep: $retention)"
+                }
 
                 Write-Host ""
                 Write-Host "  ─── Acciones que realizará -Apply ───" -ForegroundColor Cyan
