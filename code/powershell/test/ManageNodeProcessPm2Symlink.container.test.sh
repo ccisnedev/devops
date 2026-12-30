@@ -32,7 +32,7 @@ const fs = require("fs");
 const marker = fs.readFileSync(require("path").join(__dirname, "MARKER"), "utf8").trim();
 require("http").createServer((_, res) => res.end(marker)).listen(3999, "127.0.0.1");
 EOF
-    echo "module.exports = { apps: [{ name: \"demo\", script: \"server.js\" }] };" > "$D/ecosystem.config.js"
+    echo "module.exports = { apps: [{ name: \"demo\", script: \"server.js\", cwd: \"/opt/app/demo/current\" }] };" > "$D/ecosystem.config.js"
     : > "$D/.env"
   done
 

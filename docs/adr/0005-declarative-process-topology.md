@@ -126,10 +126,51 @@ como no-portables.
 - Este camino queda como **válvula de escape pm2-only** para el caso raro que de verdad
   necesite lógica computada. Es la excepción, no el default.
 - Un ecosystem escrito a mano **debe declarar `cwd` absoluto por `current`** en cada app
-  (`cwd: '/opt/app/<app>/current'`; `__dirname` no sirve, Node también lo resuelve). Tras el
-  arranque, `Manage-NodeProcess.sh` revisa `pm2 jlist` y emite un **AVISO** por cada app
-  registrado bajo `releases/` (#110). Es aviso y no error para no romper los despliegues
-  existentes; pasará a error cuando los consumidores hayan migrado.
+  (`cwd: '/opt/app/<app>/current'`; `__dirname` no sirve, Node también lo resuelve).
+  - **Es un error, antes de cambiar nada** (enmienda, #148). Hasta #148 era un AVISO que
+    `Manage-NodeProcess.sh` emitía tras arrancar, cuando el proceso ya estaba anclado a
+    `releases/<release>`; en la práctica se ignoró. Ahora cada app del ecosystem tiene que
+    declarar un `cwd` absoluto que sea `current` o una carpeta dentro (un `cwd` relativo o
+    ausente pm2 lo resuelve contra el directorio físico), y su `script` (o `cmd`/`command`),
+    resuelto contra ese `cwd` como lo hace pm2 (`pm_exec_path`), no puede caer dentro de
+    `<app>/releases/` (por ejemplo `path.join(__dirname, 'dist/main.js')`). Se revisa en cuatro
+    puntos, con la misma regla (una tabla de casos compartida en las pruebas):
+    1. **`-Plan` y `-Apply` antes de confirmar** (`Get-NodeApiEcosystemCheck`), con lo que hay
+       en `HEAD`: el ecosystem generado desde `publish.yaml` y un `ecosystem.config.json` a mano,
+       leído como datos (sin BOM; `ConvertFrom-Json` acepta, como el objeto literal que evalúa
+       pm2, comentarios, comas finales, comillas simples y claves sin comillas). Si falla, es
+       BLOQUEANTE y no se sube nada. Un `.json` que no se puede leer como datos (una expresión
+       JavaScript) se trata como un `.js`. Uno que termina en un comentario `//` sin salto de
+       línea es un error: pm2 evalúa `'(' + archivo + ')'` y el comentario se come el `)`.
+    2. **`Install-NodeApi.sh`, antes de mover `current`**: evalúa el ecosystem que ganó en el
+       release (`.json` > `.cjs` > `.js`) como pm2: el `.json` como expresión con `vm` (sin el
+       BOM, `timeout` de 1 s, sin `require` ni `module` a la vista, como en pm2), el `.cjs`/`.js`
+       con `require` desde la carpeta del release, todo acotado por `timeout 30`. Sale con 7 si una app no cumple y con 8 si no se pudo evaluar
+       (lanza un error, no termina, un módulo ESM, una app sin `script`, falta `node`):
+       `current`, el historial y el proceso quedan como estaban, y el release subido queda en
+       `releases/` sin activar.
+    3. **`Manage-NodeProcess.sh`, antes de `pm2 delete`**: lo mismo en cada arranque desde un
+       ecosystem (7 u 8: pm2 no se tocó).
+    4. **`-RollbackTo`** (solo con pm2): `List-Releases.sh` evalúa el ecosystem del destino, y
+       solo ese (`__ECOSYSTEM_ROLLBACK_TO__`; el de los demás releases sería código que pm2 no va a
+       cargar; `-ShowReleases` no evalúa ninguno), y el plan marca BLOQUEANTE un destino que no pasa; el cambio lo vuelve a
+       revisar bajo el bloqueo (`Switch-Release.sh` con `__ECOSYSTEM_CWD__=1`) antes de mover
+       `current`. La **vuelta automática** de un rollback que no verificó no se niega nunca: el
+       release de origen ya corría así, y dejarlo sin arrancar sería peor; `Manage-NodeProcess.sh`
+       corre con `__ECOSYSTEM_CHECK__=warn` y solo avisa.
+  - **Por qué un `.js` o `.cjs` no se evalúa en `-Plan`.** Es código: evaluarlo en la máquina
+    del operador ejecuta código del proyecto fuera del servidor, con otro directorio, otro
+    entorno y quizá otro Node, y un `cwd` calculado (`__dirname`, `process.env`, `path.resolve`)
+    daría un veredicto distinto del que verá pm2, en los dos sentidos. El servidor lo evalúa
+    igual que pm2 un momento después (mismo archivo, misma carpeta física), así que no agrega
+    ejecución de código y el veredicto es el de pm2. El costo: con un `.js` el error llega en
+    `-Apply`, después de subir el release y antes de tocar `current`, y no en `-Plan`, que solo
+    dice que el servidor lo revisará. Un `.json` y el ecosystem generado sí se revisan en `-Plan`.
+  - Un `cwd` absoluto fuera de `current` en `runtime.processes` es un error al generar el
+    ecosystem (`New-Pm2EcosystemJson`).
+  - No hay opt-out. Las dos salidas: declarar `cwd` por `current` en cada app, o declarar
+    `runtime.processes` (o `runtime.env`) en `publish.yaml` y dejar que el módulo genere el
+    `ecosystem.config.json`, que gana sobre el `.js`/`.cjs`.
 
 ### 5. Restricción del `.env` (secretos)
 
@@ -150,7 +191,8 @@ lleva secretos.
 - **Fin de la ruptura ESM**: el pm2 config se genera en JSON; ya no depende del `type` del
   proyecto.
 - **Retrocompatible**: los `ecosystem.config.js` (CommonJS) existentes siguen funcionando por
-  detección; los proyectos systemd single-process no cambian.
+  detección; los proyectos systemd single-process no cambian. Desde #148, solo si cada app
+  declara su `cwd` por `current` (§4); los que no, dejan de desplegarse hasta corregirlo.
 - **Costo**: nuevo parser/render en el módulo (PowerShell + `Manage-NodeProcess.sh`), con TDD
   y pruebas integrales en contenedor (Docker) como destino, antes de tocar el módulo instalado.
   El módulo es compartido (catalogo, portal, galeria, agenda) → retrocompatibilidad obligatoria.

@@ -90,10 +90,16 @@ Describe 'New-Pm2EcosystemJson -WorkingDir' {
         ($json | ConvertFrom-Json).apps[0].cwd | Should -Be '/opt/app/api/current/worker'
     }
 
-    It 'cwd absoluto declarado: se respeta tal cual' {
+    It 'cwd absoluto dentro de WorkingDir: se respeta tal cual' {
         $json = New-Pm2EcosystemJson -AppName 'api' -Entrypoint 'server.js' -WorkingDir '/opt/app/api/current' `
-            -Processes @( @{ name = 'worker'; script = 'w.js'; cwd = '/srv/shared/worker' } )
-        ($json | ConvertFrom-Json).apps[0].cwd | Should -Be '/srv/shared/worker'
+            -Processes @( @{ name = 'worker'; script = 'w.js'; cwd = '/opt/app/api/current/worker' } )
+        ($json | ConvertFrom-Json).apps[0].cwd | Should -Be '/opt/app/api/current/worker'
+    }
+
+    It 'cwd absoluto fuera de WorkingDir: error (pm2 no seguiria a current, #148)' {
+        { New-Pm2EcosystemJson -AppName 'api' -Entrypoint 'server.js' -WorkingDir '/opt/app/api/current' `
+            -Processes @( @{ name = 'worker'; script = 'w.js'; cwd = '/srv/shared/worker' } ) } |
+            Should -Throw -ExpectedMessage '*worker*'
     }
 
     It 'sin -WorkingDir: no inventa cwd (retrocompat del generador puro)' {

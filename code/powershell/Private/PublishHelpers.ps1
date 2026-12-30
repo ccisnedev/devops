@@ -1430,13 +1430,26 @@ function New-Pm2EcosystemJson {
         $cwd = [string](& $getKey $p 'cwd')
         if ($WorkingDir) {
             # El cwd se fija por el symlink 'current' (#110). Un cwd relativo se resolveria en
-            # pm2 contra el release fisico; aqui se ancla a WorkingDir. Uno absoluto se respeta.
+            # pm2 contra el release fisico; aqui se ancla a WorkingDir. Uno absoluto se respeta
+            # solo si queda dentro de WorkingDir: fuera, pm2 no seguiria a 'current' (#148).
             $base = $WorkingDir.TrimEnd('/')
             if (-not $cwd) {
                 $cwd = $base
             } elseif (-not $cwd.StartsWith('/')) {
                 $rel = ($cwd -replace '^(\./)+', '').TrimEnd('/')
                 $cwd = if ($rel -and $rel -ne '.') { "$base/$rel" } else { $base }
+            } else {
+                $parts = [System.Collections.Generic.List[string]]::new()
+                foreach ($seg in $cwd -split '/') {
+                    if ($seg -eq '..') { if ($parts.Count) { $parts.RemoveAt($parts.Count - 1) } }
+                    elseif ($seg -and $seg -ne '.') { $parts.Add($seg) }
+                }
+                $norm = '/' + ($parts -join '/')
+                if ($norm -ne $base -and -not $norm.StartsWith("$base/")) {
+                    throw ("runtime.processes: el proceso '$($app.name)' declara el cwd '$cwd', fuera de $base. " +
+                        "pm2 no seguiria a 'current' en un restart o un rollback (#148): declare un cwd " +
+                        "relativo, o uno absoluto dentro de $base.")
+                }
             }
         }
         if ($cwd) { $app['cwd'] = $cwd }
