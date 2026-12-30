@@ -14,6 +14,13 @@ contenedor con sshd y nginx, desplegando como un usuario sin sudo.
   G. Un release que usa un proceso no se borra.
   H. Con otra operación en curso (bloqueo), -PruneReleases -Apply falla y no borra nada.
   I. -ShowReleases marca lo que borraría -PruneReleases.
+  J. Una carpeta .prune-* que dejó un borrado que no terminó: -ShowReleases la muestra y
+     -PruneReleases -Apply la barre.
+  K. 'current' que llega a un release por otro symlink (current -> live -> releases/X):
+     -PruneReleases lo dice y -Apply no borra nada.
+
+Los borrados quedan en .macss/prune.log; el historial no cambia. ssh y scp usan un known_hosts
+temporal: la prueba no toca el del usuario.
 
 Opt-in: no lo recoge la corrida Pester de CI (igual que los *.container.test.*).
 
@@ -74,25 +81,27 @@ mkdir -p /home/deploy/.ssh && chmod 700 /home/deploy/.ssh
     Invoke-InContainer 'chmod 600 /home/deploy/.ssh/authorized_keys && chown -R deploy:deploy /home/deploy/.ssh' | Out-Null
     docker exec -d $CONTAINER /usr/sbin/sshd -D
     Start-Sleep -Seconds 2
-    # Todas las llaves del servidor: si falta una, ssh intenta agregarla (UpdateHostKeys) y
-    # reescribe known_hosts en cada conexión.
-    $knownHosts = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.ssh/known_hosts'
-    New-Item -ItemType Directory -Path (Split-Path $knownHosts) -Force | Out-Null
-    foreach ($pub in @(docker exec $CONTAINER bash -c 'cat /etc/ssh/ssh_host_*_key.pub')) {
-        $f = $pub -split '\s+'
-        # Otras pruebas de contenedor pueden estar escribiendo el mismo known_hosts.
-        for ($i = 1; ; $i++) {
-            try { Add-Content -Path $knownHosts -Value "$HOSTKEY $($f[0]) $($f[1])"; break }
-            catch { if ($i -ge 20) { throw }; Start-Sleep -Milliseconds 500 }
-        }
-    }
-    $hello = (& ssh -i $keyPath -p $SshHostPort -o BatchMode=yes deploy@127.0.0.1 'echo READY' 2>&1) -join "`n"
+    # Un known_hosts propio de la prueba, con todas las llaves del servidor.
+    $knownHosts = Join-Path $workDir 'known_hosts'
+    Set-Content -Path $knownHosts -Value @(docker exec $CONTAINER bash -c 'cat /etc/ssh/ssh_host_*_key.pub' |
+        ForEach-Object { $f = $_ -split '\s+'; "$HOSTKEY $($f[0]) $($f[1])" })
+    # ssh usa el primer valor de cada opción: estas ganan a las que pasa el módulo.
+    $sshOpts = @('-o', "UserKnownHostsFile=$($knownHosts -replace '\\', '/')", '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no')
+    $hello = (& ssh @sshOpts -i $keyPath -p $SshHostPort -o BatchMode=yes deploy@127.0.0.1 'echo READY' 2>&1) -join "`n"
     if ($hello -notmatch 'READY') { throw "SSH al contenedor no funciona: $hello" }
 
     # ── Módulo, con el destino apuntando al contenedor ──────────────────────
     Import-Module "$PSScriptRoot/../macss-devops.psd1" -Force
     $fake = "param(`$HostAlias, `$ConfigPath) @{ HostName = '127.0.0.1'; User = 'deploy'; Port = $SshHostPort; IdentityFile = '$keyPath' }"
     & (Get-Module macss-devops) { param($body) Set-Item -Path function:script:Read-SSHConfig -Value ([scriptblock]::Create($body)) } $fake
+    # ssh y scp del módulo, con el known_hosts de la prueba (una función gana a un ejecutable).
+    $realSsh = (Get-Command ssh -CommandType Application | Select-Object -First 1).Source
+    $realScp = (Get-Command scp -CommandType Application | Select-Object -First 1).Source
+    & (Get-Module macss-devops) {
+        param($sshExe, $scpExe, $opts)
+        Set-Item -Path function:script:ssh -Value ({ & $sshExe @opts @args }.GetNewClosure())
+        Set-Item -Path function:script:scp -Value ({ & $scpExe @opts @args }.GetNewClosure())
+    } $realSsh $realScp $sshOpts
 
     # ── Proyecto ────────────────────────────────────────────────────────────
     New-Item -ItemType Directory -Path $project | Out-Null
@@ -138,7 +147,8 @@ nginx -t && nginx -s reload
     function Deploy { Publish-StaticWeb -Apply -AutoApprove 6>$null 3>$null | Out-Null }
     function Current { (Invoke-InContainer 'basename "$(readlink /var/www/web/current)"') }
     function Get-Releases { @(Invoke-InContainer 'ls -1 /var/www/web/releases' | Sort-Object) }
-    function Get-PruneLines { @(Invoke-InContainer "grep -P '\tprune\t' /var/www/web/.macss/history || true" | Where-Object { $_ }) }
+    function Get-PruneLines { @(Invoke-InContainer "grep -P '\tprune\t' /var/www/web/.macss/prune.log 2>/dev/null || true" | Where-Object { $_ }) }
+    function Get-HistoryPrune { @(Invoke-InContainer "grep -P '\tprune\t' /var/www/web/.macss/history || true" | Where-Object { $_ }) }
     function Same([string[]]$a, [string[]]$b) { (@($a | Sort-Object) -join ' ') -eq (@($b | Sort-Object) -join ' ') }
 
     Push-Location $project
@@ -151,7 +161,7 @@ nginx -t && nginx -s reload
         $r3 = Commit 'r3'; Deploy
         $r4 = Commit 'r4'; Deploy
         Check (Same (Get-Releases) @($r1, $r2, $r3, $r4)) 'los cuatro releases siguen en el servidor'
-        Check ((Get-PruneLines).Count -eq 0) 'ninguna línea prune en el historial'
+        Check ((Get-PruneLines).Count -eq 0) 'nada en prune.log'
 
         # ── B. -PruneReleases sin política ──────────────────────────────────
         Write-Host "==> B. -PruneReleases sin releases.keep ni -Keep" -ForegroundColor Cyan
@@ -176,7 +186,8 @@ nginx -t && nginx -s reload
         Check ((Current) -eq $r5) "current -> $r5"
         Check (Same (Get-Releases) @($r3, $r4, $r5)) "quedan 3: $r3, $r4 (previous) y $r5 (current)"
         $pl = Get-PruneLines
-        Check ($pl.Count -eq 2 -and ($pl -join "`n") -match "`tprune`t$([regex]::Escape($r1))`t-`t" -and ($pl -join "`n") -match "`tprune`t$([regex]::Escape($r2))`t-`t") 'cada borrado queda en el historial'
+        Check ($pl.Count -eq 2 -and ($pl -join "`n") -match "`tprune`t$([regex]::Escape($r1))`t-`t" -and ($pl -join "`n") -match "`tprune`t$([regex]::Escape($r2))`t-`t") 'cada borrado queda en prune.log'
+        Check ((Get-HistoryPrune).Count -eq 0) 'el historial no tiene líneas prune'
         $show = (Publish-StaticWeb -ShowReleases 6>&1 | Out-String)
         Check ($show -match "previous: $([regex]::Escape($r4))") 'previous sigue siendo el release anterior'
 
@@ -190,7 +201,7 @@ nginx -t && nginx -s reload
         try { Publish-StaticWeb -Apply -AutoApprove 6>$null 3>$null | Out-Null } catch { $err = $_.Exception.Message }
         Check ($err -match 'verificación falló') "el despliegue falla en la verificación ($err)"
         Check (Same (Get-Releases) @($r3, $r4, $r5, $r6)) 'no se borró nada: quedan 4'
-        Check ((Get-PruneLines).Count -eq 2) 'sin líneas prune nuevas'
+        Check ((Get-PruneLines).Count -eq 2) 'nada nuevo en prune.log'
         Set-Site
 
         # ── F. -PruneReleases: plan y apply borran lo mismo ─────────────────
@@ -234,6 +245,32 @@ nginx -t && nginx -s reload
         Check ($show -match "$([regex]::Escape($r4)).*se borra con -PruneReleases") "marca $r4"
         Check ($show -match [regex]::Escape('Publish-StaticWeb -EnvFile .env -PruneReleases')) 'da el comando del plan'
         Check ((Get-Releases).Count -eq 3) '-ShowReleases no borró nada'
+
+        # ── J. Una carpeta a medio borrar ───────────────────────────────────
+        Write-Host "==> J. Una carpeta .prune-* de un borrado que no terminó" -ForegroundColor Cyan
+        $stale = '.prune-old-3999999'
+        Invoke-InContainer "test ! -d /proc/3999999 && install -d -o deploy -g deploy /var/www/web/releases/$stale && head -c 8192 /dev/zero > /var/www/web/releases/$stale/f && chown deploy:deploy /var/www/web/releases/$stale/f" | Out-Null
+        $show = (Publish-StaticWeb -ShowReleases 6>&1 | Out-String)
+        Check ($show -match "a medio borrar: $([regex]::Escape($stale))") '-ShowReleases la muestra'
+        $planOut = (Publish-StaticWeb -PruneReleases 6>&1 | Out-String)
+        Check ($planOut -match [regex]::Escape($stale)) 'el plan dice que la barre'
+        $res = Publish-StaticWeb -PruneReleases -Apply -AutoApprove 6>$null
+        Check (Same $res.Swept @($stale)) '-Apply la barre'
+        Check (Same $res.Pruned @($r4)) "y borra $r4 (keep: 2)"
+        Check ("$(Invoke-InContainer "ls -A /var/www/web/releases | grep -c '^\.prune' || true")".Trim() -eq '0') 'no queda ninguna .prune-*'
+        Check ("$(Invoke-InContainer "grep -cP '\tsweep\t$([regex]::Escape($stale))\t' /var/www/web/.macss/prune.log || true")".Trim() -eq '1') 'prune.log registra el barrido'
+
+        # ── K. current por otro symlink ─────────────────────────────────────
+        Write-Host "==> K. 'current' que llega a un release por otro symlink" -ForegroundColor Cyan
+        Invoke-InContainer "su deploy -c 'ln -sfn /var/www/web/releases/$r6 /var/www/web/live && ln -sfn /var/www/web/live /var/www/web/current'" | Out-Null
+        $before = Get-Releases
+        $planOut = (Publish-StaticWeb -PruneReleases -Keep 2 6>&1 | Out-String)
+        Check ($planOut -match 'no apunta a un release') 'el plan dice que current no es un release'
+        $err = $null
+        try { Publish-StaticWeb -PruneReleases -Keep 2 -Apply -AutoApprove 6>$null | Out-Null } catch { $err = $_.Exception.Message }
+        Check ($err -match 'no apunta a un release') '-Apply falla y dice por qué'
+        Check (Same (Get-Releases) $before) 'no borró nada'
+        Invoke-InContainer "su deploy -c 'ln -sfn /var/www/web/releases/$r6 /var/www/web/current && rm -f /var/www/web/live'" | Out-Null
     }
     finally { Pop-Location }
 }
@@ -243,7 +280,6 @@ catch {
 finally {
     Write-Host "==> Limpieza..." -ForegroundColor DarkGray
     docker rm -f $CONTAINER 2>$null | Out-Null
-    & ssh-keygen -R $HOSTKEY 2>$null | Out-Null
     Remove-Module macss-devops -ErrorAction SilentlyContinue
     if (Test-Path $workDir) { Remove-Item -Recurse -Force $workDir -ErrorAction SilentlyContinue }
 }

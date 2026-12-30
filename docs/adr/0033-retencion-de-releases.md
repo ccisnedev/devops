@@ -35,25 +35,51 @@ ni si la app escribe algo dentro de su carpeta.
    verificado.
 
 3. **Qué no se borra nunca.**
-   - `current` y `previous` (el de `macss_history_previous`: el destino de `-RollbackTo previous`);
+   - `current` y `previous` (el de `macss_history_previous`: el destino de `-RollbackTo previous`).
+     Si el historial no define `previous` (no hay historial, alguien movió `current` a mano, no se
+     pudo escribir), se protege el release más reciente después de `current` como *previous
+     probable*, sin que dependa de que sobre un lugar de `keep`;
    - el release recién desplegado (un redespliegue del mismo nombre);
    - un release que usa algo que corre o puede volver a arrancar: un proceso con su directorio de
      trabajo, su ejecutable, un archivo abierto o mapeado (un log, una base local, un módulo
      nativo) o una ruta absoluta de su línea de comando dentro del release; un proceso de pm2
      registrado desde ahí aunque esté detenido (`pm_cwd`, `pm_exec_path`) o guardado en el dump
      de `pm2 resurrect`; el `WorkingDirectory` o `ExecStart` de la unidad de systemd de la app;
-   - un nombre que el módulo no escribe (`^[A-Za-z0-9][A-Za-z0-9._+-]*$`), un release que es un
-     symlink, o una carpeta que no resuelve a `<app>/releases/<release>`;
+   - un proceso que arrancó por `<app>/current/...` con el directorio de trabajo fuera del
+     release (`cd / && node <app>/current/dist/main.js`) sigue leyendo del release que era
+     `current` cuando arrancó, aunque después `current` se haya movido: el kernel no deja rastro
+     de ese release. Se calcula: la fecha de arranque del proceso (`/proc/<pid>/stat` y `btime`)
+     contra la fecha del symlink `current` (cada cambio lo crea de nuevo) y el historial. Si
+     arrancó después del último cambio, es el release actual; si no, el `hacia` del último cambio
+     del historial anterior al arranque (con un margen de 2 s, que protege los dos lados del
+     cambio). Si el historial no lo sabe (no hay historial, o `current` se movió a mano después
+     del último cambio registrado), no se sabe qué está en uso y no se borra nada: el plan nombra
+     el pid, para reiniciarlo;
+   - lo que no es un release del módulo: un nombre con otra forma que la que escribe el módulo
+     (`^v[0-9][A-Za-z0-9.+-]*$`, como `v1.2.3+abc1234`; una carpeta `backup_2024` que alguien
+     dejó ahí no se toca), un release que es un symlink, o una carpeta que no resuelve a
+     `<app>/releases/<release>`;
    - `shared/`, `.macss/` y las carpetas ocultas (`.staging-*`): no son releases.
 
-   Los protegidos cuentan dentro de `keep`. Si ya son más que `keep`, se borra todo lo no
-   protegido y el plan lo dice.
+   Los protegidos cuentan dentro de `keep`, salvo lo que no es un release del módulo, que se
+   conserva sin ocupar un lugar. Si ya son más que `keep`, se borra todo lo no protegido y el plan
+   lo dice.
+
+   Si `current` no apunta exactamente a `releases/<release>` (una cadena de symlinks como
+   `current -> live -> releases/X`, o una subcarpeta como `current -> releases/X/dist`), el
+   nombre que lee el módulo no es el de un release y `previous` no se puede calcular: no se borra
+   nada, en el plan ni en el servidor (código 4), y el release al que llega `current` queda
+   protegido igual. El plan de un despliegue no se bloquea por eso: el despliegue vuelve a
+   apuntar `current` a `releases/<release nuevo>`.
 
    Si no se puede saber qué está en uso (hay procesos de pm2 registrados y no hay `node` para
-   leer su lista, o el sondeo no terminó), no se borra nada. Para pm2 solo se consulta un daemon
-   que ya corre (no se arranca uno para mirar); la lista que devuelve trae el entorno de cada
-   proceso, así que se lee con `node` y solo salen el nombre y las dos rutas. De los procesos
-   solo se muestra el pid y su nombre, nunca la línea de comando ni el entorno.
+   leer su lista, pm2 o `node` no contestan en `MACSS_PM2_TIMEOUT` segundos (30), o el sondeo no
+   terminó), no se borra nada. Un daemon de pm2 colgado no deja la app bloqueada: el sondeo se
+   rinde y suelta el bloqueo. Para pm2 solo se consulta un daemon que ya corre: `pm2.pid` tiene
+   que ser un proceso vivo que se llame PM2 (un pid viejo puede ser ahora otro proceso, y
+   `pm2 jlist` sin daemon arrancaría uno, que heredaría el bloqueo). La lista que devuelve trae
+   el entorno de cada proceso, así que se lee con `node` y solo salen el nombre y las dos rutas.
+   De los procesos solo se muestra el pid y su nombre, nunca la línea de comando ni el entorno.
 
 4. **Orden.** Se conservan los usados más recientemente: la última vez que el release fue
    `current` según el historial (`deploy`, `rollback` o `revert`); si el historial no lo tiene,
@@ -69,12 +95,29 @@ ni si la app escribe algo dentro de su carpeta.
    todo (que `current` sea el que vio el sondeo, `previous`, el uso, el nombre y la ruta), porque
    entre el sondeo y el borrado pudo pasar algo. Lo que dejó de poder borrarse queda (`KEPT`).
 
-6. **Cómo se borra.** Cada release se renombra primero a `releases/.prune-<release>-<pid>` (un
-   solo `rename`: ningún listado ni rollback lo ve a medias) y después se borra con
-   `rm -rf --one-file-system`, con sudo si la app usa `runtime.useSudo`. Un symlink dentro del
-   release (el `.env` que apunta a `shared/`) se borra como enlace; lo que apunta queda. Cada
-   borrado agrega al historial una línea `prune <release> -`; `macss_history_previous` las salta,
-   porque no mueven `current`.
+6. **Cómo se borra.** En dos fases, para que el bloqueo dure lo que dura un `rename` y no lo que
+   dura borrar gigas: la primera limpieza de una app con decenas de releases puede tardar
+   minutos, justo cuando un `-RollbackTo previous` puede hacer falta.
+   - Bajo el bloqueo, cada release se renombra a `releases/.prune-<release>-<pid>`. Ese `rename`
+     es el punto sin vuelta atrás: ningún listado ni rollback lo ve después (los nombres que
+     empiezan con `.` no se listan), y el borrado queda registrado en ese momento.
+   - Después se suelta el bloqueo y se borra lo apartado con `rm -rf --one-file-system`, con sudo
+     si la app usa `runtime.useSudo`. Un despliegue o un rollback pueden correr mientras tanto.
+   - El tamaño liberado es el que midió el sondeo: el servidor no vuelve a medir con `du`.
+   - Un symlink dentro del release (el `.env` que apunta a `shared/`) se borra como enlace; lo que
+     apunta queda.
+   - Una carpeta `.prune-*-<pid>` que quedó (un `rm` que falló, un ssh que se cortó, un Ctrl-C
+     entre las dos fases) aparece en `-ShowReleases` y en el plan como *a medio borrar*. La
+     siguiente retención la adopta bajo el bloqueo (la renombra con su propio pid) y la borra,
+     solo si el proceso que la dejó ya no existe: la de un borrado que sigue corriendo no se toca.
+     Si ese proceso murió y su `rm` quedó huérfano y corriendo, dos `rm -rf` sobre el mismo árbol
+     solo borran, y `-f` ignora lo que el otro ya borró.
+
+   Los borrados no van al historial. El historial sigue siendo una línea por cada cambio de
+   `current`, porque un módulo anterior toma su última línea como el último cambio: una línea
+   `prune` ahí le haría perder `previous` justo después de un despliegue. Van a
+   `<app>/.macss/prune.log`, con los mismos cinco campos: `<fecha> prune <release> - <quién>`, y
+   `sweep <carpeta>` por cada carpeta a medio borrar que se barre.
 
 7. **Comando propio.** `<Cmdlet> -PruneReleases` muestra el plan (qué se borra, cuánto se libera,
    qué se conserva y por qué) y guarda el reporte; `-PruneReleases -Apply` lo confirma y borra.
@@ -94,9 +137,13 @@ ni si la app escribe algo dentro de su carpeta.
   abierto no.
 - El sondeo corre como el usuario de despliegue: los procesos de otros usuarios no se ven en
   `/proc`. Lo que declaran pm2 (del usuario de despliegue) y la unidad de systemd sí cuenta.
-- Una versión anterior del módulo que lea un historial con líneas `prune` no encuentra
-  `previous` (su cálculo las toma como el último cambio). El error es seguro: pide el nombre del
-  release en lugar de adivinar.
+- Tampoco se ve lo que todavía no corre: una tarea de cron (o un timer de otro usuario) que
+  arranca desde una ruta de un release viejo falla después de que se borre. Tiene que usar
+  `<app>/current/...`.
+- La fecha de arranque de un proceso y la del historial son de un segundo y salen del mismo
+  reloj del servidor; un cambio a menos de 2 s del arranque protege los dos releases.
+- Un módulo anterior que conviva durante la transición sigue leyendo el mismo historial: los
+  borrados no lo cambian, así que `previous` y `-ShowReleases` le siguen funcionando.
 - `List-Releases.sh` agrega una séptima columna a `REL:` (la última vez que fue `current`); el
   módulo sigue leyendo la salida de seis columnas.
 - Sin `releases.keep` no cambia nada: ni el despliegue ni `-Plan` sondean el uso.

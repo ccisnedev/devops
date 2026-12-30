@@ -21,6 +21,12 @@
 #       (deploy, rollback o revert), vacío si el historial no lo registra. La retención ordena
 #       por ella (ADR 0033): un release al que se volvió con -RollbackTo es reciente.
 #   DETAIL:<release>\t<clave>\t<valor> (solo si el tipo de app define macss_release_details)
+#   STALE:<carpeta>\t<KB>\t<alive|dead> una carpeta releases/.prune-*-<pid> que dejó un borrado de
+#                                      la retención: alive si ese borrado sigue corriendo
+#   CURRENTPATH:ok | CURRENTPATH:bad\t<ruta> (solo con __USAGE__=1) si 'current' apunta
+#                                      exactamente a releases/<release>; si no, adónde llega
+#   LINKREL:<release>                  (solo con __USAGE__=1) una entrada de releases/ que es un
+#                                      symlink, no una carpeta del módulo
 #   INUSE:<release>\t<qué>            (solo con __USAGE__=1) lo que usa ese release: un proceso,
 #                                      pm2 o la unidad de systemd (macss_releases_in_use)
 #   USAGE:ok | USAGE:unknown\t<por qué> (solo con __USAGE__=1) la última línea: si se pudo
@@ -90,6 +96,18 @@ for d in "$APP_DIR"/releases/*/; do
     fi
 done
 
+macss_stale_prunes "$APP_DIR"
+
 if [ "$MACSS_USAGE" = "1" ]; then
+    if [ -L "$APP_DIR/current" ]; then
+        if macss_current_exact "$APP_DIR"; then
+            echo "CURRENTPATH:ok"
+        else
+            printf 'CURRENTPATH:bad\t%s\n' "$(readlink -f "$APP_DIR/current" 2>/dev/null)"
+        fi
+    fi
+    for d in "$APP_DIR"/releases/*; do
+        if [ -L "$d" ]; then printf 'LINKREL:%s\n' "${d##*/}"; fi
+    done
     macss_releases_in_use "$APP_DIR" "$MACSS_UNIT"
 fi

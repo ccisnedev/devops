@@ -17,11 +17,11 @@ BeforeAll {
     }
     function New-PruneList {
         param(
-            [string]$Current = 'r6',
-            [string]$Previous = 'r5',
+            [string]$Current = 'v6',
+            [string]$Previous = 'v5',
             [string[]]$Rel = @(
-                (New-Rel 'r1' '01'), (New-Rel 'r2' '02'), (New-Rel 'r3' '03'),
-                (New-Rel 'r4' '04'), (New-Rel 'r5' '05'), (New-Rel 'r6' '06')
+                (New-Rel 'v1' '01'), (New-Rel 'v2' '02'), (New-Rel 'v3' '03'),
+                (New-Rel 'v4' '04'), (New-Rel 'v5' '05'), (New-Rel 'v6' '06')
             )
         )
         ConvertFrom-ReleaseListOutput -Lines (@('APPDIR:/opt/app/api', "CURRENT:$Current", "PREVIOUS:$Previous", 'HISTORY:6') + $Rel)
@@ -66,14 +66,14 @@ Describe 'Resolve-ReleaseRetention: releases.keep de publish.yaml' {
 
 Describe 'ConvertFrom-ReleaseListOutput: último uso de cada release' {
     It 'lee la séptima columna (la última vez que fue current) si viene' {
-        $l = ConvertFrom-ReleaseListOutput -Lines @('APPDIR:/a', 'CURRENT:r2', 'PREVIOUS:', 'HISTORY:2',
-            (New-Rel 'r1' '01' 10 '2026-12-09T10:00:00Z'), (New-Rel 'r2' '02'))
-        ($l.Releases | Where-Object Release -eq 'r1').LastActiveUtc | Should -Be ([datetime]::new(2026, 12, 9, 10, 0, 0, [DateTimeKind]::Utc))
-        ($l.Releases | Where-Object Release -eq 'r2').LastActiveUtc | Should -Be ([datetime]::MinValue)
+        $l = ConvertFrom-ReleaseListOutput -Lines @('APPDIR:/a', 'CURRENT:v2', 'PREVIOUS:', 'HISTORY:2',
+            (New-Rel 'v1' '01' 10 '2026-12-09T10:00:00Z'), (New-Rel 'v2' '02'))
+        ($l.Releases | Where-Object Release -eq 'v1').LastActiveUtc | Should -Be ([datetime]::new(2026, 12, 9, 10, 0, 0, [DateTimeKind]::Utc))
+        ($l.Releases | Where-Object Release -eq 'v2').LastActiveUtc | Should -Be ([datetime]::MinValue)
     }
 
     It 'una línea de 6 columnas (un servidor con el script anterior) sigue valiendo' {
-        $l = ConvertFrom-ReleaseListOutput -Lines @('APPDIR:/a', 'CURRENT:r1', "REL:r1`t2026-12-01T10:00:00Z`thistory`t10`t1.0.0`tok")
+        $l = ConvertFrom-ReleaseListOutput -Lines @('APPDIR:/a', 'CURRENT:v1', "REL:v1`t2026-12-01T10:00:00Z`thistory`t10`t1.0.0`tok")
         $l.Releases.Count | Should -Be 1
         $l.Releases[0].LastActiveUtc | Should -Be ([datetime]::MinValue)
     }
@@ -82,18 +82,18 @@ Describe 'ConvertFrom-ReleaseListOutput: último uso de cada release' {
 Describe 'ConvertFrom-ReleaseUsageOutput' {
     It 'junta los usos por release y sabe que el sondeo terminó' {
         $u = ConvertFrom-ReleaseUsageOutput -Lines @(
-            "INUSE:r1`tpid 41 (node): directorio de trabajo"
-            "INUSE:r1`tpm2 api: pm_cwd"
-            "INUSE:r3`tsystemd api: ExecStart"
+            "INUSE:v1`tpid 41 (node): directorio de trabajo"
+            "INUSE:v1`tpm2 api: pm_cwd"
+            "INUSE:v3`tsystemd api: ExecStart"
             'USAGE:ok'
         )
         $u.Known | Should -BeTrue
-        $u.InUse['r1'] | Should -Be @('pid 41 (node): directorio de trabajo', 'pm2 api: pm_cwd')
-        $u.InUse['r3'] | Should -Be @('systemd api: ExecStart')
+        $u.InUse['v1'] | Should -Be @('pid 41 (node): directorio de trabajo', 'pm2 api: pm_cwd')
+        $u.InUse['v3'] | Should -Be @('systemd api: ExecStart')
     }
 
     It 'sin USAGE:ok el uso no se conoce' {
-        (ConvertFrom-ReleaseUsageOutput -Lines @("INUSE:r1`tpid 1 (x): exe")).Known | Should -BeFalse
+        (ConvertFrom-ReleaseUsageOutput -Lines @("INUSE:v1`tpid 1 (x): exe")).Known | Should -BeFalse
         (ConvertFrom-ReleaseUsageOutput -Lines @()).Known | Should -BeFalse
     }
 
@@ -104,42 +104,61 @@ Describe 'ConvertFrom-ReleaseUsageOutput' {
     }
 }
 
+Describe 'ConvertFrom-ReleaseUsageOutput: current, symlinks y carpetas a medio borrar' {
+    It 'lee CURRENTPATH, LINKREL y STALE' {
+        $u = ConvertFrom-ReleaseUsageOutput -Lines @(
+            "CURRENTPATH:bad`t/opt/app/api/releases/v6/dist", 'LINKREL:v9link',
+            "STALE:.prune-v1-77`t2048`tdead", "STALE:.prune-v2-88`t1024`talive", 'USAGE:ok')
+        $u.CurrentProblem | Should -Be '/opt/app/api/releases/v6/dist'
+        $u.Symlinks | Should -Be @('v9link')
+        @($u.Stale).Count | Should -Be 2
+        $u.Stale[0].Name | Should -Be '.prune-v1-77'
+        $u.Stale[0].SizeKB | Should -Be 2048
+        $u.Stale[0].Live | Should -BeFalse
+        $u.Stale[1].Live | Should -BeTrue
+    }
+
+    It "CURRENTPATH:ok no es un problema" {
+        (ConvertFrom-ReleaseUsageOutput -Lines @('CURRENTPATH:ok', 'USAGE:ok')).CurrentProblem | Should -Be ''
+    }
+}
+
 Describe 'Select-ReleasesToPrune: qué se borra (función pura)' {
     It 'con keep 3 y 6 releases quedan 3, current y previous entre ellos, y se borran los más viejos' {
         $s = Select-ReleasesToPrune -List (New-PruneList) -Keep 3 -Usage (New-Usage)
         $s.Blocked | Should -Be ''
-        $s.Delete.Release | Should -Be @('r1', 'r2', 'r3')
-        $s.Retained.Release | Should -Be @('r6', 'r5', 'r4')
-        $s.Retained.Release | Should -Contain 'r6'
-        $s.Retained.Release | Should -Contain 'r5'
+        $s.Delete.Release | Should -Be @('v1', 'v2', 'v3')
+        $s.Retained.Release | Should -Be @('v6', 'v5', 'v4')
+        $s.Retained.Release | Should -Contain 'v6'
+        $s.Retained.Release | Should -Contain 'v5'
         $s.FreedKB | Should -Be (3 * 1024)
     }
 
     It 'dice por qué conserva cada uno' {
         $s = Select-ReleasesToPrune -List (New-PruneList) -Keep 3 -Usage (New-Usage)
-        ($s.Retained | Where-Object Release -eq 'r6').Reasons | Should -Contain 'current'
-        ($s.Retained | Where-Object Release -eq 'r5').Reasons | Should -Contain 'previous'
-        ($s.Retained | Where-Object Release -eq 'r4').Reasons -join ' ' | Should -Match 'recientes'
+        ($s.Retained | Where-Object Release -eq 'v6').Reasons | Should -Contain 'current'
+        ($s.Retained | Where-Object Release -eq 'v5').Reasons | Should -Contain 'previous'
+        ($s.Retained | Where-Object Release -eq 'v4').Reasons -join ' ' | Should -Match 'recientes'
     }
 
     It 'un release que un proceso usa no se borra aunque sea el más viejo' {
-        $s = Select-ReleasesToPrune -List (New-PruneList) -Keep 3 -Usage (New-Usage @("INUSE:r1`tpid 9 (node): directorio de trabajo"))
-        $s.Delete.Release | Should -Not -Contain 'r1'
-        ($s.Retained | Where-Object Release -eq 'r1').Reasons -join ' ' | Should -Match 'en uso: pid 9'
-        # r1 ocupa un lugar de los 3: quedan r6, r5 y r1; se borran r2, r3 y r4.
-        $s.Delete.Release | Should -Be @('r2', 'r3', 'r4')
+        $s = Select-ReleasesToPrune -List (New-PruneList) -Keep 3 -Usage (New-Usage @("INUSE:v1`tpid 9 (node): directorio de trabajo"))
+        $s.Delete.Release | Should -Not -Contain 'v1'
+        ($s.Retained | Where-Object Release -eq 'v1').Reasons -join ' ' | Should -Match 'en uso: pid 9'
+        # v1 ocupa un lugar de los 3: quedan v6, v5 y v1; se borran v2, v3 y v4.
+        $s.Delete.Release | Should -Be @('v2', 'v3', 'v4')
     }
 
     It 'los protegidos (current, previous, el recién desplegado y los que están en uso) cuentan dentro de keep' {
-        $s = Select-ReleasesToPrune -List (New-PruneList) -Keep 4 -Usage (New-Usage @("INUSE:r2`tpm2 api: pm_cwd")) -Protect 'r3'
-        $s.Retained.Release | Sort-Object | Should -Be @('r2', 'r3', 'r5', 'r6')
-        $s.Delete.Release | Should -Be @('r1', 'r4')
+        $s = Select-ReleasesToPrune -List (New-PruneList) -Keep 4 -Usage (New-Usage @("INUSE:v2`tpm2 api: pm_cwd")) -Protect 'v3'
+        $s.Retained.Release | Sort-Object | Should -Be @('v2', 'v3', 'v5', 'v6')
+        $s.Delete.Release | Should -Be @('v1', 'v4')
     }
 
     It 'si los protegidos ya son más que keep, borra solo los no protegidos y lo avisa' {
-        $usage = New-Usage @("INUSE:r1`tpid 1 (a): exe", "INUSE:r2`tpid 2 (b): exe")
+        $usage = New-Usage @("INUSE:v1`tpid 1 (a): exe", "INUSE:v2`tpid 2 (b): exe")
         $s = Select-ReleasesToPrune -List (New-PruneList) -Keep 2 -Usage $usage
-        $s.Delete.Release | Should -Be @('r3', 'r4')
+        $s.Delete.Release | Should -Be @('v3', 'v4')
         $s.Retained.Count | Should -Be 4
         $s.ProtectedOverflow | Should -BeTrue
     }
@@ -152,23 +171,70 @@ Describe 'Select-ReleasesToPrune: qué se borra (función pura)' {
     }
 
     It 'ordena por el último uso: un release al que se volvió con -RollbackTo es reciente' {
-        # r1 se desplegó primero, pero fue current el día 07 (un rollback).
+        # v1 se desplegó primero, pero fue current el día 07 (un rollback).
         $list = New-PruneList -Rel @(
-            (New-Rel 'r1' '01' 1024 '2026-12-07T10:00:00Z'), (New-Rel 'r2' '02'), (New-Rel 'r3' '03'),
-            (New-Rel 'r4' '04'), (New-Rel 'r5' '05'), (New-Rel 'r6' '06'))
+            (New-Rel 'v1' '01' 1024 '2026-12-07T10:00:00Z'), (New-Rel 'v2' '02'), (New-Rel 'v3' '03'),
+            (New-Rel 'v4' '04'), (New-Rel 'v5' '05'), (New-Rel 'v6' '06'))
         $s = Select-ReleasesToPrune -List $list -Keep 3 -Usage (New-Usage)
-        $s.Delete.Release | Should -Be @('r2', 'r3', 'r4')
-        $s.Retained.Release | Should -Contain 'r1'
+        $s.Delete.Release | Should -Be @('v2', 'v3', 'v4')
+        $s.Retained.Release | Should -Contain 'v1'
     }
 
-    It 'sin previous en el historial, solo current es protegido' {
+    It 'sin previous en el historial, el más reciente después de current se protege como previous probable' {
         $s = Select-ReleasesToPrune -List (New-PruneList -Previous '') -Keep 2 -Usage (New-Usage)
-        $s.Retained.Release | Should -Be @('r6', 'r5')
-        $s.Delete.Release | Should -Be @('r1', 'r2', 'r3', 'r4')
+        $s.Retained.Release | Should -Be @('v6', 'v5')
+        ($s.Retained | Where-Object Release -eq 'v5').Reasons -join ' ' | Should -Match 'previous probable'
+        $s.Delete.Release | Should -Be @('v1', 'v2', 'v3', 'v4')
+    }
+
+    It 'previous probable no depende de que sobre un lugar de keep' {
+        # v1 en uso y current ya llenan keep 2: sin previous probable, v5 se borraría.
+        $s = Select-ReleasesToPrune -List (New-PruneList -Previous '') -Keep 2 -Usage (New-Usage @("INUSE:v1`tpid 9 (node): directorio de trabajo"))
+        $s.Retained.Release | Should -Contain 'v5'
+        $s.Delete.Release | Should -Be @('v2', 'v3', 'v4')
+        $s.ProtectedOverflow | Should -BeTrue
+    }
+
+    It "'current' que no apunta exactamente a un release bloquea: no se sabe qué se sirve" {
+        $u = ConvertFrom-ReleaseUsageOutput -Lines @("CURRENTPATH:bad`t/opt/app/api/releases/v6/dist", 'USAGE:ok')
+        $s = Select-ReleasesToPrune -List (New-PruneList -Current 'dist') -Keep 2 -Usage $u
+        $s.Blocked | Should -Match 'no apunta a un release'
+        $s.Blocked | Should -Match 'v6/dist'
+        $s.Delete.Count | Should -Be 0
+    }
+
+    It 'un nombre que el módulo no escribe se conserva y no ocupa un lugar de keep' {
+        $list = New-PruneList -Rel @((New-Rel 'backup_2024' '01'), (New-Rel 'v1' '01'), (New-Rel 'v2' '02'), (New-Rel 'v3' '03'),
+            (New-Rel 'v4' '04'), (New-Rel 'v5' '05'), (New-Rel 'v6' '06'))
+        $s = Select-ReleasesToPrune -List $list -Keep 3 -Usage (New-Usage)
+        $s.Delete.Release | Should -Be @('v1', 'v2', 'v3')
+        $s.Retained.Release | Should -Contain 'v4'
+        $s.Retained.Release | Should -Contain 'backup_2024'
+        $s.ProtectedOverflow | Should -BeFalse
+    }
+
+    It 'un release que es un symlink no se borra (el borrado lo conservaría) ni ocupa un lugar de keep' {
+        $list = New-PruneList -Rel @((New-Rel 'v9link' '01'), (New-Rel 'v1' '01'), (New-Rel 'v2' '02'), (New-Rel 'v3' '03'),
+            (New-Rel 'v4' '04'), (New-Rel 'v5' '05'), (New-Rel 'v6' '06'))
+        $s = Select-ReleasesToPrune -List $list -Keep 3 -Usage (New-Usage @('LINKREL:v9link'))
+        $s.Delete.Release | Should -Be @('v1', 'v2', 'v3')
+        ($s.Retained | Where-Object Release -eq 'v9link').Reasons -join ' ' | Should -Match 'symlink'
+    }
+
+    It 'las carpetas a medio borrar de un borrado que ya no corre se barren; las de uno vivo no' {
+        $u = New-Usage @("STALE:.prune-v0-77`t2048`tdead", "STALE:.prune-rx-88`t1024`talive")
+        $s = Select-ReleasesToPrune -List (New-PruneList) -Keep 6 -Usage $u
+        $s.Delete.Count | Should -Be 0
+        $s.Stale.Name | Should -Be @('.prune-v0-77')
+        $s.StaleKB | Should -Be 2048
+        $s.StaleLive.Name | Should -Be @('.prune-rx-88')
+        $rows = ConvertTo-ReleasePruneRows -Selection $s
+        $rows['A medio borrar'].Text | Should -Match '\.prune-v0-77'
+        $rows['A medio borrar'].Level | Should -Be 'warn'
     }
 
     It 'un nombre que el módulo no escribe nunca se borra' {
-        $list = New-PruneList -Rel @((New-Rel 'bad name' '01'), (New-Rel '-rf' '01'), (New-Rel 'r5' '05'), (New-Rel 'r6' '06'))
+        $list = New-PruneList -Rel @((New-Rel 'bad name' '01'), (New-Rel '-rf' '01'), (New-Rel 'v5' '05'), (New-Rel 'v6' '06'))
         $s = Select-ReleasesToPrune -List $list -Keep 2 -Usage (New-Usage)
         $s.Delete.Count | Should -Be 0
         ($s.Retained | Where-Object Release -eq '-rf').Reasons -join ' ' | Should -Match 'nombre'
@@ -202,32 +268,32 @@ Describe 'Select-ReleasesToPrune: qué se borra (función pura)' {
 
 Describe 'Get-ReleaseListAfterDeploy: el plan simula el estado después del despliegue' {
     It 'el release nuevo pasa a current, el actual a previous, y el más viejo sobra' {
-        $after = Get-ReleaseListAfterDeploy -List (New-PruneList) -Release 'r7'
-        $after.Current | Should -Be 'r7'
-        $after.Previous | Should -Be 'r6'
-        $after.Releases[0].Release | Should -Be 'r7'
-        $s = Select-ReleasesToPrune -List $after -Keep 3 -Usage (New-Usage) -Protect 'r7'
-        $s.Retained.Release | Should -Be @('r7', 'r6', 'r5')
-        $s.Delete.Release | Should -Be @('r1', 'r2', 'r3', 'r4')
+        $after = Get-ReleaseListAfterDeploy -List (New-PruneList) -Release 'v7'
+        $after.Current | Should -Be 'v7'
+        $after.Previous | Should -Be 'v6'
+        $after.Releases[0].Release | Should -Be 'v7'
+        $s = Select-ReleasesToPrune -List $after -Keep 3 -Usage (New-Usage) -Protect 'v7'
+        $s.Retained.Release | Should -Be @('v7', 'v6', 'v5')
+        $s.Delete.Release | Should -Be @('v1', 'v2', 'v3', 'v4')
     }
 
     It 'un redespliegue del mismo release no cambia previous ni duplica el release' {
-        $after = Get-ReleaseListAfterDeploy -List (New-PruneList) -Release 'r6'
-        $after.Current | Should -Be 'r6'
-        $after.Previous | Should -Be 'r5'
-        @($after.Releases | Where-Object Release -eq 'r6').Count | Should -Be 1
+        $after = Get-ReleaseListAfterDeploy -List (New-PruneList) -Release 'v6'
+        $after.Current | Should -Be 'v6'
+        $after.Previous | Should -Be 'v5'
+        @($after.Releases | Where-Object Release -eq 'v6').Count | Should -Be 1
     }
 
     It 'redesplegar un release viejo lo vuelve reciente' {
-        $after = Get-ReleaseListAfterDeploy -List (New-PruneList) -Release 'r1'
-        $s = Select-ReleasesToPrune -List $after -Keep 3 -Usage (New-Usage) -Protect 'r1'
-        $s.Retained.Release | Should -Be @('r1', 'r6', 'r5')
+        $after = Get-ReleaseListAfterDeploy -List (New-PruneList) -Release 'v1'
+        $s = Select-ReleasesToPrune -List $after -Keep 3 -Usage (New-Usage) -Protect 'v1'
+        $s.Retained.Release | Should -Be @('v1', 'v6', 'v5')
     }
 
     It 'el primer despliegue (sin current) deja el release nuevo como único current' {
         $l = ConvertFrom-ReleaseListOutput -Lines @('APPDIR:/a', 'RELEASES:none')
-        $after = Get-ReleaseListAfterDeploy -List $l -Release 'r1'
-        $after.Current | Should -Be 'r1'
+        $after = Get-ReleaseListAfterDeploy -List $l -Release 'v1'
+        $after.Current | Should -Be 'v1'
         $after.CurrentState | Should -Be 'link'
         (Select-ReleasesToPrune -List $after -Keep 2 -Usage (New-Usage)).Delete.Count | Should -Be 0
     }
@@ -237,7 +303,7 @@ Describe 'Get-ReleasePruneLines y ConvertTo-ReleasePruneRows' {
     It 'las líneas nombran cada release que se borra, su tamaño y el total liberado' {
         $s = Select-ReleasesToPrune -List (New-PruneList) -Keep 3 -Usage (New-Usage)
         $text = (Get-ReleasePruneLines -Selection $s).Text -join "`n"
-        $text | Should -Match 'r1'
+        $text | Should -Match 'v1'
         $text | Should -Match '3\.0 MB|3 MB'
         $text | Should -Match 'current'
     }
@@ -265,10 +331,10 @@ Describe 'Invoke-ReleasePruneCommand: -PruneReleases con el servidor simulado' {
             EnvFile = '.env.production'
             Ssh = [pscustomobject]@{ User = 'deploy'; HostName = '192.0.2.10'; Port = 22; IdentityFile = 'k' }
         }
-        $script:probe = @('APPDIR:/opt/app/api', 'CURRENT:r6', 'PREVIOUS:r5', 'HISTORY:6',
-            (New-Rel 'r1' '01'), (New-Rel 'r2' '02'), (New-Rel 'r3' '03'),
-            (New-Rel 'r4' '04'), (New-Rel 'r5' '05'), (New-Rel 'r6' '06'),
-            "INUSE:r2`tpid 7 (node): directorio de trabajo", 'USAGE:ok')
+        $script:probe = @('APPDIR:/opt/app/api', 'CURRENT:v6', 'PREVIOUS:v5', 'HISTORY:6',
+            (New-Rel 'v1' '01'), (New-Rel 'v2' '02'), (New-Rel 'v3' '03'),
+            (New-Rel 'v4' '04'), (New-Rel 'v5' '05'), (New-Rel 'v6' '06'),
+            "INUSE:v2`tpid 7 (node): directorio de trabajo", 'USAGE:ok')
     }
 
     BeforeEach {
@@ -276,7 +342,7 @@ Describe 'Invoke-ReleasePruneCommand: -PruneReleases con el servidor simulado' {
         Mock Invoke-RemoteScriptCapture {
             $script:sent.Add($ScriptContent)
             if ($ScriptContent -match 'Prune-Releases\.sh') {
-                return [pscustomobject]@{ ExitCode = 0; Lines = @("PRUNED:r1`t1024", "PRUNED:r3`t1024", "PRUNED:r4`t1024") }
+                return [pscustomobject]@{ ExitCode = 0; Lines = @("PRUNED:v1`t1024", "PRUNED:v3`t1024", "PRUNED:v4`t1024") }
             }
             return $script:probe
         }
@@ -288,7 +354,7 @@ Describe 'Invoke-ReleasePruneCommand: -PruneReleases con el servidor simulado' {
 
     It 'sin -Apply solo muestra el plan: no corre el script que borra' {
         $plan = Invoke-ReleasePruneCommand -Mode PrunePlan -Target $script:target -Keep 3 -ProjectRoot $TestDrive
-        $plan.Prune.Delete.Release | Should -Be @('r1', 'r3', 'r4')
+        $plan.Prune.Delete.Release | Should -Be @('v1', 'v3', 'v4')
         @($script:sent | Where-Object { $_ -match 'Prune-Releases\.sh' }).Count | Should -Be 0
         Should -Invoke Save-DeployPlan -Times 1
     }
@@ -305,8 +371,8 @@ Describe 'Invoke-ReleasePruneCommand: -PruneReleases con el servidor simulado' {
         $res = Invoke-ReleasePruneCommand -Mode PruneApply -Target $script:target -Keep 3 -ProjectRoot $TestDrive -AutoApprove
         $pruneScript = $script:sent | Where-Object { $_ -match 'Prune-Releases\.sh' } | Select-Object -First 1
         $pruneScript | Should -Match ('RELEASES="' + ($plan.Prune.Delete.Release -join ' ') + '"')
-        $pruneScript | Should -Match 'EXPECTED_CURRENT="r6"'
-        $res.Pruned | Should -Be @('r1', 'r3', 'r4')
+        $pruneScript | Should -Match 'EXPECTED_CURRENT="v6"'
+        $res.Pruned | Should -Be @('v1', 'v3', 'v4')
     }
 
     It 'con el bloqueo tomado falla y no dice que borró' {
@@ -321,12 +387,12 @@ Describe 'Invoke-ReleasePruneCommand: -PruneReleases con el servidor simulado' {
     It 'si algún borrado falla, el comando falla y dice cuál quedó' {
         Mock Invoke-RemoteScriptCapture {
             if ($ScriptContent -match 'Prune-Releases\.sh') {
-                return [pscustomobject]@{ ExitCode = 5; Lines = @("PRUNED:r1`t1024", "FAILED:r3`tPermission denied") }
+                return [pscustomobject]@{ ExitCode = 5; Lines = @("PRUNED:v1`t1024", "FAILED:v3`tPermission denied") }
             }
             return $script:probe
         }
         { Invoke-ReleasePruneCommand -Mode PruneApply -Target $script:target -Keep 3 -ProjectRoot $TestDrive -AutoApprove } |
-            Should -Throw '*r3*'
+            Should -Throw '*v3*'
     }
 
     It 'cancelar la confirmación no borra nada' {
@@ -339,6 +405,76 @@ Describe 'Invoke-ReleasePruneCommand: -PruneReleases con el servidor simulado' {
         { Invoke-ReleasePruneCommand -Mode PrunePlan -Target $script:target -Keep 0 -ProjectRoot $TestDrive } |
             Should -Throw '*releases.keep*-Keep*'
     }
+
+    It 'el tamaño liberado sale del sondeo, no de un segundo du' {
+        Mock Invoke-RemoteScriptCapture {
+            $script:sent.Add($ScriptContent)
+            if ($ScriptContent -match 'Prune-Releases\.sh') { return [pscustomobject]@{ ExitCode = 0; Lines = @('PRUNED:v1', 'PRUNED:v3', 'PRUNED:v4') } }
+            return $script:probe
+        }
+        $res = Invoke-ReleasePruneCommand -Mode PruneApply -Target $script:target -Keep 3 -ProjectRoot $TestDrive -AutoApprove
+        $res.FreedKB | Should -Be 3072
+    }
+
+    It 'sin releases que sobren pero con carpetas a medio borrar, -Apply corre el script para barrerlas' {
+        Mock Invoke-RemoteScriptCapture {
+            $script:sent.Add($ScriptContent)
+            if ($ScriptContent -match 'Prune-Releases\.sh') { return [pscustomobject]@{ ExitCode = 0; Lines = @('SWEPT:.prune-v0-77') } }
+            return @($script:probe | Where-Object { $_ -ne 'USAGE:ok' }) + @("STALE:.prune-v0-77`t2048`tdead", 'USAGE:ok')
+        }
+        $res = Invoke-ReleasePruneCommand -Mode PruneApply -Target $script:target -Keep 6 -ProjectRoot $TestDrive -AutoApprove
+        $pruneScript = $script:sent | Where-Object { $_ -match 'Prune-Releases\.sh' } | Select-Object -First 1
+        $pruneScript | Should -Match 'RELEASES=""'
+        $res.Swept | Should -Be @('.prune-v0-77')
+        $res.FreedKB | Should -Be 2048
+    }
+
+    It "'current' que no apunta a un release: -Apply falla sin correr el script" {
+        Mock Invoke-RemoteScriptCapture {
+            $script:sent.Add($ScriptContent)
+            return @($script:probe | Where-Object { $_ -ne 'USAGE:ok' }) + @("CURRENTPATH:bad`t/opt/app/api/releases/v6/dist", 'USAGE:ok')
+        }
+        { Invoke-ReleasePruneCommand -Mode PruneApply -Target $script:target -Keep 3 -ProjectRoot $TestDrive -AutoApprove } |
+            Should -Throw '*no apunta a un release*'
+        @($script:sent | Where-Object { $_ -match 'Prune-Releases\.sh' }).Count | Should -Be 0
+    }
+
+    It 'el código 4 del script (current no es un release) se explica' {
+        $msg = Get-ReleasePruneFailure -Result ([pscustomobject]@{ ExitCode = 4; Lines = @(); Failed = @{} }) -Target $script:target
+        $msg | Should -Match 'no apunta a un release'
+    }
+}
+
+Describe 'Add-ReleasePrunePlanSection: el plan de un despliegue' {
+    It "un 'current' que no apunta a un release no bloquea el plan: el despliegue lo deja bien" {
+        Mock Invoke-RemoteScriptCapture {
+            @('APPDIR:/opt/app/api', 'CURRENT:live', 'PREVIOUS:', 'HISTORY:6',
+                (New-Rel 'v1' '01'), (New-Rel 'v2' '02'), (New-Rel 'v3' '03'), (New-Rel 'v4' '04'), (New-Rel 'v5' '05'), (New-Rel 'v6' '06'),
+                "CURRENTPATH:bad`t/opt/app/api/releases/v6", "INUSE:v6`tlo sirve 'current'", 'USAGE:ok')
+        }
+        $target = [pscustomobject]@{
+            Cmdlet = 'Publish-NodeApi'; Name = 'api'; Server = 'srv'; AppDir = '/opt/app/api'; Kind = 'NodeApi'
+            CheckPlaceholders = @{ '__ENTRYPOINT__' = 'dist/main.js' }; UseSudo = $false; Unit = ''
+            EnvFile = '.env'; Ssh = [pscustomobject]@{ User = 'deploy'; HostName = '192.0.2.10'; Port = 22; IdentityFile = 'k' }
+        }
+        $plan = [pscustomobject]@{ Sections = [ordered]@{}; Actions = @() }
+        Add-ReleasePrunePlanSection -Plan $plan -Target $target -Keep 3 -Release 'v7'
+        $rows = $plan.Sections['Retención de releases']
+        $rows.Contains('Bloqueo') | Should -BeFalse
+        $rows.Keys | Should -Contain 'Borrar v1'
+        $rows['Se conservan'] | Should -Match 'v6'
+    }
+}
+
+Describe 'Get-ReleaseListLines: -ShowReleases muestra las carpetas a medio borrar' {
+    It 'nombra cada .prune-* y si su borrado sigue vivo' {
+        $list = ConvertFrom-ReleaseListOutput -Lines @('APPDIR:/opt/app/api', 'CURRENT:v6', 'PREVIOUS:v5', 'HISTORY:6',
+            (New-Rel 'v5' '05'), (New-Rel 'v6' '06'), "STALE:.prune-v1-77`t2048`tdead", "STALE:.prune-v2-88`t1024`talive")
+        $text = (Get-ReleaseListLines -List $list -Cmdlet 'Publish-NodeApi' -Name 'api' -Server 'srv' -EnvFile '.env').Text -join "`n"
+        $text | Should -Match '\.prune-v1-77'
+        $text | Should -Match '\.prune-v2-88'
+        $text | Should -Match 'PruneReleases'
+    }
 }
 
 Describe 'Invoke-PostDeployPrune: después de un despliegue que verificó' {
@@ -349,9 +485,9 @@ Describe 'Invoke-PostDeployPrune: después de un despliegue que verificó' {
             EnvFile = '.env'
             Ssh = [pscustomobject]@{ User = 'deploy'; HostName = '192.0.2.10'; Port = 22; IdentityFile = 'k' }
         }
-        $script:probe = @('APPDIR:/var/www/web', 'CURRENT:r6', 'PREVIOUS:r5', 'HISTORY:6',
-            (New-Rel 'r1' '01'), (New-Rel 'r2' '02'), (New-Rel 'r3' '03'),
-            (New-Rel 'r4' '04'), (New-Rel 'r5' '05'), (New-Rel 'r6' '06'), 'USAGE:ok')
+        $script:probe = @('APPDIR:/var/www/web', 'CURRENT:v6', 'PREVIOUS:v5', 'HISTORY:6',
+            (New-Rel 'v1' '01'), (New-Rel 'v2' '02'), (New-Rel 'v3' '03'),
+            (New-Rel 'v4' '04'), (New-Rel 'v5' '05'), (New-Rel 'v6' '06'), 'USAGE:ok')
     }
     BeforeEach {
         $script:sent = [System.Collections.Generic.List[string]]::new()
@@ -361,21 +497,21 @@ Describe 'Invoke-PostDeployPrune: después de un despliegue que verificó' {
 
     It 'sin releases.keep no toca el servidor (regresión: nada se borra)' {
         Mock Invoke-RemoteScriptCapture { $script:sent.Add($ScriptContent); $script:probe }
-        Invoke-PostDeployPrune -Target $script:target -Keep 0 -Release 'r6' | Out-Null
+        Invoke-PostDeployPrune -Target $script:target -Keep 0 -Release 'v6' | Out-Null
         $script:sent.Count | Should -Be 0
     }
 
     It 'borra los que sobran, protegiendo el release recién desplegado' {
         Mock Invoke-RemoteScriptCapture {
             $script:sent.Add($ScriptContent)
-            if ($ScriptContent -match 'Prune-Releases\.sh') { return [pscustomobject]@{ ExitCode = 0; Lines = @("PRUNED:r1`t1024", "PRUNED:r2`t1024", "PRUNED:r3`t1024") } }
+            if ($ScriptContent -match 'Prune-Releases\.sh') { return [pscustomobject]@{ ExitCode = 0; Lines = @("PRUNED:v1`t1024", "PRUNED:v2`t1024", "PRUNED:v3`t1024") } }
             return $script:probe
         }
-        $r = Invoke-PostDeployPrune -Target $script:target -Keep 3 -Release 'r6'
-        $r.Pruned | Should -Be @('r1', 'r2', 'r3')
+        $r = Invoke-PostDeployPrune -Target $script:target -Keep 3 -Release 'v6'
+        $r.Pruned | Should -Be @('v1', 'v2', 'v3')
         $s = $script:sent | Where-Object { $_ -match 'Prune-Releases\.sh' }
-        $s | Should -Match 'PROTECT="r6"'
-        $s | Should -Match 'EXPECTED_CURRENT="r6"'
+        $s | Should -Match 'PROTECT="v6"'
+        $s | Should -Match 'EXPECTED_CURRENT="v6"'
     }
 
     It 'un fallo del borrado (bloqueo, permisos, ssh) avisa y no tira el despliegue' {
@@ -383,19 +519,19 @@ Describe 'Invoke-PostDeployPrune: después de un despliegue que verificó' {
             if ($ScriptContent -match 'Prune-Releases\.sh') { return [pscustomobject]@{ ExitCode = 75; Lines = @() } }
             return $script:probe
         }
-        { Invoke-PostDeployPrune -Target $script:target -Keep 3 -Release 'r6' } | Should -Not -Throw
+        { Invoke-PostDeployPrune -Target $script:target -Keep 3 -Release 'v6' } | Should -Not -Throw
         Should -Invoke Write-Warning -Times 1
 
         Mock Invoke-RemoteScriptCapture { throw 'ssh: connection reset' }
-        { Invoke-PostDeployPrune -Target $script:target -Keep 3 -Release 'r6' } | Should -Not -Throw
+        { Invoke-PostDeployPrune -Target $script:target -Keep 3 -Release 'v6' } | Should -Not -Throw
     }
 
     It "si 'current' ya no es el release desplegado (otro despliegue), no borra nada" {
         Mock Invoke-RemoteScriptCapture {
             $script:sent.Add($ScriptContent)
-            return ($script:probe -replace '^CURRENT:r6$', 'CURRENT:r9')
+            return ($script:probe -replace '^CURRENT:v6$', 'CURRENT:v9')
         }
-        Invoke-PostDeployPrune -Target $script:target -Keep 3 -Release 'r6' | Out-Null
+        Invoke-PostDeployPrune -Target $script:target -Keep 3 -Release 'v6' | Out-Null
         @($script:sent | Where-Object { $_ -match 'Prune-Releases\.sh' }).Count | Should -Be 0
         Should -Invoke Write-Warning -Times 1
     }

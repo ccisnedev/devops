@@ -304,6 +304,14 @@ function Get-ReleaseListLines {
     if (@($List.Releases | Where-Object { $_.DeployedSource -eq 'mtime' }).Count -gt 0) {
         Add '* fecha de la carpeta: el release es anterior al historial y la fecha puede no ser la del despliegue.' 'muted'
     }
+    # Carpetas releases/.prune-* de un borrado de la retención (ADR 0033): no son releases.
+    foreach ($raw in @($List.Raw)) {
+        if ("$raw".TrimEnd("`r") -match '^STALE:([^\t]+)\t(\d*)\t(alive|dead)$') {
+            $state = if ($Matches[3] -eq 'alive') { 'se está borrando' } else {
+                "un borrado que no terminó; lo barre la próxima retención o $Cmdlet -PruneReleases" }
+            Add "a medio borrar: $($Matches[1]) ($(Format-ReleaseSize ([long]"0$($Matches[2])")), $state)" 'warn'
+        }
+    }
 
     Add ''
     $envArg = Format-PowerShellArgument $EnvFile

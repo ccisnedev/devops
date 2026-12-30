@@ -15,11 +15,14 @@
 #   - después de un despliegue, un fallo de la retención no tira el despliegue: avisa y dice cómo
 #     repetirla (Invoke-PostDeployPrune). -PruneReleases sí falla: es lo único que hace.
 #
-# Nunca se borra: current, previous (el destino de -RollbackTo previous), el release recién
-# desplegado, uno que usa algo que corre o que puede volver a arrancar (un proceso con su
-# directorio, un archivo abierto o una ruta en su línea de comando dentro del release; un proceso
-# de pm2, corra o no, o del dump de 'pm2 resurrect'; la unidad de systemd), ni un nombre que el
-# módulo no escribe. Los protegidos cuentan dentro de keep.
+# Nunca se borra: current, previous (el destino de -RollbackTo previous; sin historial, el release
+# más reciente después de current, 'previous probable'), el release recién desplegado, uno que usa
+# algo que corre o que puede volver a arrancar (un proceso con su directorio, un archivo abierto o
+# una ruta en su línea de comando dentro del release, también por <app>/current si 'current' se
+# movió después; un proceso de pm2, corra o no, o del dump de 'pm2 resurrect'; la unidad de
+# systemd), ni lo que no es un release del módulo (un nombre que no escribe, un symlink). Los
+# protegidos cuentan dentro de keep, salvo lo que no es un release del módulo. Si 'current' no
+# apunta exactamente a releases/<release>, no se borra nada.
 
 function Resolve-ReleaseRetention {
     <#
@@ -61,12 +64,22 @@ function Resolve-ReleaseRetention {
 function Test-ReleaseNameForPrune {
     <#
     .SYNOPSIS
-    Puro: si un nombre es de los que escribe el módulo (v1.2.3+abc1234, v1.2.3-rc.1+abc1234-dirty).
+    Puro: si un nombre tiene la forma de los que escribe el módulo (Get-ReleaseId: v1.2.3+abc1234,
+    v1.2.3-rc.1+abc1234-dirty, v1.2.3 sin git).
     .DESCRIPTION
-    La retención solo borra esos. Es la misma regla que macss_valid_release_name de Release-Lib.sh.
+    La retención solo borra esos: una carpeta que alguien dejó en releases/ con otro nombre
+    (backup_2024, old) no se toca ni ocupa un lugar de keep. Es la misma regla que
+    macss_valid_release_name de Release-Lib.sh.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
+    param([AllowEmptyString()][string]$Name)
+    return ($Name.Length -le 200 -and $Name -cmatch '^v[0-9][A-Za-z0-9.+-]*$')
+}
+
+function Test-ReleaseNameSafe {
+    # Puro: un nombre que se puede pasar al script del servidor sin comillas ni rutas (current o
+    # el recién desplegado, que no se borran: basta con que sea un solo componente de ruta seguro).
     param([AllowEmptyString()][string]$Name)
     return ($Name.Length -le 200 -and $Name -cmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*$')
 }
@@ -78,7 +91,9 @@ function ConvertFrom-ReleaseUsageOutput {
     .DESCRIPTION
     InUse: hashtable release -> descripciones (qué lo usa). Known solo si el sondeo terminó
     (USAGE:ok) y no dijo que algo no se pudo mirar (USAGE:unknown): sin eso, la retención no
-    borra nada.
+    borra nada. CurrentProblem: adónde llega 'current' si no apunta exactamente a
+    releases/<release> (CURRENTPATH:bad). Symlinks: las entradas de releases/ que son symlinks
+    (LINKREL). Stale: las carpetas .prune-* de un borrado anterior, @{ Name; SizeKB; Live }.
     #>
     [CmdletBinding()]
     param([AllowNull()][AllowEmptyCollection()][string[]]$Lines)
@@ -86,6 +101,9 @@ function ConvertFrom-ReleaseUsageOutput {
     $inUse = @{}
     $ok = $false
     $why = ''
+    $currentProblem = ''
+    $symlinks = [System.Collections.Generic.List[string]]::new()
+    $stale = [System.Collections.Generic.List[object]]::new()
     foreach ($line in @($Lines)) {
         if ($null -eq $line) { continue }
         $l = "$line".TrimEnd("`r")
@@ -94,14 +112,22 @@ function ConvertFrom-ReleaseUsageOutput {
             $inUse[$Matches[1]].Add($Matches[2])
         }
         elseif ($l -eq 'USAGE:ok') { $ok = $true }
+        elseif ($l -match '^CURRENTPATH:bad\t?(.*)$') { $currentProblem = if ($Matches[1]) { $Matches[1] } else { '?' } }
+        elseif ($l -match '^LINKREL:(.+)$') { $symlinks.Add($Matches[1]) }
+        elseif ($l -match '^STALE:([^\t]+)\t(\d*)\t(alive|dead)$') {
+            $stale.Add([pscustomobject]@{ Name = $Matches[1]; SizeKB = [long]"0$($Matches[2])"; Live = ($Matches[3] -eq 'alive') })
+        }
         elseif ($l -match '^USAGE:unknown\t?(.*)$') { $why = if ($Matches[1]) { $Matches[1] } else { 'sin detalle' } }
     }
     $flat = @{}
     foreach ($k in $inUse.Keys) { $flat[$k] = $inUse[$k].ToArray() }
     return [pscustomobject]@{
-        Known = ($ok -and -not $why)
-        InUse = $flat
-        Why   = if ($why) { $why } elseif (-not $ok) { 'el sondeo de uso no terminó' } else { '' }
+        Known          = ($ok -and -not $why)
+        InUse          = $flat
+        Why            = if ($why) { $why } elseif (-not $ok) { 'el sondeo de uso no terminó' } else { '' }
+        CurrentProblem = $currentProblem
+        Symlinks       = $symlinks.ToArray()
+        Stale          = $stale.ToArray()
     }
 }
 
@@ -121,17 +147,22 @@ function Select-ReleasesToPrune {
     .DESCRIPTION
     Los releases se ordenan por la última vez que estuvieron en uso (la última vez que fueron
     current según el historial; si no, la fecha de despliegue), del más reciente al más viejo.
-    Primero se conservan los protegidos: current, previous, los de -Protect (el recién
-    desplegado), los que están en uso y los nombres que el módulo no escribe. Los protegidos
-    cuentan dentro de Keep; con los lugares que sobran se conservan los más recientes y el resto
-    se borra. Si los protegidos ya son más que Keep, se borra todo lo no protegido y
-    ProtectedOverflow lo dice.
+    Primero se conservan los protegidos: current, previous (sin historial, el más reciente
+    después de current: 'previous probable'), los de -Protect (el recién desplegado), los que
+    están en uso, y lo que no es un release del módulo (un nombre que no escribe, un symlink).
+    Los protegidos cuentan dentro de Keep, salvo lo que no es un release del módulo; con los
+    lugares que sobran se conservan los más recientes y el resto se borra. Si los protegidos ya
+    son más que Keep, se borra todo lo no protegido y ProtectedOverflow lo dice.
 
     Blocked no vacío = no se borra nada, y dice por qué: el servidor no respondió, 'current' no es
-    un symlink del módulo o no se pudo saber qué está en uso.
+    un symlink del módulo o no apunta exactamente a un release, o no se pudo saber qué está en uso.
+
+    Stale: las carpetas .prune-* de un borrado anterior que ya no corre (se barren); StaleLive, las
+    de uno que sigue corriendo (no se tocan).
 
     Devuelve @{ Keep; Total; Current; Previous; Blocked; Delete (del más viejo al más reciente);
-    Retained (del más reciente al más viejo, con Reasons); FreedKB; ProtectedOverflow }.
+    Retained (del más reciente al más viejo, con Reasons); FreedKB; ProtectedOverflow; Stale;
+    StaleKB; StaleLive }.
     #>
     [CmdletBinding()]
     param(
@@ -151,7 +182,15 @@ function Select-ReleasesToPrune {
         Retained          = @()
         FreedKB           = [long]0
         ProtectedOverflow = $false
+        Stale             = @()
+        StaleKB           = [long]0
+        StaleLive         = @()
     }
+    $prop = { param($n, $default) if ($Usage.PSObject.Properties[$n]) { $Usage.$n } else { $default } }
+    $allStale = @(& $prop 'Stale' @())
+    $result.Stale = @($allStale | Where-Object { -not $_.Live })
+    $result.StaleLive = @($allStale | Where-Object { $_.Live })
+    $result.StaleKB = [long](($result.Stale | Measure-Object -Property SizeKB -Sum).Sum)
     if (-not $List.Reachable) {
         $result.Blocked = 'el servidor no respondió al sondeo de releases'
         return [pscustomobject]$result
@@ -167,18 +206,35 @@ function Select-ReleasesToPrune {
         $result.Blocked = "no hay 'current': sin un release activo no se borra ninguno"
         return [pscustomobject]$result
     }
+    $currentProblem = & $prop 'CurrentProblem' ''
+    if ($currentProblem) {
+        $result.Blocked = "'current' no apunta a un release de releases/ (llega a $currentProblem): no se sabe qué release se sirve"
+        return [pscustomobject]$result
+    }
     if (-not $Usage.Known) {
         $result.Blocked = "no se pudo saber qué releases están en uso ($($Usage.Why))"
         return [pscustomobject]$result
     }
 
     $sorted = @($releases | Sort-Object -Property @{ Expression = { Get-ReleaseActivity $_ } }, Release -Descending)
+    $symlinks = @(& $prop 'Symlinks' @())
+    # Sin previous en el historial (no hay, alguien movió 'current' a mano, no se pudo escribir),
+    # el destino más probable de un rollback es el más reciente después de current.
+    $probable = ''
+    if (-not $List.Previous) {
+        $probable = @($sorted | Where-Object {
+                $_.Release -cne $List.Current -and (Test-ReleaseNameForPrune $_.Release) -and $symlinks -cnotcontains $_.Release
+            } | Select-Object -First 1 | ForEach-Object Release)[0]
+    }
     $protectedReasons = @{}
+    $notModule = @{}
     foreach ($r in $sorted) {
         $why = [System.Collections.Generic.List[string]]::new()
-        if (-not (Test-ReleaseNameForPrune $r.Release)) { $why.Add('nombre no válido: no lo escribe el módulo') }
+        if (-not (Test-ReleaseNameForPrune $r.Release)) { $why.Add('no es un nombre de release del módulo'); $notModule[$r.Release] = $true }
+        if ($symlinks -ccontains $r.Release) { $why.Add('es un symlink, no una carpeta del módulo'); $notModule[$r.Release] = $true }
         if ($r.Release -ceq $List.Current) { $why.Add('current') }
         if ($List.Previous -and $r.Release -ceq $List.Previous) { $why.Add('previous') }
+        if ($probable -and $r.Release -ceq $probable) { $why.Add('previous probable: el historial no dice cuál es previous') }
         if (@($Protect) -ccontains $r.Release) { $why.Add('recién desplegado') }
         if ($Usage.InUse.ContainsKey($r.Release)) {
             foreach ($u in $Usage.InUse[$r.Release]) { $why.Add("en uso: $u") }
@@ -186,7 +242,8 @@ function Select-ReleasesToPrune {
         if ($why.Count -gt 0) { $protectedReasons[$r.Release] = $why.ToArray() }
     }
 
-    $slots = $Keep - $protectedReasons.Count
+    # Lo que no es un release del módulo se conserva sin ocupar un lugar de keep.
+    $slots = $Keep - @($protectedReasons.Keys | Where-Object { -not $notModule.ContainsKey($_) }).Count
     $result.ProtectedOverflow = $slots -lt 0
     $retained = [System.Collections.Generic.List[object]]::new()
     $delete = [System.Collections.Generic.List[object]]::new()
@@ -267,6 +324,8 @@ function Get-ReleasePruneLines {
         Add "No se borra ningún release: $($Selection.Blocked)." 'warn'
         return $out.ToArray()
     }
+    $staleText = Get-ReleaseStaleText $Selection
+    if ($staleText) { Add $staleText 'warn' }
     if (@($Selection.Delete).Count -eq 0) {
         Add "Retención (releases.keep: $($Selection.Keep)): hay $($Selection.Total) release(s); no sobra ninguno." 'muted'
         return $out.ToArray()
@@ -281,6 +340,26 @@ function Get-ReleasePruneLines {
         Add "Los releases protegidos ya son más que $($Selection.Keep): solo se borran los que no lo están." 'warn'
     }
     return $out.ToArray()
+}
+
+function Get-ReleaseStaleText {
+    # Las carpetas .prune-* de un borrado anterior, en una frase; vacío si no hay.
+    param([Parameter(Mandatory)]$Selection)
+    $parts = @()
+    if (@($Selection.Stale).Count -gt 0) {
+        $parts += ("$(@($Selection.Stale).Count) carpeta(s) de un borrado que no terminó se barren " +
+            "($(Format-ReleaseSize $Selection.StaleKB)): $(@($Selection.Stale.Name) -join ', ')")
+    }
+    if (@($Selection.StaleLive).Count -gt 0) {
+        $parts += "se están borrando: $(@($Selection.StaleLive.Name) -join ', ')"
+    }
+    return ($parts -join '; ')
+}
+
+function Test-ReleasePruneWork {
+    # Si la selección tiene algo que hacer en el servidor: releases que borrar o carpetas que barrer.
+    param([Parameter(Mandatory)]$Selection)
+    return (-not $Selection.Blocked -and (@($Selection.Delete).Count -gt 0 -or @($Selection.Stale).Count -gt 0))
 }
 
 function Format-ReleaseDate {
@@ -309,6 +388,8 @@ function ConvertTo-ReleasePruneRows {
         $rows['Bloqueo'] = New-DeployPlanRow "no se borra ningún release: $($Selection.Blocked)" $(if ($BlockedIsError) { 'error' } else { 'warn' })
         return $rows
     }
+    $staleText = Get-ReleaseStaleText $Selection
+    if ($staleText) { $rows['A medio borrar'] = New-DeployPlanRow $staleText 'warn' }
     if (@($Selection.Delete).Count -eq 0) {
         $rows['Se borran'] = New-DeployPlanRow "ninguno: hay $($Selection.Total) release(s)" 'muted'
     } else {
@@ -406,7 +487,7 @@ function Add-ReleasePrunePlanSection {
     try {
         $probe = Get-ReleasePruneProbe -Target $Target
         $after = Get-ReleaseListAfterDeploy -List $probe.List -Release $Release
-        $sel = Select-ReleasesToPrune -List $after -Keep $Keep -Usage $probe.Usage -Protect @($Release)
+        $sel = Select-ReleasesToPrune -List $after -Keep $Keep -Usage (Get-ReleaseUsageAfterDeploy $probe.Usage) -Protect @($Release)
         $rows = ConvertTo-ReleasePruneRows -Selection $sel
         if (-not $sel.Blocked -and @($sel.Delete).Count -gt 0) {
             $Plan.Actions = @($Plan.Actions) + ("Después de verificar, borrar $(@($sel.Delete).Count) release(s) viejo(s) " +
@@ -419,6 +500,21 @@ function Add-ReleasePrunePlanSection {
         }
     }
     $Plan.Sections['Retención de releases'] = $rows
+}
+
+function Get-ReleaseUsageAfterDeploy {
+    <#
+    .SYNOPSIS
+    Puro: el uso tal como queda después de desplegar, para el plan.
+    .DESCRIPTION
+    El despliegue vuelve a apuntar 'current' a releases/<release nuevo>: un 'current' que hoy no
+    apunta exactamente a un release no bloquea el plan. El release que hoy sirve sigue protegido
+    (INUSE), y la retención real vuelve a sondear después del despliegue.
+    #>
+    param([Parameter(Mandatory)]$Usage)
+    $u = $Usage.PSObject.Copy()
+    if ($u.PSObject.Properties['CurrentProblem']) { $u.CurrentProblem = '' }
+    return $u
 }
 
 function Get-ReleaseSshArgs([Parameter(Mandatory)]$Target) {
@@ -451,19 +547,25 @@ function Invoke-ReleasePruneScript {
     .SYNOPSIS
     Corre Prune-Releases.sh: borra los releases de la selección, bajo el bloqueo de la app.
     .DESCRIPTION
-    Devuelve @{ ExitCode; Pruned; FreedKB; Kept (release -> motivo); Gone; Failed (release ->
-    motivo); Lines }. No lanza por el código de salida: cada llamador decide si es un error.
+    Devuelve @{ ExitCode; Pruned; Swept; FreedKB; Kept (release -> motivo); Gone; Failed
+    (release -> motivo); Lines }. No lanza por el código de salida: cada llamador decide si es un
+    error. El script no mide lo que borra: FreedKB sale de -SizesKB (el sondeo).
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]$Target,
-        [Parameter(Mandatory)][string[]]$Releases,
+        [Parameter(Mandatory)][AllowEmptyCollection()][AllowEmptyString()][string[]]$Releases,
+        [hashtable]$SizesKB = @{},
         [Parameter(Mandatory)][string]$ExpectedCurrent,
         [AllowEmptyCollection()][string[]]$Protect = @()
     )
 
-    foreach ($n in @($Releases) + @($Protect) + $ExpectedCurrent) {
+    $Releases = @($Releases | Where-Object { $_ })
+    foreach ($n in $Releases) {
         if (-not (Test-ReleaseNameForPrune $n)) { throw "Nombre de release no válido para la retención: '$n'." }
+    }
+    foreach ($n in @($Protect) + $ExpectedCurrent) {
+        if (-not (Test-ReleaseNameSafe $n)) { throw "Nombre de release no válido para la retención: '$n'." }
     }
     $placeholders = @{
         '__APP_DIR__'          = $Target.AppDir
@@ -479,13 +581,21 @@ function Invoke-ReleasePruneScript {
     $r = Invoke-RemoteScriptCapture -ScriptContent $script @sshArgs -ScriptPrefix 'psdevops_prune_' -WithExitCode
 
     $pruned = [System.Collections.Generic.List[string]]::new()
+    $swept = [System.Collections.Generic.List[string]]::new()
     $gone = [System.Collections.Generic.List[string]]::new()
     $kept = [ordered]@{}
     $failed = [ordered]@{}
     $freed = [long]0
     foreach ($line in @($r.Lines)) {
         $l = "$line".TrimEnd("`r")
-        if ($l -match '^PRUNED:([^\t]+)\t?(\d*)') { $pruned.Add($Matches[1]); if ($Matches[2]) { $freed += [long]$Matches[2] } }
+        if ($l -match '^PRUNED:([^\t]+)\t?(\d*)') {
+            $pruned.Add($Matches[1])
+            if ($Matches[2]) { $freed += [long]$Matches[2] } elseif ($SizesKB.ContainsKey($Matches[1])) { $freed += [long]$SizesKB[$Matches[1]] }
+        }
+        elseif ($l -match '^SWEPT:(.+)$') {
+            $swept.Add($Matches[1])
+            if ($SizesKB.ContainsKey($Matches[1])) { $freed += [long]$SizesKB[$Matches[1]] }
+        }
         elseif ($l -match '^KEPT:([^\t]+)\t?(.*)$') { $kept[$Matches[1]] = $Matches[2] }
         elseif ($l -match '^GONE:(.+)$') { $gone.Add($Matches[1]) }
         elseif ($l -match '^FAILED:([^\t]+)\t?(.*)$') { $failed[$Matches[1]] = $Matches[2] }
@@ -493,6 +603,7 @@ function Invoke-ReleasePruneScript {
     return [pscustomobject]@{
         ExitCode = [int]$r.ExitCode
         Pruned   = $pruned.ToArray()
+        Swept    = $swept.ToArray()
         FreedKB  = $freed
         Kept     = $kept
         Gone     = $gone.ToArray()
@@ -508,6 +619,7 @@ function Get-ReleasePruneFailure {
         0 { return '' }
         75 { return "otra operación (despliegue, rollback o retención) está en curso en $($Target.AppDir): espere a que termine y repita" }
         3 { return "'current' cambió desde el sondeo (otra operación cambió la app): no se borró nada" }
+        4 { return "'current' no apunta a un release de releases/ (una cadena de symlinks o una subcarpeta): no se borró nada" }
         6 { return "no se pudo saber qué releases están en uso: no se borró nada ($((@($Result.Lines) | Select-Object -Last 1)))" }
         5 {
             $f = @($Result.Failed.Keys | ForEach-Object { "$_ ($($Result.Failed[$_]))" }) -join ', '
@@ -523,6 +635,16 @@ function Write-ReleasePruneResult {
     foreach ($p in $Result.Pruned) { Write-Host "    borrado: $p" -ForegroundColor DarkGray }
     foreach ($k in $Result.Kept.Keys) { Write-Host "    se conservó $k ($($Result.Kept[$k]))" -ForegroundColor Yellow }
     foreach ($g in $Result.Gone) { Write-Host "    $g ya no existía" -ForegroundColor DarkGray }
+    foreach ($w in @($Result.Swept)) { Write-Host "    barrida: $w (de un borrado que no terminó)" -ForegroundColor DarkGray }
+}
+
+function Get-ReleasePruneSizes {
+    # Lo que mide el sondeo de cada release y carpeta que se borra: el script no vuelve a medir.
+    param([Parameter(Mandatory)]$Selection)
+    $sizes = @{}
+    foreach ($d in @($Selection.Delete)) { $sizes[$d.Release] = [long]$d.SizeKB }
+    foreach ($t in @($Selection.Stale)) { $sizes[$t.Name] = [long]$t.SizeKB }
+    return $sizes
 }
 
 function Get-ReleasePruneRetryHint {
@@ -566,11 +688,12 @@ function Invoke-PostDeployPrune {
             Write-Warning "La retención no borró nada: $($sel.Blocked). Revise y repita: $hint"
             return $null
         }
-        if (@($sel.Delete).Count -eq 0) {
+        if (-not (Test-ReleasePruneWork $sel)) {
             Write-Host "  Hay $($sel.Total) release(s); no sobra ninguno." -ForegroundColor DarkGray
-            return [pscustomobject]@{ Pruned = @(); FreedKB = [long]0; Selection = $sel }
+            return [pscustomobject]@{ Pruned = @(); Swept = @(); FreedKB = [long]0; Selection = $sel }
         }
-        $r = Invoke-ReleasePruneScript -Target $Target -Releases @($sel.Delete.Release) -ExpectedCurrent $Release -Protect @($Release)
+        $r = Invoke-ReleasePruneScript -Target $Target -Releases @($sel.Delete | ForEach-Object Release) -ExpectedCurrent $Release -Protect @($Release) `
+            -SizesKB (Get-ReleasePruneSizes $sel)
         Write-ReleasePruneResult $r
         $problem = Get-ReleasePruneFailure -Result $r -Target $Target
         if ($problem) {
@@ -578,7 +701,7 @@ function Invoke-PostDeployPrune {
         } else {
             Write-Host "  Se borraron $(@($r.Pruned).Count) release(s); se liberaron $(Format-ReleaseSize $r.FreedKB)." -ForegroundColor Green
         }
-        return [pscustomobject]@{ Pruned = @($r.Pruned); FreedKB = $r.FreedKB; Selection = $sel }
+        return [pscustomobject]@{ Pruned = @($r.Pruned); Swept = @($r.Swept); FreedKB = $r.FreedKB; Selection = $sel }
     } catch {
         Write-Warning "El despliegue terminó bien, pero la retención de releases falló: $($_.Exception.Message). Para repetirla: $hint"
         return $null
@@ -606,7 +729,7 @@ function Show-ReleasePrunePreview {
     try {
         $probe = Get-ReleasePruneProbe -Target $Target
         $after = Get-ReleaseListAfterDeploy -List $probe.List -Release $Release
-        $sel = Select-ReleasesToPrune -List $after -Keep $Keep -Usage $probe.Usage -Protect @($Release)
+        $sel = Select-ReleasesToPrune -List $after -Keep $Keep -Usage (Get-ReleaseUsageAfterDeploy $probe.Usage) -Protect @($Release)
         foreach ($l in (Get-ReleasePruneLines -Selection $sel)) {
             $color = switch ($l.Level) { 'ok' { 'Green' } 'warn' { 'Yellow' } 'error' { 'Red' } 'muted' { 'DarkGray' } default { 'White' } }
             Write-Host "  $($l.Text)" -ForegroundColor $color
@@ -649,10 +772,16 @@ function Invoke-ReleasePruneCommand {
     $probe = Get-ReleasePruneProbe -Target $Target
     $sel = Select-ReleasesToPrune -List $probe.List -Keep $Keep -Usage $probe.Usage
     $actions = @()
-    if (-not $sel.Blocked -and @($sel.Delete).Count -gt 0) {
+    if (Test-ReleasePruneWork $sel) {
         $actions += "Tomar el bloqueo de $($Target.AppDir) y volver a comprobar current, previous y qué está en uso"
-        $actions += "Borrar $(@($sel.Delete).Count) release(s) de $($Target.AppDir)/releases: $(@($sel.Delete.Release) -join ', ')"
-        $actions += "Registrar cada borrado en $($Target.AppDir)/.macss/history"
+        if (@($sel.Delete).Count -gt 0) {
+            $actions += "Apartar $(@($sel.Delete).Count) release(s) de $($Target.AppDir)/releases: $(@($sel.Delete.Release) -join ', ')"
+        }
+        if (@($sel.Stale).Count -gt 0) {
+            $actions += "Barrer $(@($sel.Stale).Count) carpeta(s) de un borrado que no terminó: $(@($sel.Stale.Name) -join ', ')"
+        }
+        $actions += "Registrar cada borrado en $($Target.AppDir)/.macss/prune.log y soltar el bloqueo"
+        $actions += 'Borrar lo apartado (sin el bloqueo: un despliegue o un rollback pueden correr mientras tanto)'
     }
     $plan = New-DeployPlan -Cmdlet $Target.Cmdlet -Target "$($Target.Server) ($($Target.Ssh.HostName))" `
         -Sections ([ordered]@{ 'Retención de releases' = (ConvertTo-ReleasePruneRows -Selection $sel -BlockedIsError) }) `
@@ -662,7 +791,7 @@ function Invoke-ReleasePruneCommand {
     if ($Mode -eq 'PrunePlan') {
         Write-Host "  Modo: SOLO REPORTE (no se realizarán cambios)" -ForegroundColor Yellow
         Show-DeployPlan -Plan $plan
-        if (-not $sel.Blocked -and @($sel.Delete).Count -gt 0) {
+        if (Test-ReleasePruneWork $sel) {
             Write-Host "  Para hacerlo: $(Get-ReleasePruneRetryHint $Target)$keepArg -Apply" -ForegroundColor Cyan
         }
         $reportPath = Save-DeployPlan -Plan $plan -ProjectRoot $ProjectRoot
@@ -676,18 +805,20 @@ function Invoke-ReleasePruneCommand {
     if ($blockers.Count -gt 0) {
         throw ("No se puede aplicar la retención: $($blockers.Count) problema(s):`n  - " + ($blockers -join "`n  - "))
     }
-    if (@($sel.Delete).Count -eq 0) {
+    if (-not (Test-ReleasePruneWork $sel)) {
         Write-Host "  No sobra ningún release: no hay nada que borrar." -ForegroundColor Green
         Write-Host ""
-        return [pscustomobject]@{ Pruned = @(); FreedKB = [long]0; Prune = $sel }
+        return [pscustomobject]@{ Pruned = @(); Swept = @(); FreedKB = [long]0; Prune = $sel }
     }
-    $what = "Borrar $(@($sel.Delete).Count) release(s) de $($Target.Name) en '$($Target.Server)' ($(Format-ReleaseSize $sel.FreedKB))"
+    $what = ("Borrar $(@($sel.Delete).Count) release(s) y $(@($sel.Stale).Count) carpeta(s) a medio borrar de $($Target.Name) " +
+        "en '$($Target.Server)' ($(Format-ReleaseSize ($sel.FreedKB + $sel.StaleKB)))")
     if (-not (Confirm-MacssChange -Action $what -AutoApprove:$AutoApprove)) {
         Write-Host "  Retención cancelada." -ForegroundColor Yellow
         return
     }
 
-    $r = Invoke-ReleasePruneScript -Target $Target -Releases @($sel.Delete.Release) -ExpectedCurrent $sel.Current
+    $r = Invoke-ReleasePruneScript -Target $Target -Releases @($sel.Delete | ForEach-Object Release) -ExpectedCurrent $sel.Current `
+        -SizesKB (Get-ReleasePruneSizes $sel)
     Write-ReleasePruneResult $r
     $problem = Get-ReleasePruneFailure -Result $r -Target $Target
     if ($problem) {
@@ -697,7 +828,7 @@ function Invoke-ReleasePruneCommand {
     Write-Host ""
     Write-Host "  Se borraron $(@($r.Pruned).Count) release(s); se liberaron $(Format-ReleaseSize $r.FreedKB)." -ForegroundColor Green
     Write-Host ""
-    return [pscustomobject]@{ Pruned = @($r.Pruned); FreedKB = $r.FreedKB; Prune = $sel }
+    return [pscustomobject]@{ Pruned = @($r.Pruned); Swept = @($r.Swept); FreedKB = $r.FreedKB; Prune = $sel }
 }
 
 function Get-PublishRetention {

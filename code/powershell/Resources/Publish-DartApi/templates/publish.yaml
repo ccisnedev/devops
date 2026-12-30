@@ -41,6 +41,8 @@ health:
 # se borra current, previous (el destino de -RollbackTo previous) ni un release que usa un
 # proceso. Sin esta clave no se borra nada. -PruneReleases limpia sin desplegar. Ver ADR 0033.
 # Lo que la app escribe DENTRO de su release (subidas, logs, una base local) se borra con él:
-# eso va en shared/.
+# eso va en shared/. Solo se ven los procesos del usuario de despliegue (y lo que declaran pm2 y
+# systemd): una tarea de cron o un proceso de otro usuario que arranca desde releases/<release>
+# falla cuando ese release se borra; que use <app>/current/.
 releases:
   keep: 5
