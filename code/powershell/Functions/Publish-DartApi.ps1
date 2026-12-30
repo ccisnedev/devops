@@ -411,12 +411,16 @@ function Publish-DartApi {
                         '__ENV_IN_TARBALL__'  = ($(if ($envEsShared) { '0' } else { '1' }))
                         '__CMDLET__'          = 'Publish-DartApi'
                         '__ACTOR__'           = (Get-MacssActor)
+                        '__PROCESS_MANAGER__' = $processManager
                     }
 
                     $exitCode = Invoke-RemoteScript -ScriptContent $installScript `
                                                     -User $user -IP $ip -Port $sshPort `
                                                     -KeyPath $privateKeyPath `
                                                     -ScriptPrefix "psdevops_install_dartapi_"
+                    if ($exitCode -eq 9) {
+                        throw "No se instaló: bash no puede cargar el .env del release (pm2 sin ecosystem lo carga con 'set -a; . .env'; la salida anterior dice la línea y la clave). 'current' no se movió. Corrija el archivo (en shared/, con -PushShared, si es un sharedPath) y repita."
+                    }
                     if ($exitCode -eq 75) {
                         throw "No se instaló: otra operación (despliegue o rollback) está en curso en $remoteRoot/$appName. Espere a que termine y repita."
                     }

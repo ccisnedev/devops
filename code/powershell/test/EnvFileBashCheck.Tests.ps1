@@ -68,6 +68,7 @@ Describe "Get-EnvFileBashProblem — lo que bash sí carga como asignación" {
         @{ Linea = 'URL=https://example.com/a?b=1' }
         @{ Linea = "PASSWORD='pa`$word with `$(nothing) and ``ticks``'" }
         @{ Linea = '_UNDERSCORE_1=x' }
+        @{ Linea = 'export NODE_OPTIONS' }
     ) {
         P @($Linea) | Should -BeNullOrEmpty
     }
@@ -100,9 +101,30 @@ Describe "Get-EnvFileBashProblem — lo que bash no carga como asignación (erro
         @{ Linea = 'KEY = value';          Clave = 'KEY';    Motivo = "alrededor del '='" }
         @{ Linea = 'KEY =value';           Clave = 'KEY';    Motivo = "alrededor del '='" }
         @{ Linea = 'KEY= value';           Clave = 'KEY';    Motivo = 'espacio' }
-        @{ Linea = 'MY-KEY=1';             Clave = 'MY-KEY'; Motivo = 'nombre' }
-        @{ Linea = 'my.key=1';             Clave = 'my.key'; Motivo = 'nombre' }
-        @{ Linea = '1KEY=1';               Clave = '1KEY';   Motivo = 'nombre' }
+        @{ Linea = 'MY-KEY=1';             Clave = '';       Motivo = 'nombre' }
+        @{ Linea = 'my.key=1';             Clave = '';       Motivo = 'nombre' }
+        @{ Linea = '1KEY=1';               Clave = '';       Motivo = 'nombre' }
+        @{ Linea = 'CLAVE_AÑO=1';          Clave = '';       Motivo = 'nombre' }
+        @{ Linea = "$([char]0x212A)EY=1";  Clave = '';       Motivo = 'nombre' }
+        @{ Linea = 'EXPORT KEY=v';         Clave = '';       Motivo = 'no es una asignación' }
+        @{ Linea = 'Export KEY=v';         Clave = '';       Motivo = 'no es una asignación' }
+        @{ Linea = 'UID=1000';             Clave = 'UID';    Motivo = 'solo lectura' }
+        @{ Linea = 'EUID=1000';            Clave = 'EUID';   Motivo = 'solo lectura' }
+        @{ Linea = 'PPID=1';               Clave = 'PPID';   Motivo = 'solo lectura' }
+        @{ Linea = 'SHELLOPTS=x';          Clave = 'SHELLOPTS'; Motivo = 'solo lectura' }
+        @{ Linea = 'BASHOPTS=x';           Clave = 'BASHOPTS'; Motivo = 'solo lectura' }
+        @{ Linea = 'export BASH_VERSINFO=x'; Clave = 'BASH_VERSINFO'; Motivo = 'solo lectura' }
+        @{ Linea = 'KEY=${MISSING:?msg}';  Clave = 'KEY';    Motivo = 'corta la carga' }
+        @{ Linea = 'KEY="${MISSING?}"';    Clave = 'KEY';    Motivo = 'corta la carga' }
+        @{ Linea = 'KEY=${}';              Clave = 'KEY';    Motivo = 'no puede evaluar' }
+        @{ Linea = 'KEY=${abc';            Clave = 'KEY';    Motivo = 'no puede evaluar' }
+        @{ Linea = 'KEY="${abc"';          Clave = 'KEY';    Motivo = 'no puede evaluar' }
+        @{ Linea = 'KEY=${a b}';           Clave = 'KEY';    Motivo = 'no puede evaluar' }
+        @{ Linea = 'KEY=${a.b}';           Clave = 'KEY';    Motivo = 'no puede evaluar' }
+        @{ Linea = 'KEY=${a*}';            Clave = 'KEY';    Motivo = 'no puede evaluar' }
+        @{ Linea = 'KEY=${!a}';            Clave = 'KEY';    Motivo = 'no puede evaluar' }
+        @{ Linea = 'KEY=${a:-${b c}}';     Clave = 'KEY';    Motivo = 'no puede evaluar' }
+        @{ Linea = "KEY=`$'abc";           Clave = 'KEY';    Motivo = 'comilla simple' }
         @{ Linea = "KEY='sin cerrar";      Clave = 'KEY';    Motivo = 'comilla simple' }
         @{ Linea = 'KEY="sin cerrar';      Clave = 'KEY';    Motivo = 'comilla doble' }
         @{ Linea = 'KEY=$(whoami)';        Clave = 'KEY';    Motivo = 'sustitución' }
@@ -121,8 +143,18 @@ Describe "Get-EnvFileBashProblem — lo que bash no carga como asignación (erro
         $r.Count | Should -Be 1
         $r[0].Level | Should -Be 'error'
         $r[0].Line | Should -Be 1
-        $r[0].Key | Should -BeExactly $Clave
+        "$($r[0].Key)" | Should -BeExactly $Clave
         $r[0].Reason | Should -Match $Motivo
+    }
+
+    It "un nombre de clave inválido no se muestra: puede ser parte de un secreto pegado" {
+        # Una llave PEM o un token sin comillas deja líneas como 'xxxx==' o 'eyJ...=...'.
+        foreach ($linea in '9fK2xLmN0pQzR7tYw==', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc-def=', 'sk-live.9fK2xLmN0pQ=abc') {
+            $r = P @($linea)
+            $r.Count | Should -Be 1
+            $r[0].Level | Should -Be 'error'
+            $r[0].Key | Should -BeNullOrEmpty
+        }
     }
 
     It "una línea que no es una asignación no tiene clave que mostrar" {
@@ -167,6 +199,17 @@ Describe "Get-EnvFileBashProblem — lo que bash carga con otro valor (aviso)" {
         @{ Linea = 'JSON={"a":1}';              Motivo = 'comillas dentro' }
         @{ Linea = "MIX=abc'def'";              Motivo = 'comillas dentro' }
         @{ Linea = 'WIN=C:\tmp';                Motivo = 'barra invertida' }
+        @{ Linea = 'DIR=~/data';                Motivo = 'carpeta del usuario' }
+        @{ Linea = 'PATHS=/a:~/b';              Motivo = 'carpeta del usuario' }
+        @{ Linea = 'N=$[1+1]';                  Motivo = "'\$'" }
+        @{ Linea = "Q=`$'it\'s'";               Motivo = "'\$'" }
+        @{ Linea = 'KEY=${a-b c}';              Motivo = "'\$'" }
+        @{ Linea = 'KEY="${a-b c}x"';           Motivo = "'\$'" }
+        @{ Linea = 'KEY=${#a}';                 Motivo = "'\$'" }
+        @{ Linea = 'KEY=${a:0:1}';              Motivo = "'\$'" }
+        @{ Linea = 'KEY=${!a*}';                Motivo = "'\$'" }
+        @{ Linea = 'KEY=${a:-${b}}';            Motivo = "'\$'" }
+        @{ Linea = 'PATH+=:/opt/bin';           Motivo = 'añade' }
     ) {
         $r = P @($Linea)
         $r.Count | Should -Be 1
@@ -189,12 +232,15 @@ Describe "Get-EnvFileBashProblem — nunca muestra valores" {
             'PASS=$(s3cr3t)',
             'K=`t0k3n`',
             'loose-s3cr3t-line',
+            '9fK2xLmN0pQzR7tYw==',
+            'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc-def=',
+            'sk-live.9fK2xLmN0pQ=abc',
             "TOKEN='abc"
         )
         $r = P $lineas
-        $r.Count | Should -Be 5
-        $texto = ($r | ForEach-Object { $_.Reason; Format-EnvFileBashProblem -Problem $_ }) -join "`n"
-        foreach ($secreto in 'hunter2', 'swordfish', 'abc', 's3cr3t', 't0k3n') {
+        $r.Count | Should -Be 8
+        $texto = ($r | ForEach-Object { $_.Key; $_.Reason; Format-EnvFileBashProblem -Problem $_ }) -join "`n"
+        foreach ($secreto in 'hunter2', 'swordfish', 'abc', 's3cr3t', 't0k3n', '9fK2', 'eyJ', 'sk-live', 'xLmN') {
             $texto | Should -Not -Match $secreto
         }
     }
@@ -254,6 +300,20 @@ Describe "Get-EnvFileBashProblem — contra el bash real" -Skip:(-not $script:Ba
         @{ Linea = 'DB_PASS=pa$1word';                  Clave = 'DB_PASS'; Literal = 'pa$1word';                  Nivel = 'warn' }
         @{ Linea = 'JSON={"a":1}';                      Clave = 'JSON'; Literal = '{"a":1}';                      Nivel = 'warn' }
         @{ Linea = 'WIN=C:\tmp';                        Clave = 'WIN';  Literal = 'C:\tmp';                       Nivel = 'warn' }
+        @{ Linea = 'EXPORT KEY=v';                      Clave = 'KEY';  Literal = 'v';                            Nivel = 'error' }
+        @{ Linea = "$([char]0x212A)EY=1";              Clave = 'KEY';  Literal = '1';                            Nivel = 'error' }
+        @{ Linea = 'UID=1000';                          Clave = 'UID';  Literal = '1000';                         Nivel = 'error' }
+        @{ Linea = 'SHELLOPTS=x';                       Clave = 'SHELLOPTS'; Literal = 'x';                       Nivel = 'error' }
+        @{ Linea = 'KEY=${MISSING_I151:?msg}';          Clave = 'KEY';  Literal = '${MISSING_I151:?msg}';         Nivel = 'error' }
+        @{ Linea = 'KEY=${}';                           Clave = 'KEY';  Literal = '${}';                          Nivel = 'error' }
+        @{ Linea = 'KEY=${abc';                         Clave = 'KEY';  Literal = '${abc';                        Nivel = 'error' }
+        @{ Linea = 'KEY="${abc"';                       Clave = 'KEY';  Literal = '${abc';                        Nivel = 'error' }
+        @{ Linea = 'KEY=${a b}';                        Clave = 'KEY';  Literal = '${a b}';                       Nivel = 'error' }
+        @{ Linea = 'KEY=${a:-${b c}}';                  Clave = 'KEY';  Literal = '${a:-${b c}}';                 Nivel = 'error' }
+        @{ Linea = 'KEY=~/x';                           Clave = 'KEY';  Literal = '~/x';                          Nivel = 'warn' }
+        @{ Linea = 'KEY=$[1+1]';                        Clave = 'KEY';  Literal = '$[1+1]';                       Nivel = 'warn' }
+        @{ Linea = "KEY=`$'it\'s'";                     Clave = 'KEY';  Literal = "`$'it\'s'";                    Nivel = 'warn' }
+        @{ Linea = 'KEY=${a-b c}';                      Clave = 'KEY';  Literal = '${a-b c}';                     Nivel = 'warn' }
     ) {
         $p = P @($Linea)
         $p.Count | Should -Be 1
@@ -284,13 +344,57 @@ Describe "Test-EnvFileBashSourced — cuándo el env file pasa por bash" {
         Test-EnvFileBashSourced -ProcessManager pm2 -GeneratesEcosystem $true | Should -BeFalse
     }
 
-    It "pm2 con un ecosystem escrito a mano en el proyecto: no" {
+    It "fuera de git, pm2 con un ecosystem escrito a mano en la carpeta: no" {
         foreach ($f in 'ecosystem.config.json', 'ecosystem.config.cjs', 'ecosystem.config.js') {
             $p = Join-Path $script:Raiz $f
             Set-Content -LiteralPath $p -Value '{}'
             Test-EnvFileBashSourced -ProcessManager pm2 -GeneratesEcosystem $false -ProjectRoot $script:Raiz | Should -BeFalse
             Remove-Item -LiteralPath $p
         }
+    }
+}
+
+Describe "Test-EnvFileBashSourced — el ecosystem que cuenta es el del commit" -Skip:(-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    # El paquete se arma con git archive de HEAD (Build-NodeApiPackage.sh): un ecosystem sin
+    # commitear no viaja, y uno commiteado viaja aunque se haya borrado de la carpeta.
+
+    BeforeAll {
+        function Invoke-Git { & git -C $script:Repo -c user.email=test@example.com -c user.name=test @args *> $null }
+        function New-Repo {
+            $script:Repo = Join-Path ([IO.Path]::GetTempPath()) "envbash_git_$([guid]::NewGuid().ToString('N'))"
+            New-Item -ItemType Directory -Path (Join-Path $script:Repo 'api') -Force | Out-Null
+            New-Item -ItemType Directory -Path (Join-Path $script:Repo 'web') -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $script:Repo 'api/package.json') -Value '{}'
+            Set-Content -LiteralPath (Join-Path $script:Repo 'web/package.json') -Value '{}'
+            Invoke-Git init -q
+            Invoke-Git add -A
+            Invoke-Git commit -q -m init
+        }
+        function S([string]$Root) { Test-EnvFileBashSourced -ProcessManager pm2 -GeneratesEcosystem $false -ProjectRoot $Root }
+    }
+    BeforeEach { New-Repo }
+    AfterEach { Remove-Item -LiteralPath $script:Repo -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It "un ecosystem sin commitear no cuenta: el release no lo lleva y bash carga el .env" {
+        Set-Content -LiteralPath (Join-Path $script:Repo 'api/ecosystem.config.js') -Value 'module.exports = {}'
+        S (Join-Path $script:Repo 'api') | Should -BeTrue
+    }
+
+    It "uno commiteado cuenta aunque se haya borrado de la carpeta" {
+        Set-Content -LiteralPath (Join-Path $script:Repo 'api/ecosystem.config.cjs') -Value 'module.exports = {}'
+        Invoke-Git add -A
+        Invoke-Git commit -q -m eco
+        Remove-Item -LiteralPath (Join-Path $script:Repo 'api/ecosystem.config.cjs')
+        S (Join-Path $script:Repo 'api') | Should -BeFalse
+    }
+
+    It "en un monorepo se busca en la carpeta del componente, dentro del commit" {
+        Set-Content -LiteralPath (Join-Path $script:Repo 'api/ecosystem.config.json') -Value '{}'
+        Invoke-Git add -A
+        Invoke-Git commit -q -m eco
+        S (Join-Path $script:Repo 'api') | Should -BeFalse
+        S (Join-Path $script:Repo 'web') | Should -BeTrue
+        S $script:Repo | Should -BeTrue
     }
 }
 
@@ -329,6 +433,12 @@ Describe "Show-EnvFileBashCheck — la fila del plan" {
         $script:F = New-EnvFixture @('MSSQL_DRIVER=ODBC Driver 17 for SQL Server')
         $all = @(Show-EnvFileBashCheck -EnvPath $script:F.Path -EnvFile '.env' -ProcessManager systemd -GeneratesEcosystem $false 6>&1)
         $all | Should -BeNullOrEmpty
+    }
+
+    It "nunca lanza: el plan informa (ADR 0009)" {
+        $script:F = New-EnvFixture @('MSSQL_DRIVER=ODBC Driver 17 for SQL Server', 'UID=1', 'K=${abc')
+        { Show-EnvFileBashCheck -EnvPath $script:F.Path -EnvFile '.env' -ProcessManager pm2 -GeneratesEcosystem $false 6>$null } |
+            Should -Not -Throw
     }
 
     It "no deja nada en el pipeline (el plan no imprime objetos sueltos)" {
@@ -418,6 +528,17 @@ Describe "Cableado en Publish-NodeApi y Publish-DartApi" {
         $script:Blocks[$Bloque] | Should -Match 'Show-EnvFileBashCheck'
     }
 
+    It "<Bloque>: Install-NodeApi.sh recibe el process manager y su código 9 tiene su mensaje" -ForEach @(
+        @{ Bloque = 'NodeApply' }, @{ Bloque = 'DartApply' }
+    ) {
+        $b = $script:Blocks[$Bloque]
+        $i = $b.IndexOf('"Install-NodeApi.sh"')
+        $i | Should -BeGreaterThan 0
+        $placeholders = $b.Substring($i, $b.IndexOf('Invoke-RemoteScript', $i) - $i)
+        $placeholders | Should -Match "'__PROCESS_MANAGER__'\s*=\s*\`$processManager"
+        $b | Should -Match '\$exitCode -eq 9\)'
+    }
+
     It "<Bloque>: se niega antes de confirmar, compilar o subir nada" -ForEach @(
         @{ Bloque = 'NodeApply'; Antes = @('Confirm-MacssChange', 'Invoke-NodeApiLinuxBuild', 'Invoke-RemoteCopy', 'Invoke-RemoteScript') }
         @{ Bloque = 'DartApply'; Antes = @('Confirm-MacssChange', 'Invoke-DartApiCompile', 'Invoke-RemoteCopy', 'Invoke-RemoteScript') }
@@ -451,5 +572,38 @@ Describe "Manage-NodeProcess.sh — probar la carga antes de tocar el proceso" {
     It "no imprime el mensaje de bash (puede citar parte de un valor)" {
         $script:Direct | Should -Match '2>&1 >/dev/null'
         $script:Direct | Should -Not -Match 'echo "\$ENV_LOAD_ERR"'
+    }
+}
+
+Describe "Install-NodeApi.sh — probar la carga antes de mover 'current'" {
+    # Un shared/.env no pasa por la revisión local de -Apply (vive en el servidor). Si bash no lo
+    # carga, el despliegue se detiene antes de mover 'current', con la app como estaba.
+
+    BeforeAll {
+        $script:Install = (Get-Content "$PSScriptRoot/../Private/scripts/Install-NodeApi.sh" -Raw) -replace "`r`n", "`n"
+    }
+
+    It "recibe el process manager; sin reemplazar, no revisa nada" {
+        $script:Install | Should -Match 'PROCESS_MANAGER="__PROCESS_MANAGER__"'
+        $script:Install | Should -Match 'case "\$PROCESS_MANAGER" in __\*__\) PROCESS_MANAGER="";; esac'
+        $script:Install | Should -Match '\[ "\$PROCESS_MANAGER" = "pm2" \]'
+    }
+
+    It "la carga de prueba va después de enlazar los shared paths y antes de mover 'current'" {
+        $i = $script:Install.IndexOf('ENV_LOAD_RC')
+        $i | Should -BeGreaterThan $script:Install.IndexOf('ln -sfn "$SRC" "$DEST"')
+        $i | Should -BeLessThan $script:Install.IndexOf('mv -T "$CURRENT_LINK.tmp-$$" "$CURRENT_LINK"')
+    }
+
+    It "sale con 9 y no imprime el mensaje de bash (puede citar parte de un valor)" {
+        $script:Install | Should -Match '(?m)^\s+exit 9$'
+        $script:Install | Should -Match '2>&1 >/dev/null'
+        $script:Install | Should -Not -Match 'echo "\$ENV_LOAD_ERR"'
+    }
+
+    It "se salta la revisión si el release trae un ecosystem (pm2 no carga el .env con bash)" {
+        foreach ($f in 'ecosystem.config.json', 'ecosystem.config.cjs', 'ecosystem.config.js') {
+            $script:Install | Should -Match ([regex]::Escape("`$RELEASE_DIR/$f"))
+        }
     }
 }
