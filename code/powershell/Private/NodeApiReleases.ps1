@@ -56,6 +56,7 @@ function Resolve-NodeApiReleaseConfig {
         HealthRetries  = if ($deployConfig.health -and $deployConfig.health.retries) { [int]$deployConfig.health.retries } else { 6 }
         HealthInterval = if ($deployConfig.health -and $deployConfig.health.interval) { [int]$deployConfig.health.interval } else { 3 }
         ReleaseField   = Resolve-NodeHealthReleaseField -PublishConfig $deployConfig
+        AllowNodeMajorMismatch = Get-NodeApiAllowNodeMajorMismatch -PublishConfig $deployConfig
         BasePath       = Resolve-ApiBasePath -PackageJson $pkg -PublishConfig $deployConfig
     }
 }
@@ -380,6 +381,114 @@ function Get-NodeApiRollbackDetails {
     return @{ Notes = $notes; Actions = $actions; SwitchPlaceholders = @{ '__EXPECTED_PORT__' = $tPort } }
 }
 
+function ConvertFrom-NodeProcessProbe {
+    <#
+    .SYNOPSIS
+    Puro: las líneas PROC de Test-NodeProcessRelease.sh, o el motivo por el que su salida no sirve.
+    .DESCRIPTION
+    Lo comparten la verificación de procesos del rollback (ConvertTo-NodeProcessCheck) y la del
+    Node con que corre la app después de un despliegue (Test-NodeProcessNodeMajor). No se
+    interpreta una salida que no está completa: si el sondeo terminó con un código distinto de 0
+    (255 es ssh que no conectó o se cortó) o falta su marca de fin PROBE:end, podría faltar justo
+    el proceso que importa. Devuelve @{ Error; Procs; Lines }; Error es $null si se puede leer.
+
+    Cada proceso: Name, Pid, Release, Code, Start, Mode y Node (la versión de Node del proceso
+    vivo: '-' si no corre o es un binario nativo, '?' si no se pudo leer). Sin un campo, lo que
+    ese campo diría cuenta como ilegible.
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowNull()][AllowEmptyCollection()][string[]]$Lines,
+        [Parameter(Mandatory)][int]$ExitCode,
+        [Parameter(Mandatory)][string]$ProcessManager
+    )
+
+    $result = { param($e, $p, $l) [pscustomobject]@{ Error = $e; Procs = @($p); Lines = @($l) } }
+    # Lo que respondió un sondeo que falló no se repite: puede traer datos del servidor.
+    if ($ExitCode -eq 255) { return & $result "ssh no pudo conectar para el sondeo de procesos, o la conexión se cortó (código 255)" @() @() }
+    if ($ExitCode -ne 0) { return & $result "el sondeo de procesos terminó con código ${ExitCode}: su salida no está completa" @() @() }
+    $all = @($Lines | ForEach-Object { "$_".TrimEnd("`r") })
+    if ($all -notcontains 'PROBE:end') { return & $result "la salida del sondeo de procesos llegó incompleta: le falta su marca de fin" @() @() }
+    if ($all -contains 'PM:unavailable') { return & $result "no se encontró $ProcessManager en el servidor para comprobar desde qué release corren los procesos" @() $all }
+    if ($all -contains 'PM:unreadable') { return & $result "no se pudo leer la lista de procesos de $ProcessManager" @() $all }
+    if ($all -contains 'PM:ecosystem') { return & $result "no se pudo leer el ecosystem de current para saber qué procesos son de la app" @() $all }
+
+    $procs = @(foreach ($l in $all) {
+        if ($l -match '^PROC:(.*)$') {
+            $f = $Matches[1] -split "`t"
+            if ($f.Count -ge 4) {
+                [pscustomobject]@{
+                    Name = $f[0]; Pid = $f[1]; Release = $f[2]; Code = $f[3]
+                    Start = if ($f.Count -ge 5) { $f[4] } else { '?' }
+                    Mode  = if ($f.Count -ge 6) { $f[5] } else { '-' }
+                    Node  = if ($f.Count -ge 7) { $f[6] } else { '?' }
+                }
+            }
+        }
+    })
+    return & $result $null $procs $all
+}
+
+function Test-NodeProcessNodeMajor {
+    <#
+    .SYNOPSIS
+    Puro: con qué Node corren los procesos de la app, contra el major del build (ADR 0031).
+    .DESCRIPTION
+    npm ci compiló los módulos nativos con Node <ExpectedNodeMajor>. El plan compara ese major con
+    el node que encuentra el sondeo del servidor (nvm, luego el PATH), pero pm2 puede arrancar la
+    app con otro: 'interpreter' en el ecosystem (modo fork), o el node del daemon (modo cluster:
+    los workers corren con él). Esto mira el proceso vivo. Devuelve @{ Level; Text }:
+
+      ok     todos los procesos que corren lo hacen con ese major; o el release no registra el
+             major del build (uno anterior a este registro): no se compara, y el texto lo dice
+      warn   otro major, con runtime.allowNodeMajorMismatch: true
+      error  otro major, o un proceso cuyo Node no se pudo leer
+
+    Un proceso detenido o un binario nativo de la app ('-') no cuenta: de eso se ocupan el
+    healthcheck y la verificación de procesos.
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowNull()][AllowEmptyCollection()][object[]]$Procs,
+        [Parameter(Mandatory)][int]$ExpectedNodeMajor,
+        [Parameter(Mandatory)][string]$ProcessManager,
+        [switch]$AllowMismatch
+    )
+
+    $running = @($Procs | Where-Object { $_ -and "$($_.Pid)" -ne '0' -and "$($_.Node)" -ne '-' })
+    $versions = @($running | ForEach-Object { "$($_.Node)" } | Select-Object -Unique) -join ', '
+    if ($ExpectedNodeMajor -le 0) {
+        $seen = if ($versions) { " (los procesos corren con $versions)" } else { '' }
+        return [pscustomobject]@{ Level = 'ok'; Text = "el release no registra el major de Node con que se compiló: no se comparó con el que corre$seen" }
+    }
+
+    $unread = @($running | Where-Object { "$($_.Node)" -notmatch '^v\d+\.' })
+    if ($unread.Count -gt 0) {
+        $who = @($unread | ForEach-Object { "$($_.Name) (pid $($_.Pid))" }) -join ', '
+        return [pscustomobject]@{ Level = 'error'; Text = "no se pudo leer con qué Node corre ${who}: no se puede comprobar que sea Node $ExpectedNodeMajor, con el que se compilaron los módulos nativos" }
+    }
+
+    $bad = @($running | Where-Object { [int](("$($_.Node)" -replace '^v', '') -split '\.')[0] -ne $ExpectedNodeMajor })
+    if ($bad.Count -eq 0) {
+        if ($running.Count -eq 0) { return [pscustomobject]@{ Level = 'ok'; Text = 'ningún proceso de Node que comparar' } }
+        return [pscustomobject]@{ Level = 'ok'; Text = "con Node $ExpectedNodeMajor ($versions), el major con que se compiló" }
+    }
+
+    $who = @($bad | ForEach-Object { "$($_.Name) (pid $($_.Pid)) corre con Node $($_.Node)" }) -join '; '
+    $where = if ($ProcessManager -ne 'pm2') {
+        "Revise el node de ExecStart en la unidad de systemd."
+    } elseif (@($bad | Where-Object { $_.Mode -ceq 'cluster' }).Count -gt 0) {
+        "En modo cluster los workers corren con el node del daemon de pm2: reinícielo con Node $ExpectedNodeMajor (pm2 kill y vuelva a arrancar pm2 con ese node; si lo levanta 'pm2 startup', regenere esa unidad)."
+    } else {
+        "Revise 'interpreter' en el ecosystem de la app, o el node con que arranca pm2."
+    }
+    $text = "$who, y los módulos nativos del release se compilaron con Node ${ExpectedNodeMajor}: un addon que no sea N-API no carga. $where Si la app no tiene módulos nativos, o solo usa N-API, declare runtime.allowNodeMajorMismatch: true en publish.yaml."
+    if ($AllowMismatch) {
+        return [pscustomobject]@{ Level = 'warn'; Text = "$who; el release se compiló con Node $ExpectedNodeMajor (runtime.allowNodeMajorMismatch: true)" }
+    }
+    return [pscustomobject]@{ Level = 'error'; Text = $text }
+}
+
 function ConvertTo-NodeProcessCheck {
     <#
     .SYNOPSIS
@@ -407,32 +516,18 @@ function ConvertTo-NodeProcessCheck {
         [Parameter(Mandatory)][int]$ExitCode,
         [Parameter(Mandatory)][string]$Release,
         [Parameter(Mandatory)][string]$ProcessManager,
-        [Parameter(Mandatory)][string]$Port
+        [Parameter(Mandatory)][string]$Port,
+        # El major de Node con que se compiló el release (node_major de su RELEASE); 0 = no lo
+        # registra. Con -1 no se mira el Node (la verificación de antes de ADR 0031).
+        [int]$ExpectedNodeMajor = -1,
+        [switch]$AllowNodeMajorMismatch
     )
 
     $fail = { param($t) [pscustomobject]@{ Level = 'error'; Text = $t } }
-    # Lo que respondió un sondeo que falló no se repite: puede traer datos del servidor.
-    if ($ExitCode -eq 255) { return & $fail "ssh no pudo conectar para el sondeo de procesos, o la conexión se cortó (código 255)" }
-    if ($ExitCode -ne 0) { return & $fail "el sondeo de procesos terminó con código ${ExitCode}: su salida no está completa" }
-    $all = @($Lines | ForEach-Object { "$_".TrimEnd("`r") })
-    if ($all -notcontains 'PROBE:end') { return & $fail "la salida del sondeo de procesos llegó incompleta: le falta su marca de fin" }
-    if ($all -contains 'PM:unavailable') { return & $fail "no se encontró $ProcessManager en el servidor para comprobar desde qué release corren los procesos" }
-    if ($all -contains 'PM:unreadable') { return & $fail "no se pudo leer la lista de procesos de $ProcessManager" }
-    if ($all -contains 'PM:ecosystem') { return & $fail "no se pudo leer el ecosystem de current para saber qué procesos son de la app" }
-
-    # Sin el campo del arranque, la línea no dice si se pudo leer: cuenta como ilegible.
-    $procs = @(foreach ($l in $all) {
-        if ($l -match '^PROC:(.*)$') {
-            $f = $Matches[1] -split "`t"
-            if ($f.Count -ge 4) {
-                [pscustomobject]@{
-                    Name = $f[0]; Pid = $f[1]; Release = $f[2]; Code = $f[3]
-                    Start = if ($f.Count -ge 5) { $f[4] } else { '?' }
-                    Mode  = if ($f.Count -ge 6) { $f[5] } else { '-' }
-                }
-            }
-        }
-    })
+    $parsed = ConvertFrom-NodeProcessProbe -Lines $Lines -ExitCode $ExitCode -ProcessManager $ProcessManager
+    if ($parsed.Error) { return & $fail $parsed.Error }
+    $all = $parsed.Lines
+    $procs = $parsed.Procs
     if ($procs.Count -eq 0) { return & $fail "no hay procesos de la app en $ProcessManager" }
 
     $bad = @(foreach ($p in $procs) {
@@ -500,7 +595,16 @@ function ConvertTo-NodeProcessCheck {
 
     $names = @($procs | ForEach-Object { $_.Name } | Select-Object -Unique) -join ', '
     $listeners = @($okText | Select-Object -Unique) -join ' y '
-    return [pscustomobject]@{ Level = 'ok'; Text = "$($procs.Count) proceso(s) corriendo desde releases/${Release} ($names); el puerto $Port lo atiende $listeners" }
+    $text = "$($procs.Count) proceso(s) corriendo desde releases/${Release} ($names); el puerto $Port lo atiende $listeners"
+
+    # Con qué Node corren (ADR 0031): pm2 puede arrancarlos con otro que el del build.
+    if ($ExpectedNodeMajor -ge 0) {
+        $node = Test-NodeProcessNodeMajor -Procs $procs -ExpectedNodeMajor $ExpectedNodeMajor `
+            -ProcessManager $ProcessManager -AllowMismatch:$AllowNodeMajorMismatch
+        if ($node.Level -eq 'error') { return & $fail $node.Text }
+        $text += if ($node.Level -eq 'warn') { " (AVISO: $($node.Text))" } else { ", $($node.Text)" }
+    }
+    return [pscustomobject]@{ Level = 'ok'; Text = $text }
 }
 
 function Get-NodeApiManualRestart {
@@ -574,8 +678,12 @@ function Invoke-NodeApiActivation {
         '__PORT__'            = $port
     }
     $run = Invoke-RemoteScriptCapture -ScriptContent $probe @sshArgs -ScriptPrefix 'psdevops_procs_nodeapi_' -WithExitCode
+    # El major de Node con que se compiló el destino, si su RELEASE lo registra (ADR 0031).
+    $nodeMajor = 0
+    if ($Info -and $Info.Details -and "$($Info.Details['node_major'])" -match '^\d+$') { $nodeMajor = [int]$Info.Details['node_major'] }
+    $allowMismatch = [bool]($cfg.PSObject.Properties['AllowNodeMajorMismatch'] -and $cfg.AllowNodeMajorMismatch)
     $procs = ConvertTo-NodeProcessCheck -Lines $run.Lines -ExitCode $run.ExitCode -Release $Release `
-        -ProcessManager $cfg.ProcessManager -Port $port
+        -ProcessManager $cfg.ProcessManager -Port $port -ExpectedNodeMajor $nodeMajor -AllowNodeMajorMismatch:$allowMismatch
     if ($procs.Level -ne 'ok') { return $procs }
 
     return [pscustomobject]@{ Level = 'ok'; Text = "$($health.Text) y $($procs.Text)" }

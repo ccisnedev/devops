@@ -137,6 +137,12 @@ Describe "Get-NodeApiNodeMajorCheck — el mismo major de los dos lados" {
         (Get-NodeApiNodeMajorCheck -BuildNode (V 'v22.1.0') -ServerNode (V 'v22.2.0') -BuildWhere 'x' -Server 's' -User 'u').ExpectedMajor | Should -Be 22
         (Get-NodeApiNodeMajorCheck -BuildNode (V 'v22.1.0') -ServerNode (V 'v20.2.0') -BuildWhere 'x' -Server 's' -User 'u' -AllowMismatch $true).ExpectedMajor | Should -Be 0
     }
+
+    It "el major del build, el que se registra en el release y se compara con el node que corre" {
+        (Get-NodeApiNodeMajorCheck -BuildNode (V 'v22.1.0') -ServerNode (V 'v22.2.0') -BuildWhere 'x' -Server 's' -User 'u').BuildMajor | Should -Be 22
+        (Get-NodeApiNodeMajorCheck -BuildNode (V 'v22.1.0') -ServerNode (V 'v20.2.0') -BuildWhere 'x' -Server 's' -User 'u' -AllowMismatch $true).BuildMajor | Should -Be 22
+        (Get-NodeApiNodeMajorCheck -BuildNode $null -ServerNode (V 'v20.2.0') -BuildWhere 'x' -Server 's' -User 'u').BuildMajor | Should -Be 0
+    }
 }
 
 Describe "Get-NodeApiAllowNodeMajorMismatch — el opt-out es explícito" {
@@ -188,6 +194,26 @@ Describe "Publish-NodeApi — cableado del chequeo de Node" {
 
     It "-Apply pasa el major esperado al build, que lo verifica con el node que compila" {
         $script:Apply | Should -Match 'Invoke-NodeApiLinuxBuild[^\r\n]*`?\s*[\s\S]{0,200}-ExpectedNodeMajor \$nodeCheck\.ExpectedMajor'
+    }
+
+    It "-Apply registra en el RELEASE el major del build" {
+        $script:Apply | Should -Match "'__NODE_MAJOR__'\s*=\s*`\`$nodeCheck\.BuildMajor"
+        $install = Get-Content "$PSScriptRoot/../Private/scripts/Install-NodeApi.sh" -Raw
+        $install | Should -Match 'node_major='
+        Get-Content "$PSScriptRoot/../Private/scripts/ReleaseCheck-NodeApi.sh" -Raw | Should -Match 'node_major'
+    }
+
+    It "-Apply, después del healthcheck y antes de dar el éxito, lee con qué Node corren los procesos y falla si no es el del build" {
+        $h = $script:Apply.IndexOf('Invoke-NodeHealthcheck')
+        $probe = $script:Apply.IndexOf("'psdevops_procs_nodeapi_'")
+        $test = $script:Apply.IndexOf('Test-NodeProcessNodeMajor')
+        $ok = $script:Apply.IndexOf('Deploy completado')
+        $h | Should -BeGreaterThan 0
+        $probe | Should -BeGreaterThan $h
+        $test | Should -BeGreaterThan $probe
+        $ok | Should -BeGreaterThan $test
+        $script:Apply.Substring($test, $ok - $test) | Should -Match "Level -eq 'error'[\s\S]*throw"
+        $script:Apply | Should -Match 'Test-NodeProcessNodeMajor[^\r\n]*-ExpectedNodeMajor \$nodeCheck\.BuildMajor'
     }
 
     It "lee el opt-out de publish.yaml en los dos" {

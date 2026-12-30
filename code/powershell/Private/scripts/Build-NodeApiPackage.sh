@@ -17,7 +17,7 @@
 #   prepare_tree       unpack the commit into the temp dir; check the lockfile
 #   install_and_build  source: npm ci --omit=dev
 #                      build:  npm ci (with devDependencies) + npm run build + npm ci --omit=dev
-#   package_release    check the entrypoint and that every *.node is ELF; write the tarball
+#   package_release    check the entrypoint and that every *.node Linux loads is ELF; write the tarball
 #
 # The only touch points outside the temp dir are reading SRC_TAR and writing OUT_TARBALL.
 #
@@ -112,14 +112,34 @@ describe_binary() {
   esac
 }
 
+# A folder or a file name that names a platform other than Linux. Name tokens are split by
+# - _ . + (win32-x64, darwin-x64+arm64, oracledb-6.10.0-win32-x64.node).
+OTHER_PLATFORMS='win32|darwin|freebsd|openbsd|sunos|aix|android'
+names_other_platform() {
+  local rel="/${1%.node}"
+  printf '%s\n' "$rel" | grep -Eq "[/_.+-](${OTHER_PLATFORMS})([-_.+/][^/]*)?(/|\$)"
+}
+
+# The package a *.node belongs to: its nearest folder with a package.json ('.' for the app).
+native_package_of() {
+  local d
+  d="$(dirname "$1")"
+  while [ "$d" != "." ] && [ ! -f "$d/package.json" ]; do d="$(dirname "$d")"; done
+  echo "$d"
+}
+
 package_release() {
   cd "$BUILD_DIR"
   local items=()
   if [ "$MODE" = build ]; then
     # The compiled output (the entrypoint's top folder: dist/main.js -> dist), production
-    # node_modules, package.json, and ecosystem.config.js when it is versioned.
+    # node_modules, package.json, and the pm2 ecosystem file when it is versioned (the same
+    # names Manage-NodeProcess.sh looks for: .json, .cjs, .js).
     items=("${ENTRYPOINT%%/*}" node_modules package.json)
-    if [ -f ecosystem.config.js ]; then items+=(ecosystem.config.js); fi
+    local eco
+    for eco in ecosystem.config.json ecosystem.config.cjs ecosystem.config.js; do
+      if [ -f "$eco" ]; then items+=("$eco"); fi
+    done
   else
     items=(.)
   fi
@@ -128,25 +148,45 @@ package_release() {
     fail 6 "the package does not contain the entrypoint '$ENTRYPOINT'."
   fi
 
-  # Every *.node must load on the Linux server. A binary under a folder named for another
-  # platform (prebuilds/win32-x64, prebuilds/darwin-x64+arm64) is a prebuild the package picks
-  # at runtime by platform: it is not the one Linux loads, so it does not block.
-  local f magic rel elf=0 other=0
+  # Every *.node must load on the Linux server. A binary whose folder or file name names another
+  # platform (prebuilds/win32-x64/node.napi.node, build/Release/oracledb-6.10.0-darwin-x64.node)
+  # is a prebuild the package picks at runtime by platform: Linux does not load it, so it does
+  # not block. But each package with native modules must bring at least one ELF: one with only
+  # binaries for other platforms has nothing Linux can load.
+  local f magic rel pkg elf=0 other=0
   local bad=()
+  local -A pkg_elf=() pkg_other=()
   while IFS= read -r -d '' f; do
     rel="${f#./}"
+    pkg="$(native_package_of "$rel")"
     magic="$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')"
-    if [ "$magic" = "7f454c46" ]; then elf=$((elf + 1)); continue; fi
-    if printf '/%s\n' "$rel" | grep -Eq '/(win32|darwin|freebsd|openbsd|sunos|aix|android)([-_.+][^/]*)?/'; then
-      other=$((other + 1)); continue
+    if [ "$magic" = "7f454c46" ]; then
+      elf=$((elf + 1)); pkg_elf[$pkg]=1; continue
+    fi
+    if names_other_platform "$rel"; then
+      other=$((other + 1))
+      pkg_other[$pkg]="${pkg_other[$pkg]:-}${pkg_other[$pkg]:+, }${rel#"$pkg"/} ($(describe_binary "$magic"))"
+      continue
     fi
     bad+=("$rel ($(describe_binary "$magic"))")
   done < <(find "${items[@]}" -type f -name '*.node' -print0)
 
-  if [ "${#bad[@]}" -gt 0 ]; then
-    echo "ERROR: these native modules are not ELF (Linux) binaries and would not load on the server:" >&2
-    for f in "${bad[@]}"; do echo "ERROR:   $f" >&2; done
-    fail 7 "the server needs ELF binaries: native modules must be compiled on Linux by npm ci; a committed binary for another platform cannot be deployed."
+  local only_other=()
+  for pkg in "${!pkg_other[@]}"; do
+    [ -n "${pkg_elf[$pkg]:-}" ] || only_other+=("$pkg: ${pkg_other[$pkg]}")
+  done
+
+  if [ "${#bad[@]}" -gt 0 ] || [ "${#only_other[@]}" -gt 0 ]; then
+    if [ "${#bad[@]}" -gt 0 ]; then
+      echo "ERROR: these native modules are not ELF (Linux) binaries and would not load on the server:" >&2
+      for f in "${bad[@]}"; do echo "ERROR:   $f" >&2; done
+    fi
+    if [ "${#only_other[@]}" -gt 0 ]; then
+      echo "ERROR: these packages bring native modules only for other platforms (no Linux ELF):" >&2
+      for f in "${only_other[@]}"; do echo "ERROR:   $f" >&2; done
+    fi
+    fail 7 "the server loads only ELF binaries: each native module must be compiled on Linux by npm ci," \
+           "      or the package must ship a Linux prebuild. A binary for another platform cannot be deployed."
   fi
   if [ "$other" -gt 0 ]; then
     echo "Native modules: $elf ELF, $other prebuilt for other platforms (ignored)"

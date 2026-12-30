@@ -18,90 +18,85 @@
 
 <#
 .SYNOPSIS
-Commit desde el que se arma el release, con la regla del árbol limpio (ADR 0003, ADR 0031).
+Dónde se arma el artefacto: el entorno de build del equipo que corre Publish-NodeApi (ADR 0031).
 
 .DESCRIPTION
-Publish-NodeApi compila y empaqueta HEAD (git archive), con build:true y con build:false. Un árbol
-con cambios sin commitear desplegaría algo distinto de lo que se ve, así que:
+Un solo dato para el plan, el resumen del apply y los mensajes:
 
-  - Árbol limpio:                v1.2.3+abc1234
-  - Árbol sucio:                 falla, salvo -AllowDirty: despliega HEAD (sin esos cambios) y el
-                                 release es v1.2.3+abc1234-dirty
-  - Sin repositorio git:         falla: no hay commit del cual compilar
+  - Windows: WSL (la distro de Get-ValidWSLDistro), en un directorio temporal del sistema de
+    archivos de Linux, no en /mnt/c.
+  - Linux:   este equipo, en un directorio temporal (mktemp -d).
+  - macOS:   no sirve: npm ci compilaría los módulos nativos para macOS y el servidor es Linux.
+             Error lo dice, y el plan lo muestra como bloqueante.
 
-El guard se acota al subárbol de ProjectRoot (Test-CleanWorktree): en un monorepo, cambios en
-otro componente no bloquean. Los archivos ignorados por git (node_modules, dist) no cuentan.
+Devuelve Strategy ('wsl' o 'native', como Get-ProdModulesPlan), Distro, Where (el nombre corto:
+'WSL (Ubuntu)', 'este equipo (Linux)'), Location (la frase del plan) y Error ($null si se puede
+armar; en Windows sin WSL, el motivo).
 
--Lenient (para -Plan) no falla: con el árbol sucio marca -dirty y sigue, y sin repositorio git
-devuelve InGitRepo = $false y ReleaseId v{version}, para que el plan lo muestre como bloqueante.
-Un plan existe para mostrar lo que pasaría, no para negarse (ADR 0009).
-
-Devuelve ReleaseId, Commit (sha corto de HEAD), GitSha (Commit, con -dirty si corresponde; es lo
-que se registra en el RELEASE del servidor), Dirty e InGitRepo.
+.PARAMETER HostOS
+Windows, Linux o macOS. Por defecto, el sistema que corre el módulo.
 #>
-function Resolve-NodeApiSourceCommit {
+function Get-NodeApiBuildEnvironment {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory = $true)][string]$ProjectRoot,
-        [Parameter(Mandatory = $true)][string]$Version,
-        [Parameter()][switch]$AllowDirty,
-        [Parameter()][switch]$Lenient
+        [Parameter()][ValidateSet('Windows', 'Linux', 'macOS')][string]$HostOS
     )
 
-    $sha = "$(& git -C $ProjectRoot rev-parse --short HEAD 2>$null)".Trim()
-    if ($LASTEXITCODE -ne 0 -or -not $sha) {
-        if ($Lenient) {
+    if (-not $HostOS) {
+        $HostOS = if ($env:OS -eq 'Windows_NT') { 'Windows' }
+                  elseif ((Get-Variable -Name IsMacOS -ValueOnly -ErrorAction SilentlyContinue)) { 'macOS' }
+                  else { 'Linux' }
+    }
+
+    switch ($HostOS) {
+        'Windows' {
+            $distro = ''
+            $err = $null
+            try { $distro = Get-ValidWSLDistro } catch { $err = "WSL no está disponible para armar el artefacto: $($_.Exception.Message)" }
+            $d = if ($distro) { $distro } else { '?' }
             return [pscustomobject]@{
-                ReleaseId = "v$(($Version -split '\+')[0])"
-                Commit    = ''
-                GitSha    = ''
-                Dirty     = $false
-                InGitRepo = $false
+                Strategy = 'wsl'; Distro = $distro; Where = "WSL ($d)"
+                Location = "WSL ($d), en un directorio temporal del sistema de archivos de Linux (mktemp -d), no en /mnt/c"
+                Error    = $err
             }
         }
-        throw "Publish-NodeApi requiere un repositorio git con al menos un commit: el artefacto se compila y se empaqueta desde HEAD (git archive). No se detectó uno en $ProjectRoot."
-    }
-
-    $dirty = -not (Test-CleanWorktree -Path $ProjectRoot)
-    $gitSha = $sha
-    if ($dirty) {
-        if (-not $AllowDirty -and -not $Lenient) {
-            throw "El árbol de trabajo tiene cambios sin commitear en $ProjectRoot. Publish-NodeApi compila y empaqueta desde HEAD ($sha, git archive), así que esos cambios no irían en el release. Commitee los cambios, o use -AllowDirty para desplegar HEAD sin ellos (el release se marca -dirty)."
+        'Linux' {
+            return [pscustomobject]@{
+                Strategy = 'native'; Distro = ''; Where = 'este equipo (Linux)'
+                Location = 'un directorio temporal de Linux (mktemp -d)'; Error = $null
+            }
         }
-        if ($AllowDirty -and -not $Lenient) {
-            Write-Warning "Árbol sucio: -AllowDirty despliega HEAD ($sha); los cambios sin commitear no van en el release. El release se marcará -dirty."
+        'macOS' {
+            return [pscustomobject]@{
+                Strategy = 'native'; Distro = ''; Where = 'este equipo (macOS)'
+                Location = 'un directorio temporal de este equipo (mktemp -d), en macOS'
+                Error    = 'macOS no sirve para armar el artefacto: npm ci compilaría los módulos nativos para macOS, y el servidor corre Linux. Ejecute Publish-NodeApi desde Linux, o desde Windows con WSL.'
+            }
         }
-        $gitSha = "$sha-dirty"
-    }
-
-    return [pscustomobject]@{
-        ReleaseId = (Get-ReleaseId -Version $Version -ShortSha $gitSha)
-        Commit    = $sha
-        GitSha    = $gitSha
-        Dirty     = $dirty
-        InGitRepo = $true
     }
 }
 
 <#
 .SYNOPSIS
-Dónde se compila, en palabras, para el plan y el resumen del despliegue.
+Aviso del plan cuando el proyecto tiene un .npmrc que no está versionado.
 
-.PARAMETER Strategy
-'wsl' (host Windows) o 'native' (host Linux), como lo decide Get-ProdModulesPlan.
+.DESCRIPTION
+El build corre sobre git archive de HEAD: un .npmrc gitignoreado (o sin commitear) no llega al
+directorio temporal, y npm ci no ve su registry ni su token. Devuelve el texto del aviso, o $null
+si no hay .npmrc o si está versionado.
 #>
-function Get-NodeApiBuildLocation {
+function Get-NodeApiUntrackedNpmrc {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory = $true)][ValidateSet('wsl', 'native')][string]$Strategy,
-        [Parameter()][string]$Distro
+        [Parameter(Mandatory = $true)][string]$ProjectRoot,
+        [Parameter(Mandatory = $true)][string]$BuildWhere
     )
 
-    if ($Strategy -eq 'wsl') {
-        $d = if ($Distro) { $Distro } else { '?' }
-        return "WSL ($d), en un directorio temporal del sistema de archivos de Linux (mktemp -d), no en /mnt/c"
-    }
-    return "un directorio temporal de Linux (mktemp -d)"
+    if (-not (Test-Path -LiteralPath (Join-Path $ProjectRoot '.npmrc'))) { return $null }
+    & git -C $ProjectRoot ls-files --error-unmatch -- .npmrc *> $null
+    if ($LASTEXITCODE -eq 0) { return $null }
+    return ".npmrc del proyecto no está versionado: el build parte del commit y no lo ve (npm ci no usará su registry ni su token). " +
+        "Ponga esa configuración en ~/.npmrc de $BuildWhere, o versione el .npmrc si no tiene secretos."
 }
 
 <#
@@ -152,15 +147,17 @@ Arma el artefacto de Publish-NodeApi en Linux, desde HEAD, sin tocar la carpeta 
 
 .DESCRIPTION
 Mode 'build' (runtime.build: true): npm ci + npm run build + npm ci --omit=dev; el tarball lleva
-la carpeta del entrypoint (dist/), node_modules de producción, package.json y
-ecosystem.config.js si está versionado.
+la carpeta del entrypoint (dist/), node_modules de producción, package.json y el ecosystem de
+pm2 si está versionado (ecosystem.config.json, .cjs o .js).
 
 Mode 'source' (runtime.build: false): npm ci --omit=dev; el tarball lleva el fuente del commit y
 node_modules de producción.
 
 En los dos, antes de escribir el tarball, el script comprueba que el entrypoint exista y que
-cada .node sea ELF (los de una carpeta de otra plataforma, como prebuilds/win32-x64, se
-ignoran). Si algo falla no queda tarball, y el error repite las líneas ERROR del script.
+cada .node sea ELF. Un .node cuya carpeta o nombre de archivo nombra otra plataforma
+(prebuilds/win32-x64/node.napi.node, oracledb-6.10.0-darwin-x64.node) se ignora, pero cada
+paquete con módulos nativos tiene que traer al menos un ELF. Si algo falla no queda tarball, y el
+error repite las líneas ERROR del script.
 
 En Windows corre en WSL; en Linux, con bash. La única escritura fuera del directorio temporal de
 Linux es el tarball de salida.
@@ -281,20 +278,6 @@ function ConvertFrom-NodeVersionOutput {
 
 <#
 .SYNOPSIS
-El nombre del entorno de build, para los mensajes: 'WSL (Ubuntu)' o 'este equipo (Linux)'.
-#>
-function Get-NodeApiBuildWhere {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory = $true)][ValidateSet('wsl', 'native')][string]$Strategy,
-        [Parameter()][string]$Distro
-    )
-    if ($Strategy -eq 'wsl') { return "WSL ($(if ($Distro) { $Distro } else { '?' }))" }
-    return 'este equipo (Linux)'
-}
-
-<#
-.SYNOPSIS
 Versión de node del entorno de build, leída como la usa Build-NodeApiPackage.sh.
 
 .DESCRIPTION
@@ -350,8 +333,10 @@ Compara el major de Node del entorno de build con el del servidor.
 
 .DESCRIPTION
 Devuelve Level (ok | warn | error), Text (qué pasa y qué hacer), Versions (las dos versiones, para
-la fila Node: del plan y del resumen) y ExpectedMajor (el major que el build tiene que tener, para
-que Build-NodeApiPackage.sh lo verifique con el node que compila; 0 si no se verifica).
+la fila Node: del plan y del resumen), BuildMajor (el major del node que compila, 0 si no se
+encontró: se registra en el RELEASE y se compara con el node con que corre la app) y
+ExpectedMajor (el major que el build tiene que tener, para que Build-NodeApiPackage.sh lo
+verifique con el node que compila; 0 si no se verifica).
 
   - Sin la versión del servidor o sin node en el build: error. No se supone una versión.
   - Majors distintos: error, salvo AllowMismatch (runtime.allowNodeMajorMismatch: true): warn.
@@ -371,10 +356,12 @@ function Get-NodeApiNodeMajorCheck {
     $s = if ($ServerNode) { "v$($ServerNode.Version)" } else { 'desconocido' }
     $versions = "$b en $BuildWhere (build), $s en el servidor $Server"
     $who = if ($User) { " para el usuario $User" } else { '' }
+    # El major con que npm ci compila: se registra en el RELEASE y se compara con el node que corre.
+    $buildMajor = if ($BuildNode) { [int]$BuildNode.Major } else { 0 }
 
     if (-not $ServerNode) {
         return [pscustomobject]@{
-            Level = 'error'; Versions = $versions; ExpectedMajor = 0
+            Level = 'error'; Versions = $versions; ExpectedMajor = 0; BuildMajor = $buildMajor
             Text = "No se pudo determinar la versión de Node.js en el servidor $Server$who (se busca como al " +
                    "arrancar la app: nvm si existe, luego el PATH). Instale Node.js en el servidor, o revise " +
                    "~/.nvm de ese usuario; el despliegue no supone una versión."
@@ -382,26 +369,26 @@ function Get-NodeApiNodeMajorCheck {
     }
     if (-not $BuildNode) {
         return [pscustomobject]@{
-            Level = 'error'; Versions = $versions; ExpectedMajor = 0
+            Level = 'error'; Versions = $versions; ExpectedMajor = 0; BuildMajor = $buildMajor
             Text = "No se encontró node en $BuildWhere, donde se arma el artefacto (npm ci compila ahí los " +
                    "módulos nativos). Instale Node $($ServerNode.Major) en $BuildWhere, el major del servidor."
         }
     }
     if ($BuildNode.Major -eq $ServerNode.Major) {
         return [pscustomobject]@{
-            Level = 'ok'; Versions = $versions; ExpectedMajor = $ServerNode.Major
+            Level = 'ok'; Versions = $versions; ExpectedMajor = $ServerNode.Major; BuildMajor = $buildMajor
             Text = "mismo major (Node $($ServerNode.Major))"
         }
     }
     if ($AllowMismatch) {
         return [pscustomobject]@{
-            Level = 'warn'; Versions = $versions; ExpectedMajor = 0
+            Level = 'warn'; Versions = $versions; ExpectedMajor = 0; BuildMajor = $buildMajor
             Text = "Node $($BuildNode.Major) en $BuildWhere y Node $($ServerNode.Major) en el servidor: se acepta por " +
                    "runtime.allowNodeMajorMismatch: true. Un módulo nativo que no sea N-API puede no cargar en el servidor."
         }
     }
     return [pscustomobject]@{
-        Level = 'error'; Versions = $versions; ExpectedMajor = $ServerNode.Major
+        Level = 'error'; Versions = $versions; ExpectedMajor = $ServerNode.Major; BuildMajor = $buildMajor
         Text = "Node $($BuildNode.Major) en $BuildWhere, donde npm ci compila los módulos nativos, y Node " +
                "$($ServerNode.Major) en el servidor $Server`: un módulo nativo compilado para Node $($BuildNode.Major) " +
                "puede no cargar con Node $($ServerNode.Major). Instale Node $($ServerNode.Major) en $BuildWhere " +

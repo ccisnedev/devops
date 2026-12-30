@@ -141,13 +141,54 @@ EOF
   echo "$msg" | grep -q "addon.node (PE, a Windows binary)" # names the file and its format
   test "$rc" -eq 7 && test ! -e /tmp/peout.tar.gz
   echo "  ELF validation (exit 7): PASS"
+  if echo "$msg" | grep -q "committed binary"; then echo "FAIL: message assumes a committed binary"; exit 1; fi
+  # A package with only a prebuild for another platform: nothing Linux can load (exit 7).
   mkdir -p vendor/pkg/prebuilds/win32-x64 && git mv vendor/pkg/build/Release/addon.node vendor/pkg/prebuilds/win32-x64/addon.node
   npm install --silent >/dev/null 2>&1 && rm -rf node_modules
   git add -A && git commit -qm prebuild && git archive --format=tar -o /tmp/pesrc2.tar HEAD
-  msg=$(bash /scripts/Build-NodeApiPackage.sh /tmp/pesrc2.tar server.js /tmp/peout2.tar.gz source)
-  echo "$msg" | grep -q "1 prebuilt for other platforms (ignored)"
-  test -f /tmp/peout2.tar.gz
+  set +e
+  msg=$(bash /scripts/Build-NodeApiPackage.sh /tmp/pesrc2.tar server.js /tmp/peout2.tar.gz source 2>&1)
+  rc=$?
+  set -e
+  { test "$rc" -eq 7 && test ! -e /tmp/peout2.tar.gz; } || { echo "rc=$rc"; echo "$msg"; exit 1; }
+  # names the package without a Linux binary (npm links file: deps, so it is found at vendor/pkg)
+  echo "$msg" | grep -q "only for other platforms" || { echo "$msg"; exit 1; }
+  echo "$msg" | grep -q "vendor/pkg: prebuilds/win32-x64/addon.node (PE" || { echo "$msg"; exit 1; }
+  echo "  package with only other-platform binaries (exit 7): PASS"
+  # Same package plus a Linux ELF: the win32 prebuild is ignored.
+  mkdir -p vendor/pkg/prebuilds/linux-x64 && printf "\x7fELF\x02\x01\x01\x00linux" > vendor/pkg/prebuilds/linux-x64/addon.node
+  npm install --silent >/dev/null 2>&1 && rm -rf node_modules
+  git add -A && git commit -qm linux && git archive --format=tar -o /tmp/pesrc3.tar HEAD
+  msg=$(bash /scripts/Build-NodeApiPackage.sh /tmp/pesrc3.tar server.js /tmp/peout3.tar.gz source)
+  echo "$msg" | grep -q "1 ELF, 1 prebuilt for other platforms (ignored)"
+  test -f /tmp/peout3.tar.gz
   echo "  prebuild for another platform ignored: PASS"
+
+  # ── oracledb 6.10.0 layout: every platform in build/Release, platform in the FILE name ──
+  # A packed tarball (not a file: folder, which npm links): node_modules/oracledb is a real copy.
+  rm -rf /tmp/orapkg /tmp/oraproj && mkdir -p /tmp/orapkg/build/Release /tmp/oraproj/vendor
+  R=/tmp/orapkg/build/Release
+  printf "\xcf\xfa\xed\xfemacho" > $R/oracledb-6.10.0-darwin-arm64.node
+  printf "\xcf\xfa\xed\xfemacho" > $R/oracledb-6.10.0-darwin-x64.node
+  printf "\x7fELF\x02\x01\x01\x00arm" > $R/oracledb-6.10.0-linux-arm64.node
+  printf "\x7fELF\x02\x01\x01\x00x64" > $R/oracledb-6.10.0-linux-x64.node
+  printf "MZ\x90\x00windows" > $R/oracledb-6.10.0-win32-x64.node
+  echo "{\"name\":\"oracledb\",\"version\":\"6.10.0\"}" > /tmp/orapkg/package.json
+  (cd /tmp/orapkg && npm pack --silent >/dev/null 2>&1) && mv /tmp/orapkg/oracledb-6.10.0.tgz /tmp/oraproj/vendor/
+  cd /tmp/oraproj
+  echo "{\"name\":\"oraproj\",\"version\":\"1.0.0\",\"scripts\":{\"build\":\"node build.js\"},\"dependencies\":{\"oracledb\":\"file:vendor/oracledb-6.10.0.tgz\"}}" > package.json
+  echo "module.exports = 1;" > server.js
+  printf "require(\"fs\").mkdirSync(\"dist\",{recursive:true});require(\"fs\").writeFileSync(\"dist/main.js\",\"1\");\n" > build.js
+  echo "module.exports = { apps: [] };" > ecosystem.config.cjs
+  npm install --silent >/dev/null 2>&1 && rm -rf node_modules
+  git init -q && git add -A && git commit -qm init && git archive --format=tar -o /tmp/orasrc.tar HEAD
+  msg=$(bash /scripts/Build-NodeApiPackage.sh /tmp/orasrc.tar server.js /tmp/oraout.tar.gz source 2>&1) || { echo "$msg"; exit 1; }
+  echo "$msg" | grep -q "2 ELF, 3 prebuilt for other platforms (ignored)" || { echo "$msg"; exit 1; }
+  test -f /tmp/oraout.tar.gz
+  msg=$(bash /scripts/Build-NodeApiPackage.sh /tmp/orasrc.tar dist/main.js /tmp/oraoutb.tar.gz build 2>&1) || { echo "$msg"; exit 1; }
+  echo "$msg" | grep -q "2 ELF, 3 prebuilt for other platforms (ignored)" || { echo "$msg"; exit 1; }
+  tar -tzf /tmp/oraoutb.tar.gz | grep -qx "ecosystem.config.cjs"   # build mode ships ecosystem.config.cjs too
+  echo "  oracledb layout (source and build) + ecosystem.config.cjs: PASS"
 
   # ── EXPECT_NODE_MAJOR ($5): the node that compiles must be the server major (exit 9) ──
   MAJOR=$(node -v | sed "s/^v//; s/\..*//")

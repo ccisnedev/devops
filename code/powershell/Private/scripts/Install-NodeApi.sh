@@ -27,6 +27,9 @@
 # Va precedido de Release-Lib.sh (Get-ReleaseScript): toma el bloqueo de la app y registra el
 # cambio de 'current' en <app>/.macss/history, como Install-StaticWeb.sh (ADR 0026):
 #   __ACTOR__       : usuario@equipo de quien ejecuta el cmdlet (default 'desconocido')
+#   __NODE_MAJOR__  : (ADR 0031, opcional) major de Node con que se compilaron los módulos
+#                     nativos; se registra en RELEASE para que -RollbackTo lo compare con el
+#                     node que corre (vacío: no se registra)
 
 set -e
 
@@ -63,6 +66,8 @@ CMDLET="__CMDLET__"
 case "$CMDLET" in __*__) CMDLET="Publish-NodeApi";; esac
 ACTOR="__ACTOR__"
 case "$ACTOR" in __*__) ACTOR="desconocido";; esac
+NODE_MAJOR="__NODE_MAJOR__"
+case "$NODE_MAJOR" in __*__|*[!0-9]*) NODE_MAJOR="";; esac
 
 APP_DIR="$REMOTE_ROOT/$NAME"
 RELEASE_DIR="$APP_DIR/releases/$RELEASE_ID"
@@ -209,9 +214,12 @@ fi
 # ─── 5b. Provenance: escribir archivo RELEASE ───────────
 # Registra que commit corre en este release (anti-drift). En modo sudo el chown -R
 # posterior lo incluye; en rootless el deploy user ya es dueno.
-printf 'name=%s\nversion=%s\nrelease=%s\nsha=%s\ndeployed_at=%s\n' \
-    "$NAME" "$VERSION" "$RELEASE_ID" "$GIT_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    | $SUDO tee "$RELEASE_DIR/RELEASE" >/dev/null
+{
+    printf 'name=%s\nversion=%s\nrelease=%s\nsha=%s\ndeployed_at=%s\n' \
+        "$NAME" "$VERSION" "$RELEASE_ID" "$GIT_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    # El major de Node del build (ADR 0031): -RollbackTo lo compara con el node que corre.
+    if [ -n "$NODE_MAJOR" ]; then printf 'node_major=%s\n' "$NODE_MAJOR"; fi
+} | $SUDO tee "$RELEASE_DIR/RELEASE" >/dev/null
 echo "  RELEASE escrito (sha=${GIT_SHA:-none})"
 
 # ─── 6. Ajustar permisos (solo en modo sudo; en rootless el deploy user ya es dueño) ───

@@ -1177,6 +1177,14 @@ commitear daria un release cuyo sha no describe lo desplegado.
 -Lenient (para -Plan) no falla: marca el release como -dirty y sigue, porque un plan existe para
 mostrar lo que pasaria, no para negarse (ADR 0009).
 
+-FromHead es el criterio de Publish-NodeApi (ADR 0031), que compila y empaqueta HEAD con git
+archive y no el working dir: sin repositorio git falla (no hay commit del cual compilar; con
+-Lenient devuelve InGitRepo = $false para que el plan lo muestre como bloqueante), y los mensajes
+dicen que los cambios sin commitear no van en el release.
+
+Devuelve ReleaseId, Commit (sha corto de HEAD), GitSha (Commit, con -dirty si corresponde; es lo
+que se registra en el RELEASE del servidor), InGitRepo y Dirty.
+
 .PARAMETER ProjectRoot
 Directorio del proyecto; en un monorepo el guard se acota a este subarbol (Test-CleanWorktree).
 
@@ -1193,34 +1201,48 @@ function Resolve-ReleaseIdentity {
         [Parameter(Mandatory = $true)][string]$Version,
         [Parameter()][switch]$AllowDirty,
         [Parameter()][switch]$Lenient,
-        [Parameter()][string]$Artifact = 'El artefacto'
+        [Parameter()][string]$Artifact = 'El artefacto',
+        [Parameter()][switch]$FromHead
     )
 
     $baseVersion = ($Version -split '\+')[0]
 
     $sha = "$(& git -C $ProjectRoot rev-parse --short HEAD 2>$null)".Trim()
     if ($LASTEXITCODE -ne 0 -or -not $sha) {
+        if ($FromHead -and -not $Lenient) {
+            throw "$Artifact se compila y se empaqueta desde HEAD (git archive): hace falta un repositorio git con al menos un commit, y no se detectó uno en $ProjectRoot."
+        }
         return [pscustomobject]@{
             ReleaseId = "v$baseVersion"
+            Commit    = ''
             GitSha    = ''
             InGitRepo = $false
             Dirty     = $false
         }
     }
 
+    $commit = $sha
     $dirty = -not (Test-CleanWorktree -Path $ProjectRoot)
     if ($dirty) {
         if (-not $AllowDirty -and -not $Lenient) {
+            if ($FromHead) {
+                throw "El árbol de trabajo tiene cambios sin commitear en $ProjectRoot. $Artifact se arma desde HEAD ($commit, git archive), así que esos cambios no irían en el release. Commitee los cambios, o use -AllowDirty para desplegar HEAD sin ellos (el release se marca -dirty)."
+            }
             throw "El árbol de trabajo tiene cambios sin commitear. $Artifact se arma con lo que hay en disco y el release se identifica por el commit; commitee los cambios o use -AllowDirty."
         }
         if ($AllowDirty -and -not $Lenient) {
-            Write-Warning "Árbol sucio: -AllowDirty arma el working dir. La release se marcará -dirty."
+            if ($FromHead) {
+                Write-Warning "Árbol sucio: -AllowDirty despliega HEAD ($commit); los cambios sin commitear no van en el release. El release se marcará -dirty."
+            } else {
+                Write-Warning "Árbol sucio: -AllowDirty arma el working dir. La release se marcará -dirty."
+            }
         }
         $sha = "$sha-dirty"
     }
 
     return [pscustomobject]@{
         ReleaseId = (Get-ReleaseId -Version $baseVersion -ShortSha $sha)
+        Commit    = $commit
         GitSha    = $sha
         InGitRepo = $true
         Dirty     = $dirty
@@ -1264,7 +1286,9 @@ function Export-GitSubtreeTar {
     if (-not $toplevel) { $toplevel = $Path }
     $treeish  = if ($prefix) { "HEAD:$($prefix.TrimEnd('/'))" } else { 'HEAD' }
 
-    & git -C $toplevel archive --format=tar -o $OutTar $treeish
+    # Sin conversión de fines de línea: con core.autocrlf=true (el valor habitual en Windows) git
+    # archive emite CRLF, y un .sh que corre el build en Linux falla. El tar lleva lo versionado.
+    & git -C $toplevel -c core.autocrlf=false -c core.eol=lf archive --format=tar -o $OutTar $treeish
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $OutTar)) {
         throw "git archive fallo (treeish=$treeish, toplevel=$toplevel)."
     }

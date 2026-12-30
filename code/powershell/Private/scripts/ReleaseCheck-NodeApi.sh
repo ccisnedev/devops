@@ -89,6 +89,8 @@ macss_release_env_source() {
 #   port       el valor de PORT, la única excepción declarada: el healthcheck lo necesita y
 #              no es un secreto
 #   ecosystem  el ecosystem de pm2 que trae el release (el generado o uno escrito a mano)
+#   node_major el major de Node con que se compilaron sus módulos nativos (node_major= de su
+#              RELEASE, ADR 0031); no se imprime si el release no lo registra
 macss_release_details() {
     local d="$1" r="$2" env="$1/.env" keys f
     macss_release_env_source "$d"
@@ -108,5 +110,9 @@ macss_release_details() {
             break
         fi
     done
+    if [ -r "$d/RELEASE" ]; then
+        keys="$(sed -nE 's/^node_major=([0-9]+)[[:space:]]*$/\1/p' "$d/RELEASE" | head -n 1)"
+        if [ -n "$keys" ]; then printf 'DETAIL:%s\tnode_major\t%s\n' "$r" "$keys"; fi
+    fi
     return 0
 }

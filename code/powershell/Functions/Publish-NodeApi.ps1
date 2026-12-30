@@ -12,12 +12,19 @@ El cmdlet `Publish-NodeApi` gestiona el ciclo completo de despliegue de APIs Typ
   (build:true) o npm ci --omit=dev (build:false). El node_modules, el dist y los archivos
   generados de la carpeta del proyecto no se tocan, y los módulos nativos (*.node) salen
   compilados para Linux. Antes de subir verifica que exista el entrypoint y que cada .node sea
-  ELF (los de una carpeta de otra plataforma, como prebuilds/win32-x64, se ignoran).
+  ELF: los que nombran otra plataforma en su carpeta o en su nombre de archivo
+  (prebuilds/win32-x64/, oracledb-6.10.0-darwin-x64.node) se ignoran, pero cada paquete con
+  módulos nativos tiene que traer al menos uno ELF. Solo lo versionado llega al build: un .npmrc
+  gitignoreado no se usa (el plan avisa; el ~/.npmrc de WSL sí). macOS no sirve para armar.
 - El major de Node del entorno de build (WSL) tiene que ser el del servidor (fila Node del plan
   y del resumen): si difieren, o si no se puede leer el del servidor, -Plan lo marca como
   bloqueante y -Apply se niega antes de compilar. En el servidor, node se busca como al arrancar
-  la app (nvm si existe, luego el PATH). runtime.allowNodeMajorMismatch: true lo convierte en
-  aviso, para una app sin módulos nativos o con addons N-API (ADR 0031).
+  la app (nvm si existe, luego el PATH). Después de arrancar, -Apply lee con qué Node corre cada
+  proceso (pm2 puede usar otro: 'interpreter' en el ecosystem, o el node del daemon en modo
+  cluster) y falla si no es el major del build; el major queda en el RELEASE (node_major=) y
+  -RollbackTo lo verifica igual, volviendo solo si no coincide. runtime.allowNodeMajorMismatch:
+  true convierte los dos chequeos en aviso, para una app sin módulos nativos o con addons N-API
+  (ADR 0031).
 - Sube dist/ + node_modules/ + package.json al servidor (no requiere internet en el servidor).
 - Usa releases versionados con symlink `current`, movido en un solo paso.
 - Soporta systemd (default) y PM2 como process managers.
@@ -371,7 +378,7 @@ function Publish-NodeApi {
                 # ─── Identidad de release: v{version}+{shortSha} (ADR 0003, ADR 0031) ───
                 # build:true y build:false arman el artefacto desde HEAD (git archive), así que
                 # los dos exigen el árbol limpio, salvo -AllowDirty (despliega HEAD, marca -dirty).
-                $source = Resolve-NodeApiSourceCommit -ProjectRoot $cwd -Version $appVersion -AllowDirty:$AllowDirty
+                $source = Resolve-ReleaseIdentity -FromHead -ProjectRoot $cwd -Version $appVersion -AllowDirty:$AllowDirty -Artifact 'El artefacto'
                 $gitSha = $source.GitSha
                 $release = $source.ReleaseId
 
@@ -472,9 +479,11 @@ function Publish-NodeApi {
                 # carga. Se vuelve a leer aquí aunque el plan ya lo haya mostrado: puede estar viejo.
                 # El node del servidor se busca como al arrancar la app (nvm si existe, luego el PATH).
                 $isWindowsHost = ($env:OS -eq 'Windows_NT')
-                $buildStrategy = Get-ProdModulesPlan -IsWindowsHost $isWindowsHost
-                $buildDistro = if ($buildStrategy -eq 'wsl') { Get-ValidWSLDistro } else { '' }
-                $buildWhere = Get-NodeApiBuildWhere -Strategy $buildStrategy -Distro $buildDistro
+                $buildEnv = Get-NodeApiBuildEnvironment
+                if ($buildEnv.Error) { throw "Publish-NodeApi no despliega: $($buildEnv.Error)" }
+                $buildStrategy = $buildEnv.Strategy
+                $buildDistro = $buildEnv.Distro
+                $buildWhere = $buildEnv.Where
                 $serverNode = ConvertFrom-NodeVersionOutput -Lines @(Invoke-RemoteScriptCapture -ScriptContent (New-NodeVersionProbeScript -LoadNvm) `
                     -User $user -IP $ip -Port $sshPort -KeyPath $privateKeyPath -ScriptPrefix 'psdevops_nodever_nodeapi_')
                 $nodeCheck = Get-NodeApiNodeMajorCheck -BuildNode (Get-NodeApiBuildNodeVersion -Strategy $buildStrategy -Distro $buildDistro) `
@@ -484,10 +493,14 @@ function Publish-NodeApi {
                 Write-Host "  Proyecto:   $appName" -ForegroundColor Cyan
                 Write-Host "  Release:    $release" -ForegroundColor Cyan
                 Write-Host "  Runtime:    $(if ($runtime.Build) { 'build (TypeScript)' } else { 'no-build (source)' }) → $entrypoint" -ForegroundColor Cyan
-                Write-Host "  Origen:     commit $($source.Commit) (HEAD), se arma en $(Get-NodeApiBuildLocation -Strategy $buildStrategy -Distro $buildDistro)" -ForegroundColor Cyan
+                Write-Host "  Origen:     commit $($source.Commit) (HEAD), se arma en $($buildEnv.Location)" -ForegroundColor Cyan
                 Write-Host "  Node:       $($nodeCheck.Versions)" -ForegroundColor $(switch ($nodeCheck.Level) { 'ok' { 'Cyan' } 'warn' { 'Yellow' } default { 'Red' } })
                 if ($nodeCheck.Level -eq 'warn') {
                     Write-Host "  AVISO:      $($nodeCheck.Text)" -ForegroundColor Yellow
+                }
+                $npmrcWarning = Get-NodeApiUntrackedNpmrc -ProjectRoot $cwd -BuildWhere $buildWhere
+                if ($npmrcWarning) {
+                    Write-Host "  AVISO:      $npmrcWarning" -ForegroundColor Yellow
                 }
                 if (@($runtime.SharedPaths).Count -gt 0) {
                     Write-Host "  Shared:     $(@($runtime.SharedPaths) -join ', ') (symlink desde shared/, no versionado)" -ForegroundColor Cyan
@@ -525,7 +538,7 @@ function Publish-NodeApi {
                 # entrypoint y que cada .node sea ELF.
                 $localTarball = Join-Path ([System.IO.Path]::GetTempPath()) $tarballName
                 $buildMode = if ($runtime.Build) { 'build' } else { 'source' }
-                Write-Host "  Armando el artefacto desde $($source.Commit) en $(Get-NodeApiBuildLocation -Strategy $buildStrategy -Distro $buildDistro)..." -ForegroundColor Cyan
+                Write-Host "  Armando el artefacto desde $($source.Commit) en $($buildEnv.Location)..." -ForegroundColor Cyan
                 Invoke-NodeApiLinuxBuild -ProjectRoot $cwd -Mode $buildMode -Entrypoint $entrypoint `
                     -OutTarball $localTarball -IsWindowsHost $isWindowsHost -ExpectedNodeMajor $nodeCheck.ExpectedMajor
                 Write-Host "    Artefacto listo — la carpeta del proyecto no se tocó" -ForegroundColor Green
@@ -601,6 +614,8 @@ function Publish-NodeApi {
                         '__GIT_SHA__'       = $gitSha
                         '__SHARED_PATHS__'  = (@($runtime.SharedPaths) -join ' ')
                         '__ACTOR__'         = (Get-MacssActor)
+                        # El major de Node del build (ADR 0031): -RollbackTo lo compara con el que corre.
+                        '__NODE_MAJOR__'    = $nodeCheck.BuildMajor
                     }
 
                     $exitCode = Invoke-RemoteScript -ScriptContent $installScript `
@@ -653,6 +668,44 @@ function Publish-NodeApi {
                         throw "$why. Revise logs con: ssh $user@$ip '$logCmd'"
                     }
                     Write-Host "  $($health.Text)" -ForegroundColor Green
+
+                    # ─── 11. El Node con que corre la app (ADR 0031) ───
+                    # El plan comparó el node del build con el que encuentra el sondeo del servidor,
+                    # pero pm2 puede arrancar la app con otro ('interpreter' en el ecosystem, o el
+                    # node del daemon en modo cluster). Se lee el de los procesos vivos, con el mismo
+                    # sondeo que verifica -RollbackTo. De ese sondeo aquí solo cuenta el Node: el
+                    # resto es la verificación del rollback (ADR 0027 §8). Un major distinto del
+                    # build falla como un healthcheck que falla.
+                    Write-Host "  Comprobando con qué Node corren los procesos..." -ForegroundColor Cyan
+                    $procProbe = Get-BashScript -ScriptName 'Test-NodeProcessRelease.sh' -Placeholders @{
+                        '__APP_DIR__'         = "$remoteRoot/$appName"
+                        '__NAME__'            = $appName
+                        '__PROCESS_MANAGER__' = $processManager
+                        '__PORT__'            = $port.ToString()
+                    }
+                    $procRun = Invoke-RemoteScriptCapture -ScriptContent $procProbe -User $user -IP $ip -Port $sshPort `
+                        -KeyPath $privateKeyPath -ScriptPrefix 'psdevops_procs_nodeapi_' -WithExitCode
+                    $procParsed = ConvertFrom-NodeProcessProbe -Lines $procRun.Lines -ExitCode $procRun.ExitCode -ProcessManager $processManager
+                    $allowNodeMismatchApply = Get-NodeApiAllowNodeMajorMismatch -PublishConfig $deployConfig
+                    $runtimeNode = if ($procParsed.Error) {
+                        [pscustomobject]@{
+                            Level = $(if ($allowNodeMismatchApply) { 'warn' } else { 'error' })
+                            Text  = "no se pudo comprobar con qué Node corre la app: $($procParsed.Error)"
+                        }
+                    } else {
+                        Test-NodeProcessNodeMajor -Procs $procParsed.Procs -ExpectedNodeMajor $nodeCheck.BuildMajor -ProcessManager $processManager -AllowMismatch:$allowNodeMismatchApply
+                    }
+                    if ($runtimeNode.Level -eq 'error') {
+                        # El texto empieza con el nombre de la app: no se le cambia la mayúscula.
+                        $why = "La app no corre con el Node del build: $($runtimeNode.Text)"
+                        if (-not $why.EndsWith('.')) { $why += '.' }
+                        throw "$why El release $release quedó activo; para volver al anterior: Publish-NodeApi -EnvFile $EnvFile -RollbackTo previous -Apply"
+                    }
+                    if ($runtimeNode.Level -eq 'warn') {
+                        Write-Host "  AVISO: $($runtimeNode.Text)" -ForegroundColor Yellow
+                    } else {
+                        Write-Host "  Procesos $($runtimeNode.Text)" -ForegroundColor Green
+                    }
 
                     # ─── Éxito ───────────────────────────────
                     Write-Host ""
@@ -735,20 +788,20 @@ function Publish-NodeApi {
 
                 # Mismo cálculo que -Apply (ADR 0031): el release sale de HEAD; con el árbol sucio
                 # el plan no falla, marca -dirty y avisa lo que hará -Apply.
-                $source = Resolve-NodeApiSourceCommit -ProjectRoot $cwd -Version $appVersion -Lenient
+                $source = Resolve-ReleaseIdentity -FromHead -ProjectRoot $cwd -Version $appVersion -Lenient
                 $release = $source.ReleaseId
 
-                # Dónde se arma el artefacto. Si WSL no está disponible, el plan lo dice en vez de
-                # fallar: es lo que -Apply necesitaría y no tendría.
-                $buildStrategy = Get-ProdModulesPlan -IsWindowsHost ($env:OS -eq 'Windows_NT')
-                $buildLocationError = $null
-                $buildDistro = ''
-                if ($buildStrategy -eq 'wsl') {
-                    try { $buildDistro = Get-ValidWSLDistro } catch { $buildLocationError = $_.Exception.Message }
-                }
-                $buildLocation = Get-NodeApiBuildLocation -Strategy $buildStrategy -Distro $buildDistro
+                # Dónde se arma el artefacto. Si no se puede (Windows sin WSL, macOS), el plan lo dice
+                # en vez de fallar: es lo que -Apply necesitaría y no tendría.
+                $buildEnv = Get-NodeApiBuildEnvironment
+                $buildStrategy = $buildEnv.Strategy
+                $buildDistro = $buildEnv.Distro
+                $buildLocationError = $buildEnv.Error
+                $buildLocation = $buildEnv.Location
                 # El node del build, para compararlo con el del servidor (que sale del sondeo).
-                $buildWhere = Get-NodeApiBuildWhere -Strategy $buildStrategy -Distro $buildDistro
+                $buildWhere = $buildEnv.Where
+                # Un .npmrc que no está en el commit: el build no lo ve.
+                $npmrcWarning = Get-NodeApiUntrackedNpmrc -ProjectRoot $cwd -BuildWhere $buildWhere
                 $buildNode = if ($buildLocationError) { $null } else { Get-NodeApiBuildNodeVersion -Strategy $buildStrategy -Distro $buildDistro }
                 $allowNodeMismatch = Get-NodeApiAllowNodeMajorMismatch -PublishConfig $deployConfig
 
@@ -799,7 +852,10 @@ function Publish-NodeApi {
                     Write-Host "  AVISO:      el árbol tiene cambios sin commitear: no van en el release, y -Apply no procederá sin -AllowDirty" -ForegroundColor Yellow
                 }
                 if ($buildLocationError) {
-                    Write-Host "  BLOQUEANTE: WSL no está disponible para armar el artefacto: $buildLocationError" -ForegroundColor Red
+                    Write-Host "  BLOQUEANTE: $buildLocationError" -ForegroundColor Red
+                }
+                if ($npmrcWarning) {
+                    Write-Host "  AVISO:      $npmrcWarning" -ForegroundColor Yellow
                 }
                 Write-Host "  Servidor:   $server ($ip)" -ForegroundColor White
                 Write-Host "  Proceso:    $processManager" -ForegroundColor White
