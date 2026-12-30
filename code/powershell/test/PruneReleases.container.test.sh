@@ -25,7 +25,14 @@
 #  14. un proceso que arrancó por <app>/current/... con el directorio de trabajo fuera del release,
 #      y después 'current' se movió: protege el release que era current cuando arrancó
 #  15. carpetas .prune-* de un borrado que no terminó: el sondeo las lista; el borrado barre las de
-#      un proceso que ya no existe y deja las de uno que sigue vivo
+#      un proceso que ya no existe (o cuyo pid es ahora otro proceso), deja las de uno que sigue
+#      vivo, no toca las que no registra prune.log ni las que no tienen la forma del módulo, y una
+#      vieja del mismo release que se borra ahora no choca con él
+#  16. la hora del servidor: el release de un proceso que arrancó por current/ sale de los ticks
+#      que el historial guarda en cada cambio, no de la fecha del symlink (cp -a, touch -h) ni de
+#      las fechas (un salto de hora hacia adelante o hacia atrás); si la hora saltó y el historial
+#      no tiene ticks, no se sabe y no se borra nada; un cambio de otro arranque es anterior
+#  17. un pm2 o un systemctl que ignoran SIGTERM: timeout -k los mata y el bloqueo se suelta
 #
 # Uso: bash PruneReleases.container.test.sh [ruta-a-Private/scripts]
 # Requiere: docker (y red para npm install -g pm2).
@@ -88,6 +95,18 @@ prune() { # $1 releases  $2 expected current  [$3 protect]  [$4 prefijo del coma
     OUT="$(su - dep -c "${4:-} bash /tmp/prune.sh" 2>&1)"; RC=$?
 }
 as_dep_bg() { su - dep -c "$1" >/dev/null 2>&1 & }
+# Un cambio de current como lo hacen los scripts del módulo: symlink nuevo, mv -T y una línea en el
+# historial con macss_history_append (con boot_id:ticks).
+sw() { # $1 desde  $2 hacia  $3 acción
+    ln -sfn "$A/releases/$2" "$A/current.tmp"; mv -T "$A/current.tmp" "$A/current"; chown -h dep:dep "$A/current"
+    bash -c ". /scripts/Release-Lib.sh; macss_history_append $A $3 $1 $2 t@ctr"
+}
+# Corre todas las fechas del historial: lo mismo que un salto de hora de -($1) después de escribirlas.
+shift_history() { # $1 ej. '-1 hour'
+    awk -F'\t' -v OFS='\t' -v d="$1" '{ c = "date -u -d \"" $1 " " d "\" +%Y-%m-%dT%H:%M:%SZ"; c | getline t; close(c); $1 = t; print }' \
+        "$A/.macss/history" > /tmp/h.shift && cat /tmp/h.shift > "$A/.macss/history"
+}
+pstart() { awk '{ sub(/.*\) /, ""); print $20 }' "/proc/$1/stat"; }
 
 echo "==> 1. sondeo sin nada en uso"
 reset
@@ -120,8 +139,8 @@ prune "v1 v2 v3" v6
 check "4. sin los procesos, v1..v3 se borran: PRUNED" "$(has 'PRUNED:v1' && has 'PRUNED:v2' && has 'PRUNED:v3' && [ "$RC" -eq 0 ]; echo $?)"
 check "4. las carpetas ya no están y no queda ninguna .prune-*" "$([ ! -e $A/releases/v1 ] && [ ! -e $A/releases/v3 ] && [ -z "$(ls -A $A/releases | grep '^\.prune' || true)" ]; echo $?)"
 check "4. v4, v5 y v6 siguen" "$([ -d $A/releases/v4 ] && [ -d $A/releases/v5 ] && [ -d $A/releases/v6 ]; echo $?)"
-check "4. prune.log registra cada borrado: prune, el release, '-'" \
-    "$([ "$(grep -c "	prune	v[123]	-	t@ctr$" $A/.macss/prune.log)" -eq 3 ]; echo $?)"
+check "4. prune.log registra cada borrado: prune, el release, la carpeta apartada" \
+    "$([ "$(grep -cE "	prune	(v[123])	\.prune-\1-[0-9]+-[0-9]+	t@ctr$" $A/.macss/prune.log)" -eq 3 ]; echo $?)"
 check "4. previous sigue siendo v5" \
     "$([ "$(bash -c ". /scripts/Release-Lib.sh; macss_history_previous $A")" = v5 ]; echo $?)"
 check "5. el symlink a shared/.env de v1 no arrastró shared/" "$([ -s $A/shared/.env ]; echo $?)"
@@ -240,8 +259,8 @@ before="$(cat $A/.macss/history)"
 prune "v1 v2" v6
 check "13. borró v1 y v2" "$(has 'PRUNED:v1' && has 'PRUNED:v2'; echo $?)"
 check "13. el historial queda igual, byte a byte" "$([ "$(cat $A/.macss/history)" = "$before" ]; echo $?)"
-check "13. prune.log: fecha, prune, release, '-', quién" \
-    "$(grep -qE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z	prune	v1	-	t@ctr$" $A/.macss/prune.log; echo $?)"
+check "13. prune.log: fecha, prune, release, carpeta apartada, quién" \
+    "$(grep -qE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z	prune	v1	\.prune-v1-[0-9]+-[0-9]+	t@ctr$" $A/.macss/prune.log; echo $?)"
 probe
 check "13. el sondeo sigue viendo previous v5" "$(has 'PREVIOUS:v5'; echo $?)"
 
@@ -282,8 +301,9 @@ check "14. current movido a mano después del arranque: USAGE:unknown" "$(printf
 prune "v3" v6
 check "14. y el borrado no toca v3 (código 6)" "$([ "$RC" -eq 6 ] && [ -d $A/releases/v3 ]; echo $?)"
 stop_dep
-# Arrancó después del último cambio de current (reset recrea el symlink): es el release actual.
+# Arrancó después del último cambio de current (con ticks en el historial): es el release actual.
 reset
+sw v5 v6 deploy
 sleep 4
 as_dep_bg "cd / && exec sh -c 'sleep 600; :' $A/current/dist/main.js"
 sleep 1
@@ -294,19 +314,137 @@ stop_dep
 echo "==> 15. carpetas .prune-* que quedaron"
 reset
 DEAD=3999999
-[ ! -d /proc/$DEAD ] || { echo "FAIL: el pid $DEAD existe"; exit 1; }
+[ ! -d /proc/$DEAD ] && [ ! -d /proc/3999998 ] || { echo "FAIL: el pid $DEAD existe"; exit 1; }
 su - dep -c 'nohup sleep 600 >/dev/null 2>&1 & printf %s $! > /tmp/live.pid'
-LIVE="$(cat /tmp/live.pid)"
-mv "$A/releases/v1" "$A/releases/.prune-v1-$DEAD"
-mv "$A/releases/v2" "$A/releases/.prune-v2-$LIVE"
+sleep 1
+LIVE="$(cat /tmp/live.pid)"; LSTART="$(pstart "$LIVE")"
+log() { printf '2026-12-07T10:00:00Z\tprune\t%s\t%s\tt@ctr\n' "$1" "$2" >> "$A/.macss/prune.log"; }
+mv "$A/releases/v1" "$A/releases/.prune-v1-$DEAD-100";       log v1 ".prune-v1-$DEAD-100"
+mv "$A/releases/v2" "$A/releases/.prune-v2-$LIVE-$LSTART";   log v2 ".prune-v2-$LIVE-$LSTART"
+# El pid vivo, pero arrancado en otro momento: es otro proceso con un pid reutilizado.
+mkdir -p "$A/releases/.prune-v3-$LIVE-1/x";                  log v3 ".prune-v3-$LIVE-1"
+# Una vieja del mismo release que se borra ahora (v4).
+mkdir -p "$A/releases/.prune-v4-$DEAD-200/y";                log v4 ".prune-v4-$DEAD-200"
+# Hechas a mano: no tienen la forma del módulo, o no figuran en prune.log.
+mkdir -p "$A/releases/.prune-handmade-backup-3999998/data"; echo important > "$A/releases/.prune-handmade-backup-3999998/data/f"
+mkdir -p "$A/releases/.prune-v2-3999998-5/data"
+chown -R dep:dep /opt/app
 probe
-check "15. el sondeo lista las dos, con su tamaño y si su borrado sigue vivo" \
-    "$(printf '%s\n' "$OUT" | grep -q "^STALE:.prune-v1-$DEAD	[0-9]*	dead$" && printf '%s\n' "$OUT" | grep -q "^STALE:.prune-v2-$LIVE	[0-9]*	alive$"; echo $?)"
-prune "" v6
-check "15. el borrado barre la del proceso muerto: SWEPT y código 0" "$(has "SWEPT:.prune-v1-$DEAD" && [ "$RC" -eq 0 ] && [ ! -e "$A/releases/.prune-v1-$DEAD" ]; echo $?)"
-check "15. y deja la de un borrado que sigue vivo" "$(! has ".prune-v2-$LIVE" && [ -d "$A/releases/.prune-v2-$LIVE" ]; echo $?)"
-check "15. no queda ninguna adoptada a medias" "$([ "$(ls -A $A/releases | grep -c '^\.prune')" -eq 1 ]; echo $?)"
+check "15. el sondeo lista las de la retención, con su tamaño y si su borrado sigue vivo" \
+    "$(printf '%s\n' "$OUT" | grep -q "^STALE:.prune-v1-$DEAD-100	[0-9]*	dead$" &&
+       printf '%s\n' "$OUT" | grep -q "^STALE:.prune-v2-$LIVE-$LSTART	[0-9]*	alive$" &&
+       printf '%s\n' "$OUT" | grep -q "^STALE:.prune-v3-$LIVE-1	[0-9]*	dead$"; echo $?)"
+check "15. no lista las hechas a mano" "$(! has 'handmade' && ! has '.prune-v2-3999998'; echo $?)"
+prune "v4" v6
+check "15. barre la del proceso muerto y la del pid reutilizado: SWEPT" \
+    "$(has "SWEPT:.prune-v1-$DEAD-100" && has "SWEPT:.prune-v3-$LIVE-1" && [ ! -e "$A/releases/.prune-v1-$DEAD-100" ] && [ ! -e "$A/releases/.prune-v3-$LIVE-1" ]; echo $?)"
+check "15. una vieja de v4 y el borrado de v4 en la misma corrida: los dos, código 0" \
+    "$(has "SWEPT:.prune-v4-$DEAD-200" && has 'PRUNED:v4' && [ "$RC" -eq 0 ]; echo $?)"
+check "15. deja la de un borrado que sigue vivo" "$(! has ".prune-v2-$LIVE" && [ -d "$A/releases/.prune-v2-$LIVE-$LSTART" ]; echo $?)"
+check "15. no toca las hechas a mano" \
+    "$([ -s "$A/releases/.prune-handmade-backup-3999998/data/f" ] && [ -d "$A/releases/.prune-v2-3999998-5/data" ]; echo $?)"
+check "15. quedan solo esas tres .prune-*" "$([ "$(ls -A $A/releases | grep -c '^\.prune')" -eq 3 ]; echo $?)"
+check "15. prune.log registra el barrido con el nombre adoptado" \
+    "$(grep -qE "	sweep	\.prune-v1-$DEAD-100	\.prune-v1-s$DEAD-[0-9]+-[0-9]+	t@ctr$" $A/.macss/prune.log; echo $?)"
 stop_dep
+
+echo "==> 16. la hora del servidor"
+for d in 1970-01-01T00:00:00Z 2000-02-29T12:34:56Z 2024-03-01T00:00:01Z 2026-12-31T23:59:59Z 2100-03-01T00:00:00Z; do
+    got="$(bash -c ". /scripts/Release-Lib.sh; macss_iso_epoch $d && echo \$REPLY")"
+    check "16. fecha a epoch sin date: $d" "$([ "$got" = "$(date -u -d "$d" +%s)" ]; echo $?)"
+done
+check "16. el historial guarda boot_id:ticks" "$(reset; sw v5 v6 deploy; tail -n 1 $A/.macss/history | grep -qE "	t@ctr	$(cat /proc/sys/kernel/random/boot_id):[0-9]+$"; echo $?)"
+check "16. y el previous del módulo anterior lo sigue leyendo" \
+    "$([ "$(bash -c ". /scripts/Release-Lib.sh; macss_history_previous $A")" = v5 ]; echo $?)"
+# Un proceso que arrancó por current/ cuando era v3, y después dos cambios (con ticks).
+start_on_v3() {
+    reset
+    sw v6 v3 rollback
+    sleep 3
+    as_dep_bg "cd / && exec sh -c 'sleep 600; :' $A/current/dist/main.js"
+    sleep 4
+    sw v3 v4 deploy; sleep 3; sw v4 v6 deploy; sleep 3
+}
+inuse_v3() { printf '%s\n' "$OUT" | grep -q '^INUSE:v3	pid [0-9]* (sh): .*current' && [ "$(printf '%s\n' "$OUT" | tail -n 1)" = 'USAGE:ok' ]; }
+start_on_v3; touch -h -d '-1 hour' "$A/current"; probe
+check "16. symlink con fecha vieja (cp -a, rsync -a, touch -h): sigue siendo v3" "$(inuse_v3; echo $?)"
+prune "v3" v6
+check "16. y el borrado no lo toca" "$(has 'KEPT:v3	en uso' && [ -d $A/releases/v3 ]; echo $?)"
+stop_dep
+start_on_v3; shift_history '-1 hour'; touch -h -d '-1 hour' "$A/current"; probe
+check "16. salto de hora de +1 h después de los cambios: sigue siendo v3 (por los ticks)" "$(inuse_v3; echo $?)"
+stop_dep
+# El mismo salto, con el historial anterior sin ticks (escrito por un módulo anterior).
+reset
+ln -sfn "$A/releases/v3" "$A/current"; chown -h dep:dep "$A/current"
+printf '%s\trollback\tv6\tv3\tt@ctr\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$A/.macss/history"
+as_dep_bg "cd / && exec sh -c 'sleep 600; :' $A/current/dist/main.js"
+sleep 4
+sw v3 v6 deploy; sleep 1
+shift_history '-1 hour'; touch -h -d '-1 hour' "$A/current"; probe
+check "16. salto de hora y cambios sin ticks: USAGE:unknown" "$(printf '%s\n' "$OUT" | tail -n 1 | grep -q '^USAGE:unknown	.*pid [0-9]*.*hora'; echo $?)"
+prune "v3" v6
+check "16. y el borrado no toca nada (código 6)" "$([ "$RC" -eq 6 ] && [ -d $A/releases/v3 ]; echo $?)"
+stop_dep
+# Salto hacia atrás: el cambio a v3 se escribió antes del salto y quedó con una fecha posterior.
+reset
+ln -sfn "$A/releases/v3" "$A/current"; chown -h dep:dep "$A/current"
+printf '%s\trollback\tv6\tv3\tt@ctr\n' "$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)" >> "$A/.macss/history"
+as_dep_bg "cd / && exec sh -c 'sleep 600; :' $A/current/dist/main.js"
+sleep 4
+ln -sfn "$A/releases/v6" "$A/current"; chown -h dep:dep "$A/current"
+printf '%s\tdeploy\tv3\tv6\tt@ctr\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$A/.macss/history"
+probe
+check "16. salto hacia atrás sin ticks (fechas que retroceden): USAGE:unknown" "$(printf '%s\n' "$OUT" | tail -n 1 | grep -q '^USAGE:unknown	'; echo $?)"
+stop_dep
+reset
+ln -sfn "$A/releases/v3" "$A/current"; chown -h dep:dep "$A/current"
+printf '%s\trollback\tv6\tv3\tt@ctr\t%s\n' "$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)" "$(bash -c '. /scripts/Release-Lib.sh; macss_clock_mark')" >> "$A/.macss/history"
+sleep 3
+as_dep_bg "cd / && exec sh -c 'sleep 600; :' $A/current/dist/main.js"
+sleep 4
+sw v3 v4 deploy; sleep 3; sw v4 v6 deploy; sleep 3
+probe
+check "16. el mismo salto con ticks: v3" "$(inuse_v3; echo $?)"
+stop_dep
+# Cambios de otro arranque del sistema: anteriores a cualquier proceso vivo.
+reset
+OTHER=00000000-0000-4000-8000-000000000000
+: > "$A/.macss/history"
+for p in "- v4" "v4 v5" "v5 v6"; do
+    set -- $p
+    printf '%s\tdeploy\t%s\t%s\tt@ctr\t%s:%s\n' "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "$OTHER" 99999999 >> "$A/.macss/history"
+done
+touch -h -d "$(tail -n 1 $A/.macss/history | cut -f1)" "$A/current"
+as_dep_bg "cd / && exec sh -c 'sleep 600; :' $A/current/dist/main.js"
+sleep 1
+probe
+check "16. cambios de otro arranque: el proceso es del release actual" \
+    "$(printf '%s\n' "$OUT" | grep -q '^INUSE:v6	pid [0-9]* (sh): ' && [ "$(printf '%s\n' "$OUT" | tail -n 1)" = 'USAGE:ok' ]; echo $?)"
+stop_dep
+
+echo "==> 17. pm2 o systemctl que ignoran SIGTERM"
+reset
+mkdir -p /home/dep/.pm2 /home/dep/fakebin
+printf '#!/bin/sh\ntrap "" TERM\nwhile :; do sleep 1; done\n' > /home/dep/fakebin/pm2
+cp /home/dep/fakebin/pm2 /home/dep/fakebin/systemctl
+chmod +x /home/dep/fakebin/pm2 /home/dep/fakebin/systemctl
+chown -R dep:dep /home/dep
+su - dep -c 'nohup bash -c "exec -a \"PM2 v5.3.0: God Daemon (/home/dep/.pm2)\" sleep 1000" >/dev/null 2>&1 & printf %s $! > ~/.pm2/pm2.pid'
+sleep 1
+T0=$(date +%s)
+prune "v1" v6 "" "MACSS_PM2_TIMEOUT=2 PATH=/home/dep/fakebin:/usr/local/bin:/usr/bin:/bin"
+T1=$(date +%s)
+check "17. pm2 que ignora SIGTERM: código 6, nada borrado, en menos de 20 s" "$([ "$RC" -eq 6 ] && [ -d $A/releases/v1 ] && [ $((T1 - T0)) -lt 20 ]; echo $?)"
+check "17. y no quedó ningún pm2 falso corriendo" "$(! grep -qs 'fakebin/pm2' /proc/[0-9]*/cmdline; echo $?)"
+stop_dep; rm -rf /home/dep/.pm2
+T0=$(date +%s)
+prune "v1" v6 "" "MACSS_PM2_TIMEOUT=2 PATH=/home/dep/fakebin:/usr/local/bin:/usr/bin:/bin"
+T1=$(date +%s)
+check "17. systemctl que no contesta: código 6, lo nombra, en menos de 20 s" \
+    "$([ "$RC" -eq 6 ] && has 'systemctl' && [ -d $A/releases/v1 ] && [ $((T1 - T0)) -lt 20 ]; echo $?)"
+check "17. y suelta el bloqueo" "$(su - dep -c "flock -n $A/.macss/lock true"; echo $?)"
+stop_dep; rm -rf /home/dep/fakebin
 
 echo
 if [ "$FAILS" -gt 0 ]; then echo "$FAILS caso(s) fallaron."; exit 1; fi

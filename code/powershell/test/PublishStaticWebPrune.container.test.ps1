@@ -186,7 +186,7 @@ nginx -t && nginx -s reload
         Check ((Current) -eq $r5) "current -> $r5"
         Check (Same (Get-Releases) @($r3, $r4, $r5)) "quedan 3: $r3, $r4 (previous) y $r5 (current)"
         $pl = Get-PruneLines
-        Check ($pl.Count -eq 2 -and ($pl -join "`n") -match "`tprune`t$([regex]::Escape($r1))`t-`t" -and ($pl -join "`n") -match "`tprune`t$([regex]::Escape($r2))`t-`t") 'cada borrado queda en prune.log'
+        Check ($pl.Count -eq 2 -and ($pl -join "`n") -match "`tprune`t$([regex]::Escape($r1))`t\.prune-$([regex]::Escape($r1))-\d+-\d+`t" -and ($pl -join "`n") -match "`tprune`t$([regex]::Escape($r2))`t\.prune-$([regex]::Escape($r2))-\d+-\d+`t") 'cada borrado queda en prune.log'
         Check ((Get-HistoryPrune).Count -eq 0) 'el historial no tiene líneas prune'
         $show = (Publish-StaticWeb -ShowReleases 6>&1 | Out-String)
         Check ($show -match "previous: $([regex]::Escape($r4))") 'previous sigue siendo el release anterior'
@@ -248,8 +248,11 @@ nginx -t && nginx -s reload
 
         # ── J. Una carpeta a medio borrar ───────────────────────────────────
         Write-Host "==> J. Una carpeta .prune-* de un borrado que no terminó" -ForegroundColor Cyan
-        $stale = '.prune-old-3999999'
-        Invoke-InContainer "test ! -d /proc/3999999 && install -d -o deploy -g deploy /var/www/web/releases/$stale && head -c 8192 /dev/zero > /var/www/web/releases/$stale/f && chown deploy:deploy /var/www/web/releases/$stale/f" | Out-Null
+        # Como la deja un borrado que se cortó: con la forma del módulo y registrada en prune.log.
+        $stale = '.prune-v0.9.0+abc1234-3999999-100'
+        Invoke-InContainer "test ! -d /proc/3999999 && install -d -o deploy -g deploy /var/www/web/releases/$stale && head -c 8192 /dev/zero > /var/www/web/releases/$stale/f && chown deploy:deploy /var/www/web/releases/$stale/f && printf '2026-12-01T10:00:00Z\tprune\tv0.9.0+abc1234\t%s\tt@ctr\n' '$stale' >> /var/www/web/.macss/prune.log" | Out-Null
+        # Una hecha a mano: no se lista ni se barre.
+        Invoke-InContainer "install -d -o deploy -g deploy /var/www/web/releases/.prune-handmade-3999998" | Out-Null
         $show = (Publish-StaticWeb -ShowReleases 6>&1 | Out-String)
         Check ($show -match "a medio borrar: $([regex]::Escape($stale))") '-ShowReleases la muestra'
         $planOut = (Publish-StaticWeb -PruneReleases 6>&1 | Out-String)
@@ -257,7 +260,8 @@ nginx -t && nginx -s reload
         $res = Publish-StaticWeb -PruneReleases -Apply -AutoApprove 6>$null
         Check (Same $res.Swept @($stale)) '-Apply la barre'
         Check (Same $res.Pruned @($r4)) "y borra $r4 (keep: 2)"
-        Check ("$(Invoke-InContainer "ls -A /var/www/web/releases | grep -c '^\.prune' || true")".Trim() -eq '0') 'no queda ninguna .prune-*'
+        Check ("$(Invoke-InContainer "ls -A /var/www/web/releases | grep '^\.prune' || true")".Trim() -eq '.prune-handmade-3999998') 'solo queda la hecha a mano'
+        Check ($show -notmatch 'prune-handmade') '-ShowReleases no lista la hecha a mano'
         Check ("$(Invoke-InContainer "grep -cP '\tsweep\t$([regex]::Escape($stale))\t' /var/www/web/.macss/prune.log || true")".Trim() -eq '1') 'prune.log registra el barrido'
 
         # ── K. current por otro symlink ─────────────────────────────────────

@@ -16,11 +16,15 @@
 #
 # El borrado va en dos fases, para que el bloqueo dure lo que dura un rename y no lo que dura
 # borrar gigas (un -RollbackTo previous puede hacer falta justo entonces):
-#   1. bajo el bloqueo: cada release se renombra a releases/.prune-<release>-<pid> (un solo
-#      rename(2), el punto sin vuelta atrás: ningún listado ni rollback lo ve después, porque los
-#      nombres que empiezan con '.' no se listan) y queda en .macss/prune.log. También se adoptan
-#      las .prune-*-<pid> que dejó un borrado anterior cuyo proceso ya no existe (se renombran con
-#      el pid de este): las de un borrado que sigue vivo no se tocan.
+#   1. bajo el bloqueo: cada release se renombra a releases/.prune-<release>-<pid>-<arranque>
+#      (un solo rename(2), el punto sin vuelta atrás: ningún listado ni rollback lo ve después,
+#      porque los nombres que empiezan con '.' no se listan) y queda en .macss/prune.log, con el
+#      nombre de la carpeta apartada. <pid>-<arranque> identifica a este proceso (un pid se
+#      reutiliza; el par no). También se adoptan las carpetas que dejó un borrado anterior que ya no
+#      corre: solo las que tienen esa forma, con un nombre de release del módulo, y que figuran en
+#      prune.log (una .prune-* hecha a mano no se toca). Se renombran a
+#      .prune-<release>-s<pid viejo>-<pid>-<arranque>, que no choca con un release del mismo nombre
+#      que se borra ahora. Las de un borrado que sigue vivo no se tocan.
 #   2. sin el bloqueo: rm -rf --one-file-system de cada carpeta apartada. Si falla, la carpeta
 #      queda, la salida la nombra, y el siguiente borrado la vuelve a intentar.
 #
@@ -69,6 +73,7 @@ case "$USE_SUDO" in __*__) USE_SUDO="0";; esac
 if [ "$USE_SUDO" = "1" ]; then SUDO="sudo"; LOCK_MODE="sudo"; else SUDO=""; LOCK_MODE=""; fi
 
 macss_lock "$APP_DIR" $LOCK_MODE
+ME_START="$(macss_proc_ticks $$)" || ME_START=0
 
 if [ ! -L "$APP_DIR/current" ]; then
     echo "ERROR: $APP_DIR/current no es un symlink; sin saber qué release está activo no se borra nada." >&2
@@ -116,24 +121,24 @@ TRASH=()   # carpetas apartadas, para la fase 2
 LABEL=()   # lo que se informa de cada una: PRUNED:<release> o SWEPT:<carpeta>
 
 # ── Fase 1, bajo el bloqueo ─────────────────────────────────────────────────────────────────
-# Las .prune-* de un borrado anterior que ya no corre: se adoptan con el pid de este. Un pid vivo
-# es un borrado que sigue (fase 2 de otra corrida): no se toca.
+# Las carpetas de un borrado anterior que ya no corre: se adoptan con el pid de este. Las de un
+# borrado que sigue (fase 2 de otra corrida) no se tocan.
 for t in "$ROOT"/.prune-*; do
     [ -d "$t" ] && [ ! -L "$t" ] || continue
-    pid="$(macss_stale_pid "$t")"
-    [ -n "$pid" ] || continue
-    [ "$pid" != "$$" ] || continue
-    [ ! -d "/proc/$pid" ] || continue
     name="${t##*/}"
-    mid="${name#.prune-}"; mid="${mid%-"$pid"}"
-    adopted="$ROOT/.prune-$mid-$$"
+    macss_trash_parse "$name" && macss_trash_recorded "$APP_DIR" "$name" || continue
+    ! macss_trash_alive "$MACSS_T_PID" "$MACSS_T_START" || continue
+    base="$MACSS_T_MID"
+    if [[ "$base" =~ ^(.+)-s[0-9]+$ ]]; then base="${BASH_REMATCH[1]}"; fi
+    adopted="$ROOT/.prune-$base-s$MACSS_T_PID-$$-$ME_START"
     err=''
     if [ -e "$adopted" ] || ! err="$($SUDO mv -T -- "$t" "$adopted" 2>&1)"; then
-        printf 'FAILED:%s\t%s\n' "$name" "no se pudo apartar para barrerla: ${err:-ya existe $adopted}"
+        err="${err:-ya existe $adopted}"
+        printf 'FAILED:%s\t%s\n' "$name" "no se pudo apartar para barrerla: ${err//$'\n'/ }"
         FAILS=$((FAILS + 1))
         continue
     fi
-    macss_prune_log_append "$APP_DIR" sweep "$name" "$ACTOR"
+    macss_prune_log_append "$APP_DIR" sweep "$name" "${adopted##*/}" "$ACTOR"
     TRASH+=("$adopted"); LABEL+=("SWEPT:$name")
 done
 
@@ -156,13 +161,15 @@ for r in ${TO_PRUNE[@]+"${TO_PRUNE[@]}"}; do
         printf 'KEPT:%s\t%s\n' "$r" "no resuelve a una carpeta de $APP_DIR/releases"
         continue
     fi
-    trash="$ROOT/.prune-$r-$$"
-    if ! err="$($SUDO mv -T -- "$d" "$trash" 2>&1)"; then
+    trash="$ROOT/.prune-$r-$$-$ME_START"
+    err=''
+    if [ -e "$trash" ] || ! err="$($SUDO mv -T -- "$d" "$trash" 2>&1)"; then
+        err="${err:-ya existe $trash}"
         printf 'FAILED:%s\t%s\n' "$r" "no se pudo apartar: ${err//$'\n'/ }"
         FAILS=$((FAILS + 1))
         continue
     fi
-    macss_prune_log_append "$APP_DIR" prune "$r" "$ACTOR"
+    macss_prune_log_append "$APP_DIR" prune "$r" "${trash##*/}" "$ACTOR"
     TRASH+=("$trash"); LABEL+=("PRUNED:$r")
 done
 

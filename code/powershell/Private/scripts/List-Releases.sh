@@ -21,8 +21,9 @@
 #       (deploy, rollback o revert), vacío si el historial no lo registra. La retención ordena
 #       por ella (ADR 0033): un release al que se volvió con -RollbackTo es reciente.
 #   DETAIL:<release>\t<clave>\t<valor> (solo si el tipo de app define macss_release_details)
-#   STALE:<carpeta>\t<KB>\t<alive|dead> una carpeta releases/.prune-*-<pid> que dejó un borrado de
-#                                      la retención: alive si ese borrado sigue corriendo
+#   STALE:<carpeta>\t<KB>\t<alive|dead> una carpeta releases/.prune-<release>-<pid>-<arranque>
+#                                      que dejó un borrado de la retención (registrada en
+#                                      prune.log): alive si ese borrado sigue corriendo
 #   CURRENTPATH:ok | CURRENTPATH:bad\t<ruta> (solo con __USAGE__=1) si 'current' apunta
 #                                      exactamente a releases/<release>; si no, adónde llega
 #   LINKREL:<release>                  (solo con __USAGE__=1) una entrada de releases/ que es un
