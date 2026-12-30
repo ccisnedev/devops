@@ -41,7 +41,11 @@ Se debe ejecutar desde la raíz del proyecto donde existen:
   - publish.yaml   (servidor, runtime, health, api — generar con -Init)
   - .env.production (variables de entorno — se copia al servidor como .env, salvo que
                      '.env' se declare en runtime.sharedPaths: entonces la configuración vive
-                     en el servidor y el release la enlaza)
+                     en el servidor y el release la enlaza). Con pm2 sin ecosystem el servidor
+                     lo carga con bash: un valor con espacios o caracteres de shell va entre
+                     comillas simples (CLAVE='valor con espacios'). -Plan lo marca como
+                     bloqueante y -Apply y -PushShared no suben nada; los mensajes dicen línea
+                     y clave, nunca el valor.
 
 .PARAMETER Init
 Genera los archivos de configuración (publish.yaml y .env.production) en el directorio actual.
@@ -424,6 +428,12 @@ function Publish-NodeApi {
                 }
                 if ($processManager -notin @('systemd', 'pm2')) {
                     throw "Process manager '$processManager' no soportado. Use 'systemd' o 'pm2'."
+                }
+                # El env file que bash va a cargar (issue #151): antes de compilar o subir nada.
+                if (-not $envEsShared) {
+                    Assert-EnvFileBashSafe -EnvPath $envProdPath -EnvFile $EnvFile -Cmdlet 'Publish-NodeApi' `
+                        -ProcessManager $processManager -ProjectRoot $cwd `
+                        -GeneratesEcosystem ([bool]($deployConfig.runtime -and ($deployConfig.runtime.env -or $deployConfig.runtime.processes)))
                 }
 
                 # ─── 4. SSH Config ───────────────────────────
@@ -812,6 +822,8 @@ function Publish-NodeApi {
                 Write-Host "  Proceso:    $processManager" -ForegroundColor White
                 if (-not $envEsSharedPlan) {
                     Write-Host "  Puerto:     $port" -ForegroundColor White
+                    Show-EnvFileBashCheck -EnvPath $envProdPath -EnvFile $EnvFile -ProcessManager $processManager -ProjectRoot $cwd `
+                        -GeneratesEcosystem ([bool]($deployConfig.runtime -and ($deployConfig.runtime.env -or $deployConfig.runtime.processes)))
                 }
                 # Con la configuración en el servidor, el puerto no es un dato local: se muestra
                 # abajo, junto al resto de lo que se sondeó.
@@ -1073,6 +1085,13 @@ $envKeysBlock
                     if ($nonEmpty.Count -eq 0) {
                         throw "El sharedPath '$p' está vacío localmente (sin archivos con contenido). No se sube."
                     }
+                }
+                # shared/.env lo carga bash en cada despliegue (issue #151): no subir uno que no carga.
+                if ('.env' -in $sharedList) {
+                    Assert-EnvFileBashSafe -EnvPath $envProdPath -EnvFile $EnvFile -Cmdlet 'Publish-NodeApi -PushShared' `
+                        -Refusal 'no sube el .env' -ProcessManager $(if ($deployConfig.runtime -and $deployConfig.runtime.processManager) { "$($deployConfig.runtime.processManager)" } else { 'systemd' }) `
+                        -ProjectRoot $cwd `
+                        -GeneratesEcosystem ([bool]($deployConfig.runtime -and ($deployConfig.runtime.env -or $deployConfig.runtime.processes)))
                 }
 
                 # ─── Probe remoto (read-only): crear vs reemplazar por path ───
