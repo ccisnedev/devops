@@ -10,8 +10,10 @@
 #   - Aunque terminara bien, `npm ci --omit=dev` dejaba la carpeta sin las devDependencies.
 #   - Desde Windows, los módulos nativos se compilaban para Windows y no cargaban en el servidor.
 #
-# Ahora build:true usa el mismo camino que build:false: `git archive` de HEAD, desempaquetado en
-# un directorio temporal de Linux (WSL en Windows), y ahí se instala, se compila y se empaqueta.
+# Ahora build:true usa el mismo camino que build:false: un clon superficial de HEAD, con su .git,
+# en un directorio temporal de Linux (WSL en Windows), y ahí se instala, se compila y se empaqueta.
+# Es un clon y no una copia de los archivos (issue #221): un build que llama a git (git status,
+# git archive HEAD, git rev-parse HEAD) tiene que funcionar como en la carpeta del proyecto.
 #
 # Las pruebas de la parte "Linux" ejecutan el script real (Build-NodeApiPackage.sh) con un
 # proyecto de prueba cuyas dependencias son tarballs locales: npm ci no necesita la red. Necesitan
@@ -27,13 +29,14 @@ BeforeDiscovery {
             (Get-Command npm -ErrorAction SilentlyContinue)) {
             try {
                 $d = Get-ValidWSLDistro 6>$null
-                & wsl.exe -d $d -- bash -c 'command -v node >/dev/null && command -v npm >/dev/null' 2>$null | Out-Null
+                & wsl.exe -d $d -- bash -c 'command -v node >/dev/null && command -v npm >/dev/null && command -v git >/dev/null' 2>$null | Out-Null
                 $script:hasLinuxBuilder = ($LASTEXITCODE -eq 0)
             } catch { $script:hasLinuxBuilder = $false }
         }
     } else {
         $script:hasLinuxBuilder = [bool]((Get-Command bash -ErrorAction SilentlyContinue) -and
-                                         (Get-Command npm -ErrorAction SilentlyContinue))
+                                         (Get-Command npm -ErrorAction SilentlyContinue) -and
+                                         (Get-Command git -ErrorAction SilentlyContinue))
     }
 }
 
@@ -146,11 +149,12 @@ BeforeAll {
     }
 
     # Huella de la carpeta: ruta relativa y SHA-256 de cada archivo. Se excluye .git: `git status`
-    # puede refrescar el índice, y eso no es parte del proyecto.
-    function Get-TreeFingerprint([string]$Root) {
+    # puede refrescar el índice, y eso no es parte del proyecto. Con -IncludeGit entra también .git
+    # (o el archivo .git de un worktree): para comprobar que el build no escribió nada en el repo.
+    function Get-TreeFingerprint([string]$Root, [switch]$IncludeGit) {
         $base = (Resolve-Path -LiteralPath $Root).Path.TrimEnd('\', '/')
         @(Get-ChildItem -LiteralPath $base -Recurse -File -Force |
-            Where-Object { $_.FullName.Substring($base.Length) -notmatch '^[\\/]\.git([\\/]|$)' } |
+            Where-Object { $IncludeGit -or $_.FullName.Substring($base.Length) -notmatch '^[\\/]\.git([\\/]|$)' } |
             ForEach-Object { '{0}  {1}' -f ($_.FullName.Substring($base.Length + 1) -replace '\\', '/'), (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash } |
             Sort-Object)
     }
@@ -255,23 +259,129 @@ Describe "Resolve-ReleaseIdentity -FromHead — el release sale de HEAD, con bui
     }
 }
 
-Describe "Export-GitSubtreeTar — el árbol del commit tal como está versionado" {
+Describe "Export-GitHeadPack — el commit HEAD, para clonarlo en Linux sin tocar el repositorio (#221)" {
+    # Lo que se lleva a Linux: un pack con el commit HEAD (su árbol entero, sin la historia) y la
+    # lista de refs (HEAD, su rama y los tags que apuntan a HEAD). El clon superficial se arma allá,
+    # con el git de Linux. Aquí solo se lee el repositorio.
 
-    It "con core.autocrlf=true, un .sh sale con LF (git archive no convierte a CRLF)" {
-        $repo = New-TempDir 'd189-crlf'
-        $out = Join-Path ([IO.Path]::GetTempPath()) "d189-crlf-$([guid]::NewGuid().ToString('N').Substring(0,8)).tar"
-        $x = New-TempDir 'd189-crlfx'
+    BeforeAll {
+        # Objetos de un pack: lo indexa fuera de cualquier repositorio y lo lista.
+        function Get-PackObjectIds([string]$Pack) {
+            $idx = [IO.Path]::ChangeExtension($Pack, '.idx')
+            & git index-pack -o $idx $Pack 2>&1 | Out-Null
+            @(& git verify-pack -v $idx | ForEach-Object { if ("$_" -match '^([0-9a-f]{40,64}) ') { $Matches[1] } })
+        }
+        function Get-Refs([string]$File) { @([IO.File]::ReadAllLines($File) | Where-Object { $_ }) }
+    }
+
+    BeforeEach {
+        # Un monorepo: el componente en code/api, otro componente al lado, dos commits y un tag.
+        $script:repo = New-TempDir 'i221-src'
+        New-GitRepo $script:repo
+        New-Item -ItemType Directory -Path (Join-Path $script:repo 'code/api'), (Join-Path $script:repo 'code/db') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:repo 'README.md') 'root'
+        Set-Content -LiteralPath (Join-Path $script:repo 'code/db/schema.sql') 'select 1;'
+        Set-Content -LiteralPath (Join-Path $script:repo 'code/api/server.js') 'v1'
+        & git -C $script:repo add -A
+        & git -C $script:repo commit -q -m one
+        $script:parent = "$(& git -C $script:repo rev-parse HEAD)".Trim()
+        Set-Content -LiteralPath (Join-Path $script:repo 'code/api/server.js') 'v2'
+        & git -C $script:repo add -A
+        & git -C $script:repo commit -q -m two
+        & git -C $script:repo tag -a v2.0.0 -m 'release 2'
+        $script:sha = "$(& git -C $script:repo rev-parse HEAD)".Trim()
+        $script:branch = "$(& git -C $script:repo symbolic-ref HEAD)".Trim()
+        $script:api = Join-Path $script:repo 'code/api'
+        $script:base = Join-Path ([IO.Path]::GetTempPath()) "i221-pack-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+    }
+    AfterEach {
+        Remove-Item -Recurse -Force $script:repo -ErrorAction SilentlyContinue
+        Remove-Item -Force "$($script:base).pack", "$($script:base).idx", "$($script:base).refs" -ErrorAction SilentlyContinue
+    }
+
+    It "devuelve el sha completo de HEAD, la carpeta del componente y la rama" {
+        $r = Export-GitHeadPack -Path $script:api -OutPack "$($script:base).pack" -OutRefs "$($script:base).refs"
+        $r.Commit       | Should -Be $script:sha
+        $r.ComponentDir | Should -Be 'code/api'
+        $r.Branch       | Should -Be $script:branch
+        $r.Abbrev       | Should -Be "$(& git -C $script:repo rev-parse --short HEAD)".Trim().Length
+    }
+
+    It "Abbrev es el largo del sha corto del proyecto, también con core.abbrev" {
+        & git -C $script:repo config core.abbrev 12
+        (Export-GitHeadPack -Path $script:api -OutPack "$($script:base).pack" -OutRefs "$($script:base).refs").Abbrev | Should -Be 12
+    }
+
+    It "las refs: HEAD primero, su rama y los tags que apuntan a HEAD" {
+        Export-GitHeadPack -Path $script:api -OutPack "$($script:base).pack" -OutRefs "$($script:base).refs" | Out-Null
+        $refs = Get-Refs "$($script:base).refs"
+        $refs[0] | Should -Be "$($script:sha) HEAD"
+        $refs | Should -Contain "$($script:sha) $($script:branch)"
+        $tagObj = "$(& git -C $script:repo rev-parse refs/tags/v2.0.0)".Trim()
+        $refs | Should -Contain "$tagObj refs/tags/v2.0.0"
+        [IO.File]::ReadAllText("$($script:base).refs") | Should -Not -Match "`r"
+    }
+
+    It "el pack lleva el commit y su árbol entero (también lo de fuera del componente), sin la historia" {
+        Export-GitHeadPack -Path $script:api -OutPack "$($script:base).pack" -OutRefs "$($script:base).refs" | Out-Null
+        $ids = Get-PackObjectIds "$($script:base).pack"
+        $ids | Should -Contain $script:sha
+        $ids | Should -Contain "$(& git -C $script:repo rev-parse 'HEAD:code/db/schema.sql')".Trim()
+        $ids | Should -Contain "$(& git -C $script:repo rev-parse 'HEAD:code/api/server.js')".Trim()
+        $ids | Should -Contain "$(& git -C $script:repo rev-parse refs/tags/v2.0.0)".Trim()
+        $ids | Should -Not -Contain $script:parent
+        $ids | Should -Not -Contain "$(& git -C $script:repo rev-parse 'HEAD~1:code/api/server.js')".Trim()
+    }
+
+    It "lo que no está commiteado no viaja: ni un cambio sin commitear ni un archivo nuevo" {
+        Set-Content -LiteralPath (Join-Path $script:api 'server.js') 'uncommitted change'
+        Set-Content -LiteralPath (Join-Path $script:api 'untracked.txt') 'untracked file'
+        Export-GitHeadPack -Path $script:api -OutPack "$($script:base).pack" -OutRefs "$($script:base).refs" | Out-Null
+        $ids = Get-PackObjectIds "$($script:base).pack"
+        $ids | Should -Not -Contain "$(& git hash-object (Join-Path $script:api 'server.js'))".Trim()
+        $ids | Should -Not -Contain "$(& git hash-object (Join-Path $script:api 'untracked.txt'))".Trim()
+    }
+
+    It "solo lee el repositorio: la carpeta y su .git quedan idénticas (objetos, refs, config, índice)" {
+        Set-Content -LiteralPath (Join-Path $script:api 'server.js') 'uncommitted change'
+        Set-Content -LiteralPath (Join-Path $script:api 'untracked.txt') 'untracked file'
+        $before = Get-TreeFingerprint $script:repo -IncludeGit
+        $objects = & git -C $script:repo count-objects -v
+        $refsBefore = & git -C $script:repo for-each-ref
+        Export-GitHeadPack -Path $script:api -OutPack "$($script:base).pack" -OutRefs "$($script:base).refs" | Out-Null
+        $after = Get-TreeFingerprint $script:repo -IncludeGit
+        ($after -join "`n") | Should -Be ($before -join "`n")
+        (& git -C $script:repo count-objects -v) -join "`n" | Should -Be ($objects -join "`n")
+        (& git -C $script:repo for-each-ref) -join "`n" | Should -Be ($refsBefore -join "`n")
+    }
+
+    It "desde un worktree con HEAD separado: el commit de ese worktree, sin rama" {
+        $wt = Join-Path ([IO.Path]::GetTempPath()) "i221-wt-$([guid]::NewGuid().ToString('N').Substring(0,8))"
         try {
-            New-GitRepo $repo
-            & git -C $repo config core.autocrlf true
-            [IO.File]::WriteAllText((Join-Path $repo 'run.sh'), "#!/usr/bin/env bash`nset -euo pipefail`necho ok`n")
-            & git -C $repo add -A 2>$null
-            & git -C $repo commit -q -m init
-            Export-GitSubtreeTar -Path $repo -OutTar $out
-            Push-Location (Split-Path $out -Parent)
-            try { & tar -xf (Split-Path $out -Leaf) -C $x } finally { Pop-Location }
-            [IO.File]::ReadAllText((Join-Path $x 'run.sh')) | Should -Not -Match "`r"
-        } finally { Remove-Item -Recurse -Force $repo, $x, $out -ErrorAction SilentlyContinue }
+            & git -C $script:repo worktree add -q --detach $wt $script:parent 2>$null
+            (Get-Item -LiteralPath (Join-Path $wt '.git') -Force).PSIsContainer | Should -BeFalse
+            $before = Get-TreeFingerprint $script:repo -IncludeGit
+            $wtBefore = Get-TreeFingerprint $wt -IncludeGit
+            $r = Export-GitHeadPack -Path (Join-Path $wt 'code/api') -OutPack "$($script:base).pack" -OutRefs "$($script:base).refs"
+            $r.Commit       | Should -Be $script:parent
+            $r.ComponentDir | Should -Be 'code/api'
+            $r.Branch       | Should -BeNullOrEmpty
+            Get-Refs "$($script:base).refs" | Should -Be @("$($script:parent) HEAD")
+            Get-PackObjectIds "$($script:base).pack" | Should -Contain $script:parent
+            ((Get-TreeFingerprint $script:repo -IncludeGit) -join "`n") | Should -Be ($before -join "`n")
+            ((Get-TreeFingerprint $wt -IncludeGit) -join "`n") | Should -Be ($wtBefore -join "`n")
+        } finally {
+            & git -C $script:repo worktree remove --force $wt 2>$null
+            Remove-Item -Recurse -Force $wt -ErrorAction SilentlyContinue
+        }
+    }
+
+    It "sin repositorio git: falla con un mensaje claro" {
+        $noGit = New-TempDir 'i221-nogit'
+        try {
+            { Export-GitHeadPack -Path $noGit -OutPack "$($script:base).pack" -OutRefs "$($script:base).refs" } |
+                Should -Throw -ExpectedMessage '*repositorio git*'
+        } finally { Remove-Item -Recurse -Force $noGit -ErrorAction SilentlyContinue }
     }
 }
 
@@ -357,7 +467,10 @@ Describe "El plan dice dónde y desde qué commit compila" {
         $steps = Get-NodeApiBuildPlanSteps -Build $true -Commit 'abc1234' -Location 'WSL (Ubuntu)' -Entrypoint 'dist/main.js' -PackageManager $script:npm
         $all = $steps -join "`n"
         $all | Should -Match 'abc1234'
-        $all | Should -Match 'git archive'
+        # Un clon de git de HEAD, no una copia de los archivos (#221): el build puede llamar a git.
+        $all | Should -Match 'clon superficial'
+        $all | Should -Match 'con su \.git'
+        $all | Should -Not -Match 'git archive de HEAD'
         $all | Should -Match 'WSL \(Ubuntu\)'
         $all | Should -Match 'npm ci'
         $all | Should -Match 'npm run build'
@@ -370,6 +483,8 @@ Describe "El plan dice dónde y desde qué commit compila" {
     It "build:false: también dice el commit y dónde se instala" {
         $all = (Get-NodeApiBuildPlanSteps -Build $false -Commit 'abc1234' -Location 'WSL (Ubuntu)' -Entrypoint 'server.js' -PackageManager $script:npm) -join "`n"
         $all | Should -Match 'abc1234'
+        $all | Should -Match 'clon superficial'
+        $all | Should -Match 'sin su \.git'
         $all | Should -Match 'WSL \(Ubuntu\)'
         $all | Should -Match 'npm ci --omit=dev'
         $all | Should -Not -Match 'npm run build'
@@ -529,5 +644,232 @@ Describe "Invoke-NodeApiLinuxBuild — CRLF y ecosystem" -Skip:(-not $script:has
         $script:o = New-OutTarball
         Invoke-NodeApiLinuxBuild -PackageManager (Resolve-NodeApiPackageManager -ProjectRoot $script:p) -Mode build -Entrypoint 'dist/main.js' -OutTarball $script:o 6>$null
         Get-TarEntries $script:o | Should -Contain 'ecosystem.config.cjs'
+    }
+}
+
+Describe "Invoke-NodeApiLinuxBuild — un build que llama a git, en un componente de un monorepo (#221)" -Skip:(-not $script:hasLinuxBuilder) {
+    # El caso del issue: un script de empaquetado para una API sin compilación que exige el árbol
+    # limpio (git status --porcelain), copia el árbol commiteado con git archive HEAD -- . a dist/
+    # y registra git rev-parse --short HEAD. Con la copia por git archive no había .git y el build
+    # fallaba; en el clon superficial de HEAD tiene que funcionar como en la carpeta del proyecto.
+
+    BeforeAll {
+        # Un monorepo: la API en code/api, otro componente al lado; el build usa git.
+        function New-GitBuildMonorepo {
+            $root = New-TempDir 'i221-mono'
+            $api = Join-Path $root 'code/api'
+            New-Item -ItemType Directory -Path (Join-Path $api 'src'), (Join-Path $api 'scripts'), (Join-Path $root 'code/db') -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $root 'README.md') 'monorepo'
+            Set-Content -LiteralPath (Join-Path $root 'code/db/schema.sql') 'select 1;'
+            New-Item -ItemType Directory -Path (Join-Path $api 'vendor') -Force | Out-Null
+            New-VendorPackage -Dest (Join-Path $api 'vendor') -Name 'prod-dep' -Files @{}
+            Set-Content -LiteralPath (Join-Path $api 'package.json') (@(
+                '{'
+                '  "name": "demo-git-build", "version": "3.1.0",'
+                '  "scripts": { "build": "node scripts/build.js" },'
+                '  "dependencies": { "prod-dep": "file:vendor/prod-dep-1.0.0.tgz" }'
+                '}'
+            ) -join "`n")
+            Set-Content -LiteralPath (Join-Path $api '.gitignore') @('node_modules/', 'dist/')
+            Set-Content -LiteralPath (Join-Path $api 'src/app.js') 'module.exports = "committed";'
+            [IO.File]::WriteAllText((Join-Path $api 'scripts/build.js'), @'
+const { execSync } = require("child_process");
+const fs = require("fs");
+const git = (args) => execSync("git " + args, { encoding: "utf8" }).trim();
+const dirty = git("status --porcelain") + git("status --porcelain --untracked-files=no -- .");
+if (dirty) { console.error("dirty work tree:\n" + dirty); process.exit(1); }
+fs.rmSync("dist", { recursive: true, force: true });
+fs.mkdirSync("dist/app", { recursive: true });
+execSync("git archive --format=tar HEAD -- . | tar -x -C dist/app");
+fs.writeFileSync("dist/commit.txt", git("rev-parse --short HEAD") + "\n" + git("rev-parse HEAD") + "\n");
+fs.writeFileSync("dist/branch.txt", git("rev-parse --abbrev-ref HEAD") + "\n");
+fs.writeFileSync("dist/describe.txt", git("describe --tags --always") + "\n");
+fs.writeFileSync("dist/main.js", "module.exports = 1;\n");
+console.log("packaged " + git("rev-parse --short HEAD"));
+'@.Replace("`r`n", "`n"))
+            Push-Location $api
+            try { & npm install --package-lock-only --ignore-scripts --no-audit --no-fund --offline 2>&1 | Out-Null }
+            finally { Pop-Location }
+            if (-not (Test-Path (Join-Path $api 'package-lock.json'))) { throw 'No se generó package-lock.json.' }
+            New-GitRepo $root
+            # Un repositorio grande abrevia el sha a más de 7 caracteres; el clon tiene que dar el mismo.
+            & git -C $root config core.abbrev 11
+            & git -C $root add -A 2>$null
+            & git -C $root commit -q -m one
+            Set-Content -LiteralPath (Join-Path $api 'src/app.js') 'module.exports = "committed v2";'
+            & git -C $root add -A 2>$null
+            & git -C $root commit -q -m two
+            & git -C $root tag -a v3.1.0 -m 'release 3.1.0'
+            return $root
+        }
+
+        # Lo que el build vería si leyera la carpeta: un cambio sin commitear y archivos nuevos.
+        function Add-UncommittedWork([string]$Api) {
+            Set-Content -LiteralPath (Join-Path $Api 'src/app.js') 'module.exports = "UNCOMMITTED";'
+            Set-Content -LiteralPath (Join-Path $Api 'untracked.txt') 'untracked file'
+            Set-Content -LiteralPath (Join-Path $Api 'src/untracked.js') 'untracked file'
+        }
+
+        # El estado del repositorio que el build no tiene que cambiar.
+        function Get-RepoState([string]$Root) {
+            [pscustomobject]@{
+                Files   = (Get-TreeFingerprint $Root -IncludeGit) -join "`n"
+                Objects = (& git -C $Root count-objects -v 2>$null) -join "`n"
+                Refs    = (& git -C $Root for-each-ref) -join "`n"
+                Status  = (& git -C $Root status --porcelain) -join "`n"
+                Config  = (Get-FileHash -LiteralPath (Join-Path "$(& git -C $Root rev-parse --path-format=absolute --git-common-dir)".Trim() 'config')).Hash
+            }
+        }
+
+        function Test-BuildDirGone([string]$Output) {
+            if ($Output -notmatch 'Build dir: (/\S+)') { throw "La salida no dice el directorio del build:`n$Output" }
+            $dir = $Matches[1]
+            if ($env:OS -eq 'Windows_NT') {
+                & wsl.exe -d (Get-ValidWSLDistro 6>$null) -- test -e $dir
+                return ($LASTEXITCODE -ne 0)
+            }
+            return (-not (Test-Path -LiteralPath $dir))
+        }
+    }
+
+    Context "desde la carpeta del componente, en una rama, con trabajo sin commitear" {
+        BeforeAll {
+            $script:mono = New-GitBuildMonorepo
+            $script:api = Join-Path $script:mono 'code/api'
+            Add-UncommittedWork $script:api
+            $script:short = "$(& git -C $script:mono rev-parse --short HEAD)".Trim()
+            $script:full = "$(& git -C $script:mono rev-parse HEAD)".Trim()
+            $script:branchName = "$(& git -C $script:mono rev-parse --abbrev-ref HEAD)".Trim()
+            $script:stateBefore = Get-RepoState $script:mono
+            $script:out = New-OutTarball
+            $script:buildOutput = Invoke-NodeApiLinuxBuild -PackageManager (Resolve-NodeApiPackageManager -ProjectRoot $script:api) -Mode build `
+                -Entrypoint 'dist/main.js' -OutTarball $script:out 6>&1 | Out-String
+            $script:stateAfter = Get-RepoState $script:mono
+            $script:entries = Get-TarEntries $script:out
+        }
+        AfterAll {
+            Remove-Item -Recurse -Force $script:mono -ErrorAction SilentlyContinue
+            Remove-Item -Force $script:out -ErrorAction SilentlyContinue
+        }
+
+        It "el build corre: git status limpio, git archive y git rev-parse funcionan" {
+            $script:buildOutput | Should -Match "packaged $($script:short)"
+            $script:entries | Should -Contain 'dist/main.js'
+        }
+
+        It "git rev-parse HEAD en el build es el HEAD del proyecto (el sha real)" {
+            Get-TarFileText $script:out 'dist/commit.txt' | Should -Be "$($script:short)`n$($script:full)`n"
+        }
+
+        It "la rama y los tags de HEAD: rev-parse --abbrev-ref y git describe como en el proyecto" {
+            Get-TarFileText $script:out 'dist/branch.txt' | Should -Be "$($script:branchName)`n"
+            Get-TarFileText $script:out 'dist/describe.txt' | Should -Be "v3.1.0`n"
+        }
+
+        It "git archive HEAD -- . en el componente da el componente, con el contenido commiteado" {
+            Get-TarFileText $script:out 'dist/app/src/app.js' | Should -Match 'committed v2'
+            $script:entries | Should -Contain 'dist/app/package.json'
+            ($script:entries | Where-Object { $_ -match 'schema\.sql|README\.md' }) | Should -BeNullOrEmpty
+        }
+
+        It "lo que no está commiteado no llega al artefacto" {
+            ($script:entries | Where-Object { $_ -match 'untracked' }) | Should -BeNullOrEmpty
+            Get-TarFileText $script:out 'dist/app/src/app.js' | Should -Not -Match 'UNCOMMITTED'
+        }
+
+        It "el .git del clon no viaja en el artefacto" {
+            ($script:entries | Where-Object { $_ -match '(^|/)\.git(/|$)' }) | Should -BeNullOrEmpty
+        }
+
+        It "la carpeta del proyecto y su .git quedan idénticos: archivos, objetos, refs, estado, config" {
+            $script:stateAfter.Files   | Should -Be $script:stateBefore.Files
+            $script:stateAfter.Objects | Should -Be $script:stateBefore.Objects
+            $script:stateAfter.Refs    | Should -Be $script:stateBefore.Refs
+            $script:stateAfter.Status  | Should -Be $script:stateBefore.Status
+            $script:stateAfter.Config  | Should -Be $script:stateBefore.Config
+        }
+
+        It "el directorio temporal del build se borra al terminar" {
+            Test-BuildDirGone $script:buildOutput | Should -BeTrue
+        }
+    }
+
+    Context "desde un worktree con HEAD separado" {
+        BeforeAll {
+            $script:mono = New-GitBuildMonorepo
+            $script:wt = Join-Path ([IO.Path]::GetTempPath()) "i221-wt-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+            & git -C $script:mono worktree add -q --detach $script:wt 'HEAD~1' 2>$null
+            $script:full = "$(& git -C $script:wt rev-parse HEAD)".Trim()
+            $script:short = "$(& git -C $script:wt rev-parse --short HEAD)".Trim()
+            $script:stateBefore = Get-RepoState $script:mono
+            $script:wtBefore = Get-RepoState $script:wt
+            $script:out = New-OutTarball
+            $script:buildOutput = Invoke-NodeApiLinuxBuild -PackageManager (Resolve-NodeApiPackageManager -ProjectRoot (Join-Path $script:wt 'code/api')) -Mode build `
+                -Entrypoint 'dist/main.js' -OutTarball $script:out 6>&1 | Out-String
+        }
+        AfterAll {
+            & git -C $script:mono worktree remove --force $script:wt 2>$null
+            Remove-Item -Recurse -Force $script:wt, $script:mono -ErrorAction SilentlyContinue
+            Remove-Item -Force $script:out -ErrorAction SilentlyContinue
+        }
+
+        It "compila el commit del worktree, con HEAD separado como en el proyecto" {
+            Get-TarFileText $script:out 'dist/commit.txt' | Should -Be "$($script:short)`n$($script:full)`n"
+            Get-TarFileText $script:out 'dist/branch.txt' | Should -Be "HEAD`n"
+            Get-TarFileText $script:out 'dist/app/src/app.js' | Should -Match '"committed"'
+        }
+
+        It "sin tags en ese commit, git describe --always da el sha (el clon no tiene la historia)" {
+            Get-TarFileText $script:out 'dist/describe.txt' | Should -Be "$($script:short)`n"
+        }
+
+        It "ni el worktree ni el repositorio principal cambian" {
+            $now = Get-RepoState $script:mono
+            $wtNow = Get-RepoState $script:wt
+            foreach ($k in 'Files', 'Objects', 'Refs', 'Status', 'Config') {
+                $now.$k   | Should -Be $script:stateBefore.$k
+                $wtNow.$k | Should -Be $script:wtBefore.$k
+            }
+        }
+
+        It "el directorio temporal del build se borra al terminar" {
+            Test-BuildDirGone $script:buildOutput | Should -BeTrue
+        }
+    }
+
+    Context "build:false en la raíz del repositorio" {
+        It "empaqueta el fuente de HEAD sin el .git del clon" {
+            $p = New-BuildFixture
+            $o = New-OutTarball
+            try {
+                Invoke-NodeApiLinuxBuild -PackageManager (Resolve-NodeApiPackageManager -ProjectRoot $p) -Mode source -Entrypoint 'build.js' -OutTarball $o 6>$null
+                $e = Get-TarEntries $o
+                $e | Should -Contain 'build.js'
+                ($e | Where-Object { $_ -match '(^|/)\.git(/|$)' }) | Should -BeNullOrEmpty
+            } finally {
+                Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue
+                Remove-Item -Force $o -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    Context "si el build falla" {
+        It "el directorio temporal se borra igual y no queda tarball" {
+            $mono = New-GitBuildMonorepo
+            $o = New-OutTarball
+            try {
+                $err = $null
+                try {
+                    Invoke-NodeApiLinuxBuild -PackageManager (Resolve-NodeApiPackageManager -ProjectRoot (Join-Path $mono 'code/api')) -Mode build -Entrypoint 'dist/other.js' `
+                        -OutTarball $o -InformationVariable iv 6>$null
+                } catch { $err = $_.Exception.Message }
+                $err | Should -Match "entrypoint 'dist/other.js'"
+                Test-Path $o | Should -BeFalse
+                Test-BuildDirGone ($iv | Out-String) | Should -BeTrue
+            } finally {
+                Remove-Item -Recurse -Force $mono -ErrorAction SilentlyContinue
+                Remove-Item -Force $o -ErrorAction SilentlyContinue
+            }
+        }
     }
 }

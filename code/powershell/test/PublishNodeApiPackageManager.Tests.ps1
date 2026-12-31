@@ -196,7 +196,7 @@ Describe "El plan con pnpm: el commit, el árbol, la versión, el archivo y los 
     It "build:true con pnpm: los comandos exactos, en la carpeta del componente" {
         $all = (Get-NodeApiBuildPlanSteps -Build $true -Commit 'abc1234' -Location 'WSL (Ubuntu)' -Entrypoint 'dist/main.js' -PackageManager $script:pnpm) -join "`n"
         $all | Should -Match 'abc1234'
-        $all | Should -Match 'git archive de HEAD'
+        $all | Should -Match 'clon superficial'
         $all | Should -Match 'repositorio entero'
         $all | Should -Match ([regex]::Escape('npm install --prefix <tmp>/pm pnpm@10.34.10'))
         $all | Should -Match ([regex]::Escape('pnpm install --frozen-lockfile'))

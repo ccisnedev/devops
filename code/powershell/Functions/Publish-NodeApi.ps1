@@ -6,9 +6,10 @@ Despliega una API Node.js/TypeScript a un servidor Linux remoto vía SSH.
 El cmdlet `Publish-NodeApi` gestiona el ciclo completo de despliegue de APIs TypeScript:
 - Lee `name` y `version` de `package.json` (single source of truth).
 - Lee la configuración de despliegue de `publish.yaml`.
-- Arma el artefacto desde el commit HEAD, nunca en la carpeta del proyecto (ADR 0031): copia el
-  commit (git archive) a un directorio temporal de Linux -en Windows, dentro de WSL, en su sistema
-  de archivos y no en /mnt/c- y ahí corre npm ci + npm run build + npm ci --omit=dev
+- Arma el artefacto desde el commit HEAD, nunca en la carpeta del proyecto (ADR 0031): hace un
+  clon superficial de git del commit, con su .git (un build que llama a git funciona, issue #221),
+  en un directorio temporal de Linux -en Windows, dentro de WSL, en su sistema de archivos y no en
+  /mnt/c- y ahí, en la carpeta del componente, corre npm ci + npm run build + npm ci --omit=dev
   (build:true) o npm ci --omit=dev (build:false). El node_modules, el dist y los archivos
   generados de la carpeta del proyecto no se tocan, y los módulos nativos (*.node) salen
   compilados para Linux. Antes de subir verifica que exista el entrypoint. Solo lo versionado
@@ -17,7 +18,7 @@ El cmdlet `Publish-NodeApi` gestiona el ciclo completo de despliegue de APIs Typ
 - El gestor de paquetes lo decide el campo packageManager del package.json más cercano que lo
   tenga, desde la carpeta del componente hasta la raíz del repositorio (ADR 0034); no hay clave
   en publish.yaml. Sin el campo, o con npm@..., npm como arriba. Con pnpm@X.Y.Z (pnpm 10 o
-  posterior, versión exacta): archiva el repositorio entero en HEAD (la raíz del workspace, con
+  posterior, versión exacta): usa el repositorio entero en HEAD (la raíz del workspace, con
   el lockfile, pnpm-workspace.yaml y los parches, puede estar arriba del componente), instala esa
   versión con npm install --prefix <tmp>/pm, y en la carpeta del componente corre
   pnpm install --frozen-lockfile (los dos modos), pnpm run build (build:true) y
@@ -457,7 +458,7 @@ function Publish-NodeApi {
                 if ($packageManager.Error) { throw "Publish-NodeApi no despliega: $($packageManager.Error)" }
 
                 # ─── Identidad de release: v{version}+{shortSha} (ADR 0003, ADR 0031) ───
-                # build:true y build:false arman el artefacto desde HEAD (git archive), así que
+                # build:true y build:false arman el artefacto desde HEAD (un clon del commit), así que
                 # los dos exigen el árbol limpio, salvo -AllowDirty (despliega HEAD, marca -dirty).
                 # El guard cubre lo que se archiva: el componente con npm, el repositorio entero con
                 # pnpm (un lockfile o un parche sin commitear no irían en el release).
@@ -629,8 +630,8 @@ function Publish-NodeApi {
                 }
 
                 # ─── 5. Preparar artefactos (ADR 0031, ADR 0034) ───────
-                # build:true y build:false arman el artefacto igual: git archive de HEAD,
-                # desempaquetado en un directorio temporal de Linux (WSL en Windows, ext4 y no
+                # build:true y build:false arman el artefacto igual: un clon superficial de HEAD,
+                # con su .git, en un directorio temporal de Linux (WSL en Windows, ext4 y no
                 # /mnt/c), y ahí npm ci / npm run build / npm ci --omit=dev, o con pnpm
                 # pnpm install --frozen-lockfile / pnpm run build / pnpm deploy --prod. La carpeta del
                 # proyecto solo se lee: su node_modules y su dist no se tocan (issue #189), y los
@@ -927,7 +928,7 @@ function Publish-NodeApi {
                 Write-Host "  Release:    $release" -ForegroundColor White
                 Write-Host "  Runtime:    $(if ($runtime.Build) { 'build (TypeScript)' } else { 'no-build (source)' }) → $entrypoint" -ForegroundColor White
                 if (-not $source.InGitRepo) {
-                    Write-Host "  BLOQUEANTE: $cwd no es un repositorio git con commits: -Apply arma el artefacto desde HEAD (git archive) y no procederá" -ForegroundColor Red
+                    Write-Host "  BLOQUEANTE: $cwd no es un repositorio git con commits: -Apply arma el artefacto desde un clon de HEAD y no procederá" -ForegroundColor Red
                 } elseif (-not $packageManager.Error) {
                     Write-Host "  Origen:     $(Get-NodeApiOriginText -Commit $source.Commit -Location $buildLocation -PackageManager $packageManager)" -ForegroundColor White
                 }

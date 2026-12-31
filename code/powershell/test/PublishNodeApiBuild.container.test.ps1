@@ -48,17 +48,18 @@ En Windows el build corre en WSL, como en un despliegue real. Opt-in, como los d
 Requiere: docker, ssh, scp, ssh-keygen, git y npm en Windows (para el lockfile), y WSL con node,
 npm, python3, make y un compilador de C (node-gyp). npm ci descarga typescript del registro, y la
 parte de pnpm descarga pnpm y dos paquetes. Usa el puerto host 22189, el contenedor
-d189-nodeapi-build y, en WSL, el puerto 48191 para el registro local.
+d189-nodeapi-build (-SshHostPort y -ContainerName los cambian) y, en WSL, el puerto 48191 para el
+registro local.
 
 ssh y scp usan un known_hosts propio de la prueba (funciones ssh y scp en el ámbito del módulo,
 como en PublishStaticWebPrune.container.test.ps1): ~/.ssh no se toca. Las mismas funciones cuentan
 las conexiones, para probar que -Apply se niega antes de conectarse o subir.
 #>
 [CmdletBinding()]
-param([int]$SshHostPort = 22189)
+param([int]$SshHostPort = 22189, [string]$ContainerName = 'd189-nodeapi-build')
 
 $ErrorActionPreference = 'Stop'
-$CONTAINER = 'd189-nodeapi-build'
+$CONTAINER = $ContainerName
 $IMG = 'node:22-bookworm-slim'
 $APP = 'demots'
 $PORT = 3189
@@ -178,7 +179,7 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP /opt/app/$WSAPP
     Set-Content (Join-Path $project 'package.json') (@(
         '{'
         "  `"name`": `"$APP`", `"version`": `"2.0.0`","
-        '  "scripts": { "build": "tsc -p tsconfig.json" },'
+        '  "scripts": { "build": "tsc -p tsconfig.json && git rev-parse --short HEAD > dist/COMMIT" },'
         '  "dependencies": { "native-hello": "file:vendor/native-hello-1.0.0.tgz" },'
         '  "devDependencies": { "typescript": "~5.9.0" }'
         '}'
@@ -250,7 +251,7 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP /opt/app/$WSAPP
         $plan = (Publish-NodeApi -Plan 6>&1 | Out-String)
         Check ($plan -match "Origen:\s+commit $sha \(HEAD\), se arma en WSL \(") 'el plan dice el commit y que se arma en WSL'
         Check ($plan -match 'no en /mnt/c') 'y que no es en /mnt/c'
-        Check ($plan -match "Copiar el commit $sha \(git archive de HEAD\).*la carpeta del proyecto no se toca") 'el primer paso copia el commit'
+        Check ($plan -match "Copiar el commit $sha como un clon superficial de git del repositorio entero \(solo ese commit, con su \.git.*\) a WSL \(.*la carpeta del proyecto no se toca") 'el primer paso copia el commit, como un clon con su .git'
         Check ($plan -match 'npm ci \(con devDependencies\) \+ npm run build, y npm ci --omit=dev') 'los pasos de npm'
         Check ($plan -match 'Verificar que exista dist/main\.js; empaquetar dist/') 'el chequeo antes de subir'
         Check ($plan -match 'Node:\s+v22\.\d+\.\d+ en WSL \([^)]+\) \(build\), v22\.\d+\.\d+ en el servidor contenedor: mismo major') 'el plan muestra node del build y del servidor, mismo major'
@@ -281,6 +282,7 @@ install -d -o deploy -g deploy -m 755 /opt/app /opt/app/$APP /opt/app/$WSAPP
         Check (-not ($files -contains 'src') -and -not ($files -contains 'tsconfig.json')) 'y no el fuente'
         Check ((Invoke-InContainer "test -d /opt/app/$APP/releases/$r1/node_modules/typescript && echo si || echo no") -eq 'no') 'sin devDependencies'
         Check ((Invoke-InContainer "grep -c STALE /opt/app/$APP/releases/$r1/dist/main.js || true") -eq '0') 'el dist del release es el compilado, no el local'
+        Check ((Invoke-InContainer "cat /opt/app/$APP/releases/$r1/dist/COMMIT") -eq $sha) 'el build llamó a git en el clon de HEAD: git rev-parse da el commit del proyecto (#221)'
         $after = Get-TreeFingerprint $project
         Check (($after -join "`n") -eq ($before -join "`n")) 'la carpeta del proyecto quedó idéntica (node_modules, dist, generados)'
         Check ([IO.File]::ReadAllBytes($localNode)[0] -eq 0x4d) 'el .node local sigue siendo el de Windows'

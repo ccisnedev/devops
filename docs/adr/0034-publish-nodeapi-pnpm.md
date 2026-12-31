@@ -5,6 +5,12 @@
 **Relacionada con:** ADR 0031 (el artefacto se arma en una copia temporal del commit, en Linux; este
 ADR cambia dos pasos de ese camino), ADR 0003, issue #191.
 
+> **Nota (2026-12-31, issue #221).** Desde la enmienda de la ADR 0031, la copia temporal es un clon
+> superficial de HEAD, con su `.git`, y lleva siempre el repositorio entero, con npm y con pnpm. Lo
+> que aquí se dice de qué se archiva (§3) vale para qué cubre el guard de árbol limpio: con pnpm, el
+> repositorio entero; con npm, el componente. Los comandos siguen corriendo en la carpeta del
+> componente, ahora dentro del clon.
+
 ## Contexto
 
 `Publish-NodeApi` solo conocía npm: `npm ci` para compilar y `npm ci --omit=dev` para el paquete.

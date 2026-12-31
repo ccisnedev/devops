@@ -355,7 +355,7 @@ Describe "Test-EnvFileBashSourced — cuándo el env file pasa por bash" {
 }
 
 Describe "Test-EnvFileBashSourced — el ecosystem que cuenta es el del commit" -Skip:(-not (Get-Command git -ErrorAction SilentlyContinue)) {
-    # El paquete se arma con git archive de HEAD (Build-NodeApiPackage.sh): un ecosystem sin
+    # El paquete se arma en un clon de HEAD (Build-NodeApiPackage.sh): un ecosystem sin
     # commitear no viaja, y uno commiteado viaja aunque se haya borrado de la carpeta.
 
     BeforeAll {
