@@ -53,7 +53,7 @@
 # entrypoint, 8 the temp dir is not on a Linux filesystem, 9 node missing, 10 npm ci,
 # 11 npm run build / pnpm run build, 12 npm ci --omit=dev, 13 installing pnpm,
 # 14 pnpm install --frozen-lockfile, 15 pnpm deploy, 16 git missing, 17 the clone of the commit
-# failed.
+# (or, with build:false, the archive of the component from it) failed.
 set -euo pipefail
 
 SRC_PACK="${1:?missing SRC_PACK}"
@@ -97,41 +97,61 @@ clone_commit() {
   head_sha="$(awk '$2 == "HEAD" { print $1; exit }' "$SRC_REFS")"
   [ -n "$head_sha" ] || fail 17 "the refs file '$SRC_REFS' has no HEAD."
 
-  # HEAD is set below; the initial branch name only avoids git's hint about it.
+  # HEAD is set below; the initial branch name only avoids git's hint about it. A sha256 repo
+  # needs git 2.29 or later here.
   if [ "${#head_sha}" -eq 64 ]; then
-    git -c init.defaultBranch=build init -q --object-format=sha256 "$SRC_DIR"
+    git -c init.defaultBranch=build init -q --object-format=sha256 "$SRC_DIR" ||
+      fail 17 "git init --object-format=sha256 failed: the repo uses sha256, which needs git 2.29 or later ($(git --version))."
   else
-    git -c init.defaultBranch=build init -q "$SRC_DIR"
+    git -c init.defaultBranch=build init -q "$SRC_DIR" || fail 17 "git init of the clone failed."
   fi
   cd "$SRC_DIR"
-  # The checkout writes the files as committed: no CRLF from a global core.autocrlf (with
-  # .gitattributes still applying, eol=crlf included), and later git status agrees with it.
-  git config core.autocrlf false
-  if [[ "$ABBREV" =~ ^[0-9]+$ ]] && [ "$ABBREV" -ge 4 ]; then git config core.abbrev "$ABBREV"; fi
+  # The checkout writes the files as committed: no CRLF from a global core.autocrlf or core.eol
+  # (with .gitattributes still applying, eol=crlf included), and later git status agrees with it.
+  git config core.autocrlf false && git config core.eol lf || fail 17 "git config of the clone failed."
+  if [[ "$ABBREV" =~ ^[0-9]+$ ]] && [ "$ABBREV" -ge 4 ]; then
+    git config core.abbrev "$ABBREV" || fail 17 "git config core.abbrev $ABBREV failed."
+  fi
   git index-pack --stdin < "$SRC_PACK" >/dev/null || fail 17 "could not read the pack of HEAD ($SRC_PACK)."
 
   while read -r sha ref; do
     case "$ref" in
       HEAD|"") ;;
-      refs/heads/*) branch="$ref"; git update-ref "$ref" "$sha" ;;
-      refs/tags/*) git update-ref "$ref" "$sha" ;;
+      refs/heads/*) branch="$ref"; git update-ref "$ref" "$sha" || fail 17 "could not create the ref $ref ($sha) in the clone." ;;
+      refs/tags/*) git update-ref "$ref" "$sha" || fail 17 "could not create the ref $ref ($sha) in the clone." ;;
     esac
   done < "$SRC_REFS"
   if [ -n "$branch" ]; then
-    git symbolic-ref HEAD "$branch"
+    git symbolic-ref HEAD "$branch" || fail 17 "could not point HEAD at $branch in the clone."
   else
-    git update-ref --no-deref HEAD "$head_sha"
+    git update-ref --no-deref HEAD "$head_sha" || fail 17 "could not set a detached HEAD at $head_sha in the clone."
   fi
   # Only this commit is here: git sees its parents as cut off (a shallow clone), not as missing.
   commit="$(git cat-file commit "$head_sha")" || fail 17 "the pack does not hold the commit $head_sha."
   if grep -q '^parent ' <<<"${commit%%"$nl$nl"*}"; then
-    echo "$head_sha" >> "$(git rev-parse --git-path shallow)"
+    echo "$head_sha" >> "$(git rev-parse --git-path shallow)" || fail 17 "could not write .git/shallow in the clone."
   fi
 
   # Git LFS files stay as their pointers: the LFS objects are not in the pack.
   GIT_LFS_SKIP_SMUDGE=1 git reset -q --hard "$head_sha" || fail 17 "the checkout of $head_sha failed."
   [ "$(git rev-parse HEAD)" = "$head_sha" ] || fail 17 "the clone is not at $head_sha."
   echo "Clone of $(git rev-parse --short HEAD) (shallow, with .git)${branch:+ on ${branch#refs/heads/}}"
+}
+
+# A git that called this script (a hook, git rebase --exec) leaves GIT_DIR, GIT_WORK_TREE,
+# GIT_INDEX_FILE and the like in the environment: git here, and the build's own git commands,
+# would then act on that repository instead of the clone. They are all dropped, together with
+# the configuration passed down by git -c.
+isolate_git_env() {
+  local v
+  # shellcheck disable=SC2046
+  unset $(git rev-parse --local-env-vars 2>/dev/null) \
+    GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    GIT_COMMON_DIR GIT_NAMESPACE GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_IMPLICIT_WORK_TREE GIT_PREFIX \
+    GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE
+  for v in $(compgen -e); do
+    case "$v" in GIT_CONFIG_KEY_*|GIT_CONFIG_VALUE_*) unset "$v" ;; esac
+  done
 }
 
 prepare_tree() {
@@ -143,6 +163,7 @@ prepare_tree() {
   command -v git >/dev/null 2>&1 ||
     fail 16 "git is not installed in the build environment: the build runs in a git clone of HEAD." \
             "      Install git there (on Ubuntu or Debian: sudo apt-get install git)."
+  isolate_git_env
   clone_commit
   [ -d "$APP_DIR" ] || fail 2 "the component folder '$COMPONENT' has no versioned files in the commit."
 
@@ -222,14 +243,30 @@ install_and_build() {
 }
 
 # ── 3. package_release ───────────────────────────────────────────────────────
-# build:false ships the source as git archive gives it, as before the clone (#221): files marked
-# export-ignore stay out, export-subst is applied, and the clone's .git is not there. What the
-# install left untracked in the component folder (node_modules, generated files) is moved in next
-# to it.
+# build:false ships the source as git archive gave it before the clone (#221), and the clone's
+# .git is not there. The archive is the same one as before for each package manager:
+#   npm   the component's tree (git archive HEAD:<component>): its own .gitattributes apply, the
+#         ones above it do not, and export-subst is not expanded (a tree has no commit);
+#   pnpm  the whole repository (git archive HEAD), and from it the component folder: every
+#         .gitattributes applies, export-subst included.
+# Run from the clone's root: git archive HEAD -- . from the component folder skips eol=crlf.
+# What the install left untracked in the component folder (node_modules, generated files) is
+# moved in next to it. A tracked file that an install script changed ships as committed.
 stage_source() {
-  local stage="$BUILD_DIR/package" path
+  local stage="$BUILD_DIR/package" path depth
   mkdir "$stage"
-  git archive --format=tar HEAD -- . | tar -xf - -C "$stage"
+  if [ "$COMPONENT" = . ]; then
+    git -C "$SRC_DIR" archive --format=tar HEAD | tar -xf - -C "$stage" ||
+      fail 17 "git archive HEAD in the clone failed."
+  elif [ "$PM" = npm ]; then
+    git -C "$SRC_DIR" archive --format=tar "HEAD:$COMPONENT" | tar -xf - -C "$stage" ||
+      fail 17 "git archive HEAD:$COMPONENT in the clone failed."
+  else
+    depth=$(( $(tr -cd / <<<"$COMPONENT" | wc -c) + 1 ))
+    git -C "$SRC_DIR" archive --format=tar HEAD -- ":(literal)$COMPONENT" |
+      tar -xf - -C "$stage" --strip-components="$depth" ||
+      fail 17 "git archive HEAD -- $COMPONENT in the clone failed."
+  fi
   while IFS= read -r -d '' path; do
     path="${path%/}"
     mkdir -p "$stage/$(dirname "$path")"

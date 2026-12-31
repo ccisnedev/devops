@@ -272,6 +272,36 @@ Describe "Export-GitHeadPack — el commit HEAD, para clonarlo en Linux sin toca
             @(& git verify-pack -v $idx | ForEach-Object { if ("$_" -match '^([0-9a-f]{40,64}) ') { $Matches[1] } })
         }
         function Get-Refs([string]$File) { @([IO.File]::ReadAllLines($File) | Where-Object { $_ }) }
+
+        # Una carpeta en otro sistema de archivos que el temporal: otra unidad o WSL en Windows,
+        # /dev/shm en Linux. $null si no hay ninguna.
+        function Get-OtherFilesystemDir {
+            $id = [guid]::NewGuid().ToString('N').Substring(0, 8)
+            if ($env:OS -eq 'Windows_NT') {
+                $sys = [IO.Path]::GetPathRoot([IO.Path]::GetTempPath())
+                foreach ($d in [IO.DriveInfo]::GetDrives()) {
+                    if ($d.DriveType -ne 'Fixed' -or -not $d.IsReady -or $d.RootDirectory.FullName -eq $sys) { continue }
+                    $p = Join-Path $d.RootDirectory.FullName "i221-xfs-$id"
+                    try { New-Item -ItemType Directory -Path $p -ErrorAction Stop | Out-Null; return $p } catch { }
+                }
+                if ($script:hasWsl) {
+                    $p = "\\wsl.localhost\$script:wslDistro\tmp\i221-xfs-$id"
+                    try { New-Item -ItemType Directory -Path $p -ErrorAction Stop | Out-Null; return $p } catch { }
+                }
+                return $null
+            }
+            if ((Test-Path '/dev/shm') -and ("$(& stat -c %d /dev/shm)" -ne "$(& stat -c %d ([IO.Path]::GetTempPath()))")) {
+                $p = "/dev/shm/i221-xfs-$id"
+                New-Item -ItemType Directory -Path $p | Out-Null
+                return $p
+            }
+            return $null
+        }
+
+        $script:hasWsl = $false
+        if ($env:OS -eq 'Windows_NT' -and (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
+            try { $script:wslDistro = Get-ValidWSLDistro 6>$null; $script:hasWsl = [bool]$script:wslDistro } catch { }
+        }
     }
 
     BeforeEach {
@@ -353,6 +383,58 @@ Describe "Export-GitHeadPack — el commit HEAD, para clonarlo en Linux sin toca
         ($after -join "`n") | Should -Be ($before -join "`n")
         (& git -C $script:repo count-objects -v) -join "`n" | Should -Be ($objects -join "`n")
         (& git -C $script:repo for-each-ref) -join "`n" | Should -Be ($refsBefore -join "`n")
+    }
+
+    It "con .git/objects/pack de solo lectura: arma el pack igual, sin escribir en el .git" {
+        # pack-objects con un nombre de base escribe sus temporales en objects/pack del repositorio
+        # y después los mueve: falla si esa carpeta no se puede escribir, y deja basura si se corta.
+        $packDir = Join-Path $script:repo '.git/objects/pack'
+        New-Item -ItemType Directory -Path $packDir -Force | Out-Null
+        $before = Get-TreeFingerprint $script:repo -IncludeGit
+        $me = $null
+        if ($env:OS -eq 'Windows_NT') {
+            $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+            & icacls $packDir /deny "${me}:(WD,AD)" | Out-Null
+        } elseif ("$(& id -u)" -eq '0') {
+            Set-ItResult -Skipped -Because 'root escribe en una carpeta de solo lectura'
+            return
+        } else {
+            & chmod 0555 $packDir
+        }
+        try {
+            $r = Export-GitHeadPack -Path $script:api -OutPack "$($script:base).pack" -OutRefs "$($script:base).refs"
+        } finally {
+            if ($me) { & icacls $packDir /remove:d $me | Out-Null } else { & chmod 0755 $packDir }
+        }
+        $r.Commit | Should -Be $script:sha
+        Get-PackObjectIds "$($script:base).pack" | Should -Contain $script:sha
+        ((Get-TreeFingerprint $script:repo -IncludeGit) -join "`n") | Should -Be ($before -join "`n")
+    }
+
+    It "con la salida en otro sistema de archivos: el pack llega entero, y no quedan archivos de más ni en el .git ni allá" {
+        $other = Get-OtherFilesystemDir
+        if (-not $other) { Set-ItResult -Skipped -Because 'no hay otro sistema de archivos a mano'; return }
+        try {
+            $before = Get-TreeFingerprint $script:repo -IncludeGit
+            $base = Join-Path $other 'src'
+            Export-GitHeadPack -Path $script:api -OutPack "$base.pack" -OutRefs "$base.refs" | Out-Null
+            @(Get-ChildItem -LiteralPath $other -Force | ForEach-Object Name | Sort-Object) | Should -Be @('src.pack', 'src.refs')
+            Copy-Item -LiteralPath "$base.pack" -Destination "$($script:base).pack"
+            Get-PackObjectIds "$($script:base).pack" | Should -Contain $script:sha
+            ((Get-TreeFingerprint $script:repo -IncludeGit) -join "`n") | Should -Be ($before -join "`n")
+        } finally { Remove-Item -Recurse -Force -LiteralPath $other -ErrorAction SilentlyContinue }
+    }
+
+    It "deja en la carpeta de salida solo el pack y las refs, que se borran sin -Force" {
+        # Los .pack, .idx y .rev que crea git son de solo lectura: un Remove-Item sin -Force no los
+        # borra, y con -ErrorAction SilentlyContinue quedaban en el temporal en cada corrida.
+        $dir = New-TempDir 'i221-out'
+        try {
+            Export-GitHeadPack -Path $script:api -OutPack (Join-Path $dir 'src.pack') -OutRefs (Join-Path $dir 'src.refs') | Out-Null
+            @(Get-ChildItem -LiteralPath $dir -Force | ForEach-Object Name | Sort-Object) | Should -Be @('src.pack', 'src.refs')
+            Remove-Item -LiteralPath (Join-Path $dir 'src.pack'), (Join-Path $dir 'src.refs')
+            @(Get-ChildItem -LiteralPath $dir -Force).Count | Should -Be 0
+        } finally { Remove-Item -Recurse -Force -LiteralPath $dir -ErrorAction SilentlyContinue }
     }
 
     It "desde un worktree con HEAD separado: el commit de ese worktree, sin rama" {
@@ -655,9 +737,9 @@ Describe "Invoke-NodeApiLinuxBuild — un build que llama a git, en un component
 
     BeforeAll {
         # Un monorepo: la API en code/api, otro componente al lado; el build usa git.
-        function New-GitBuildMonorepo {
+        function New-GitBuildMonorepo([string]$Component = 'code/api', [hashtable]$ExtraFiles = @{}) {
             $root = New-TempDir 'i221-mono'
-            $api = Join-Path $root 'code/api'
+            $api = Join-Path $root $Component
             New-Item -ItemType Directory -Path (Join-Path $api 'src'), (Join-Path $api 'scripts'), (Join-Path $root 'code/db') -Force | Out-Null
             Set-Content -LiteralPath (Join-Path $root 'README.md') 'monorepo'
             Set-Content -LiteralPath (Join-Path $root 'code/db/schema.sql') 'select 1;'
@@ -691,6 +773,7 @@ console.log("packaged " + git("rev-parse --short HEAD"));
             try { & npm install --package-lock-only --ignore-scripts --no-audit --no-fund --offline 2>&1 | Out-Null }
             finally { Pop-Location }
             if (-not (Test-Path (Join-Path $api 'package-lock.json'))) { throw 'No se generó package-lock.json.' }
+            foreach ($rel in $ExtraFiles.Keys) { [IO.File]::WriteAllText((Join-Path $api $rel), $ExtraFiles[$rel]) }
             New-GitRepo $root
             # Un repositorio grande abrevia el sha a más de 7 caracteres; el clon tiene que dar el mismo.
             & git -C $root config core.abbrev 11
@@ -721,6 +804,11 @@ console.log("packaged " + git("rev-parse --short HEAD"));
             }
         }
 
+        # Lo que el armado deja en el temporal del equipo: el pack, las refs y el script se borran.
+        function Get-PsdevopsTemp {
+            @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'psdevops_*' -File -Force | ForEach-Object Name | Sort-Object)
+        }
+
         function Test-BuildDirGone([string]$Output) {
             if ($Output -notmatch 'Build dir: (/\S+)') { throw "La salida no dice el directorio del build:`n$Output" }
             $dir = $Matches[1]
@@ -742,8 +830,10 @@ console.log("packaged " + git("rev-parse --short HEAD"));
             $script:branchName = "$(& git -C $script:mono rev-parse --abbrev-ref HEAD)".Trim()
             $script:stateBefore = Get-RepoState $script:mono
             $script:out = New-OutTarball
+            $script:tempBefore = Get-PsdevopsTemp
             $script:buildOutput = Invoke-NodeApiLinuxBuild -PackageManager (Resolve-NodeApiPackageManager -ProjectRoot $script:api) -Mode build `
                 -Entrypoint 'dist/main.js' -OutTarball $script:out 6>&1 | Out-String
+            $script:tempAfter = Get-PsdevopsTemp
             $script:stateAfter = Get-RepoState $script:mono
             $script:entries = Get-TarEntries $script:out
         }
@@ -791,6 +881,48 @@ console.log("packaged " + git("rev-parse --short HEAD"));
 
         It "el directorio temporal del build se borra al terminar" {
             Test-BuildDirGone $script:buildOutput | Should -BeTrue
+        }
+
+        It "en el temporal del equipo no queda nada: ni el pack, ni las refs, ni el script" {
+            @($script:tempAfter | Where-Object { $script:tempBefore -notcontains $_ }) | Should -BeNullOrEmpty
+        }
+    }
+
+    Context "build:false en un componente con espacios, comillas y `$ en la ruta, y un archivo eol=crlf" {
+        # El paquete de build:false es el fuente como lo daba git archive del componente: con los
+        # fines de línea de .gitattributes (eol=crlf da CRLF). La ruta del componente llega intacta
+        # a Linux, sin que un shell la vuelva a interpretar.
+        BeforeAll {
+            $script:comp = "code/it's `$HOME api"
+            $script:mono = New-GitBuildMonorepo -Component $script:comp -ExtraFiles @{
+                '.gitattributes' = "*.cmd text eol=crlf`n"
+                'run.cmd'        = "@echo off`necho run`n"
+            }
+            $script:api = Join-Path $script:mono $script:comp
+            $script:stateBefore = Get-RepoState $script:mono
+            $script:out = New-OutTarball
+            $script:buildOutput = Invoke-NodeApiLinuxBuild -PackageManager (Resolve-NodeApiPackageManager -ProjectRoot $script:api) -Mode source `
+                -Entrypoint 'src/app.js' -OutTarball $script:out 6>&1 | Out-String
+            $script:entries = Get-TarEntries $script:out
+        }
+        AfterAll {
+            Remove-Item -Recurse -Force $script:mono -ErrorAction SilentlyContinue
+            Remove-Item -Force $script:out -ErrorAction SilentlyContinue
+        }
+
+        It "empaqueta el fuente del componente, con node_modules y sin el .git" {
+            Get-TarFileText $script:out 'src/app.js' | Should -Match 'committed v2'
+            $script:entries | Should -Contain 'node_modules/prod-dep/package.json'
+            ($script:entries | Where-Object { $_ -match '(^|/)\.git(/|$)|schema\.sql|README\.md' }) | Should -BeNullOrEmpty
+        }
+
+        It "un archivo eol=crlf sale con CRLF, como en el checkout y en git archive del componente" {
+            Get-TarFileText $script:out 'run.cmd' | Should -BeExactly "@echo off`r`necho run`r`n"
+        }
+
+        It "el repositorio queda idéntico" {
+            $now = Get-RepoState $script:mono
+            foreach ($k in 'Files', 'Objects', 'Refs', 'Status', 'Config') { $now.$k | Should -Be $script:stateBefore.$k }
         }
     }
 
@@ -859,6 +991,7 @@ console.log("packaged " + git("rev-parse --short HEAD"));
             $o = New-OutTarball
             try {
                 $err = $null
+                $tempBefore = Get-PsdevopsTemp
                 try {
                     Invoke-NodeApiLinuxBuild -PackageManager (Resolve-NodeApiPackageManager -ProjectRoot (Join-Path $mono 'code/api')) -Mode build -Entrypoint 'dist/other.js' `
                         -OutTarball $o -InformationVariable iv 6>$null
@@ -866,6 +999,7 @@ console.log("packaged " + git("rev-parse --short HEAD"));
                 $err | Should -Match "entrypoint 'dist/other.js'"
                 Test-Path $o | Should -BeFalse
                 Test-BuildDirGone ($iv | Out-String) | Should -BeTrue
+                @(Get-PsdevopsTemp | Where-Object { $tempBefore -notcontains $_ }) | Should -BeNullOrEmpty
             } finally {
                 Remove-Item -Recurse -Force $mono -ErrorAction SilentlyContinue
                 Remove-Item -Force $o -ErrorAction SilentlyContinue

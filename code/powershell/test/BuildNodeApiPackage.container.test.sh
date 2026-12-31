@@ -14,6 +14,9 @@
 #     artifact, the project folder and its .git are unchanged, and the temp dir is removed, also when
 #     the build fails;
 #   - no git in the build environment: a clear error (exit 16);
+#   - build:false keeps the line endings git archive gave (eol=crlf gives CRLF, a global
+#     core.eol=crlf is ignored); an inherited GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE/GIT_CONFIG_* does
+#     not reach the clone; a failing clone step exits 17 with an ERROR line;
 #   - npm (ADR 0034): the tarball's file list is the one from before pnpm support; PM and MODE are
 #     required and validated (exit 2);
 #   - pnpm (ADR 0034), in build and source modes: a workspace with a root lockfile and a patch, the
@@ -52,10 +55,9 @@ docker run --rm --name "$NAME" -v "$SCRIPTS_DIR:/scripts:ro" "$IMG" bash -euo pi
       if branch=$(git -C "$dir" symbolic-ref -q HEAD); then echo "$sha $branch"; fi
       git -C "$dir" for-each-ref --points-at "$sha" --format="%(objectname) %(refname)" refs/tags
     } > "$base.refs"
-    id=$({ git -C "$dir" rev-list --objects --no-walk "$sha" \
-             $(git -C "$dir" for-each-ref --points-at "$sha" --format="%(objectname)" refs/tags) | awk "{print \$1}"; } |
-         git -C "$dir" pack-objects -q "$base")
-    mv "$base-$id.pack" "$base.pack"; rm -f "$base-$id.idx"
+    git -C "$dir" rev-list --objects --no-object-names --no-walk "$sha" \
+        $(git -C "$dir" for-each-ref --points-at "$sha" --format="%(objectname)" refs/tags) |
+      git -C "$dir" pack-objects -q --stdout > "$base.pack"
     echo "$prefix"
   }
 
@@ -209,6 +211,9 @@ EOF
   cd code/api
   echo "{\"name\":\"git-build\",\"version\":\"3.1.0\",\"scripts\":{\"build\":\"node scripts/build.js\"},\"dependencies\":{\"is-number\":\"7.0.0\"}}" > package.json
   printf "node_modules/\ndist/\n" > .gitignore
+  printf "*.cmd text eol=crlf\n*.txt text\n" > .gitattributes
+  printf "@echo off\necho run\n" > run.cmd
+  printf "line one\nline two\n" > notes.txt
   echo "module.exports = \"committed\";" > src/app.js
   cat > scripts/build.js <<EOF
 const { execSync } = require("child_process");
@@ -261,6 +266,43 @@ $(git -C "$MONO" rev-parse HEAD)"                              # the real HEAD s
   test ! -e /tmp/sunpack/untracked.txt && test ! -e /tmp/sunpack/src/untracked.js
   test "$(repo_state "$MONO")" = "$before"
   echo "  #221 build:false in a monorepo component: PASS"
+
+  # build:false, byte for byte: eol=crlf gives CRLF (as the checkout and git archive HEAD:code/api
+  # did), and a global core.eol=crlf does not turn the other text files to CRLF.
+  git config --global core.eol crlf
+  out=$(bash /scripts/Build-NodeApiPackage.sh /tmp/mono.pack /tmp/mono.refs src/app.js /tmp/monoe.tar.gz source npm code/api 2>&1) || { git config --global --unset core.eol; echo "$out"; exit 1; }
+  git config --global --unset core.eol
+  rm -rf /tmp/eunpack && mkdir -p /tmp/eunpack && tar -xzf /tmp/monoe.tar.gz -C /tmp/eunpack
+  printf "@echo off\r\necho run\r\n" | cmp - /tmp/eunpack/run.cmd
+  printf "line one\nline two\n" | cmp - /tmp/eunpack/notes.txt
+  echo "  build:false line endings: eol=crlf gives CRLF, a global core.eol=crlf is ignored: PASS"
+
+  # A git environment inherited from a hook (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, git -c) does
+  # not reach the clone: the build works on the clone and the other repository stays as it was.
+  rm -rf /tmp/other && mkdir -p /tmp/other && cd /tmp/other
+  echo other > other.txt && git init -q && git add -A && git commit -qm other
+  cd "$MONO"
+  obefore=$(repo_state /tmp/other)
+  out=$(GIT_DIR=/tmp/other/.git GIT_WORK_TREE=/tmp/other GIT_INDEX_FILE=/tmp/other/.git/index \
+        GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=true \
+        bash /scripts/Build-NodeApiPackage.sh /tmp/mono.pack /tmp/mono.refs dist/main.js /tmp/monog.tar.gz build npm code/api "$abbrev" 2>&1) || { echo "$out"; exit 1; }
+  test "$(repo_state /tmp/other)" = "$obefore" || { echo "the inherited GIT_DIR repository changed"; exit 1; }
+  test ! -e /tmp/other/.git/shallow
+  rm -rf /tmp/gunpack && mkdir -p /tmp/gunpack && tar -xzf /tmp/monog.tar.gz -C /tmp/gunpack
+  test "$(sed -n 2p /tmp/gunpack/dist/commit.txt)" = "$(git -C "$MONO" rev-parse HEAD)"
+  printf "@echo off\r\necho run\r\n" | cmp - /tmp/gunpack/dist/app/run.cmd
+  echo "  inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE / GIT_CONFIG_*: the clone is used, the other repo unchanged: PASS"
+
+  # A step of the clone that fails says so (exit 17 and an ERROR line), with no tarball.
+  { cat /tmp/mono.refs; echo "1111111111111111111111111111111111111111 refs/tags/missing"; } > /tmp/bad.refs
+  set +e
+  msg=$(bash /scripts/Build-NodeApiPackage.sh /tmp/mono.pack /tmp/bad.refs dist/main.js /tmp/monob.tar.gz build npm code/api 2>&1)
+  rc=$?
+  set -e
+  test "$rc" -eq 17 || { echo "$msg"; exit 1; }
+  echo "$msg" | grep -q "^ERROR: could not create the ref refs/tags/missing" || { echo "$msg"; exit 1; }
+  test ! -e /tmp/monob.tar.gz
+  echo "  a failing clone step: exit 17 with an ERROR line: PASS"
 
   # A worktree on a detached HEAD: that commit, no branch, the main repo and the worktree unchanged.
   test "$(sed -n 1p /tmp/munpack/dist/commit.txt | wc -c)" -eq 12  # same short sha as the project (core.abbrev 11)
@@ -433,6 +475,8 @@ fs.mkdirSync("dist", { recursive: true });
 fs.copyFileSync("src/main.js", "dist/main.js");
 JS
   echo 'module.exports = { apps: [] };' > apps/api/ecosystem.config.cjs
+  printf '*.cmd text eol=crlf\n' > apps/api/.gitattributes
+  printf '@echo off\necho run\n' > apps/api/run.cmd
   printf 'dist/\nnode_modules/\n' > apps/api/.gitignore      # the package's own .gitignore lists dist
   echo 'node_modules/' > .gitignore
   "$HP" install --lockfile-only >/dev/null 2>&1
@@ -470,6 +514,9 @@ for mode in build source; do
   mv "$dir" "$dir-moved"
   got=$(cd "$dir-moved" && node "$entry")
   [ "$got" = "hello x patched-ok" ] || fail_with "the app printed '$got' ($mode)"
+  if [ "$mode" = source ]; then
+    printf '@echo off\r\necho run\r\n' | cmp - "$dir-moved/run.cmd" || fail_with "eol=crlf lost in the source package"
+  fi
   if [ "$mode" = build ]; then
     tar -tzf "$out" | grep -qx "dist/main.js" || fail_with "dist not shipped despite apps/api/.gitignore"
     tar -tzf "$out" | grep -qx "ecosystem.config.cjs" || fail_with "ecosystem not shipped"

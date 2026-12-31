@@ -9,7 +9,9 @@ ADR cambia dos pasos de ese camino), ADR 0003, issue #191.
 > superficial de HEAD, con su `.git`, y lleva siempre el repositorio entero, con npm y con pnpm. Lo
 > que aquí se dice de qué se archiva (§3) vale para qué cubre el guard de árbol limpio: con pnpm, el
 > repositorio entero; con npm, el componente. Los comandos siguen corriendo en la carpeta del
-> componente, ahora dentro del clon.
+> componente, ahora dentro del clon. El paquete de build:false sigue saliendo del mismo `git
+> archive` de antes, según el gestor (con pnpm, el del repositorio entero; con npm, el del árbol del
+> componente).
 
 ## Contexto
 

@@ -1251,6 +1251,84 @@ function Resolve-ReleaseIdentity {
 
 <#
 .SYNOPSIS
+Escribe en OutPack el pack de los objetos indicados, con git pack-objects --stdout, sin archivos
+temporales y sin pasar los bytes por texto.
+
+.DESCRIPTION
+La lista de objetos va por la entrada estándar y el pack sale por la salida estándar, copiado
+byte a byte con System.Diagnostics.Process: en PowerShell 5.1, redirigir la salida de un
+programa a un archivo la pasa por texto. En .NET Framework, la entrada estándar de Process usa
+la codificación de la consola, y con UTF-8 antepone un BOM que git toma como parte del primer
+objeto: mientras corre, la codificación de entrada de la consola es UTF-8 sin BOM.
+
+Si git falla, borra OutPack y lanza un error con el mensaje de git.
+#>
+function Write-GitPackToFile {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string[]]$Objects,
+        [Parameter(Mandatory = $true)][string]$OutPack,
+        [string]$Commit = 'HEAD'
+    )
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $psi.Arguments = 'pack-objects -q --stdout'
+    $psi.WorkingDirectory = (Resolve-Path -LiteralPath $Path).ProviderPath
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $noBom = New-Object System.Text.UTF8Encoding $false
+    $restore = $null
+    if ($psi.PSObject.Properties['StandardInputEncoding']) {
+        $psi.StandardInputEncoding = $noBom
+    } else {
+        try {
+            if ([Console]::InputEncoding.GetPreamble().Length -gt 0) {
+                $restore = [Console]::InputEncoding
+                [Console]::InputEncoding = $noBom
+            }
+        } catch { $restore = $null }
+    }
+
+    $code = -1
+    $stderr = ''
+    $out = [System.IO.File]::Create($OutPack)
+    $p = $null
+    try {
+        try { $p = [System.Diagnostics.Process]::Start($psi) }
+        finally { if ($restore) { try { [Console]::InputEncoding = $restore } catch { } } }
+        $copy = $p.StandardOutput.BaseStream.CopyToAsync($out)
+        $err = $p.StandardError.ReadToEndAsync()
+        $bytes = [System.Text.Encoding]::ASCII.GetBytes((($Objects -join "`n") + "`n"))
+        try {
+            $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+            $p.StandardInput.BaseStream.Flush()
+        } catch { }
+        try { $p.StandardInput.Close() } catch { }
+        $copy.Wait()
+        $p.WaitForExit()
+        $code = $p.ExitCode
+        $stderr = "$($err.Result)".Trim()
+    } catch {
+        $out.Dispose()
+        Remove-Item -LiteralPath $OutPack -Force -ErrorAction SilentlyContinue
+        throw
+    } finally {
+        $out.Dispose()
+        if ($p) { $p.Dispose() }
+    }
+    if ($code -ne 0 -or (Get-Item -LiteralPath $OutPack).Length -eq 0) {
+        Remove-Item -LiteralPath $OutPack -Force -ErrorAction SilentlyContinue
+        throw "git pack-objects falló al empaquetar HEAD ($Commit) de ${Path} (código $code): $stderr"
+    }
+}
+
+<#
+.SYNOPSIS
 Lo necesario para armar en Linux un clon superficial del commit HEAD, leyendo el repositorio
 sin escribir en él (ADR 0031, issue #221).
 
@@ -1325,14 +1403,14 @@ function Export-GitHeadPack {
         throw "git rev-list falló al listar los objetos de HEAD ($commit) en $Path."
     }
 
-    # pack-objects escribe <base>-<hash>.pack y .idx junto a OutPack, no en el repositorio.
-    $base = Join-Path (Split-Path -Parent ([System.IO.Path]::GetFullPath($OutPack))) "psdevops_pack_$([guid]::NewGuid().ToString('N').Substring(0, 8))"
-    $hash = "$($objects | & git -C $Path pack-objects -q $base)".Trim()
-    if ($LASTEXITCODE -ne 0 -or -not $hash -or -not (Test-Path -LiteralPath "$base-$hash.pack")) {
-        throw "git pack-objects falló al empaquetar HEAD ($commit) de $Path."
-    }
-    Move-Item -LiteralPath "$base-$hash.pack" -Destination $OutPack -Force
-    Remove-Item -LiteralPath "$base-$hash.idx" -ErrorAction SilentlyContinue
+    # pack-objects --stdout: el pack sale por la salida estándar y se copia byte a byte a OutPack.
+    # Con un nombre de base, pack-objects escribe sus temporales (tmp_pack_*, tmp_idx_*) en
+    # objects/pack del repositorio y después los mueve: falla si esa carpeta es de solo lectura o
+    # si OutPack está en otro sistema de archivos, y deja basura en el .git si se corta. Además
+    # deja .idx y .rev de solo lectura junto a OutPack. Con --stdout no hay archivos temporales.
+    # Process y no '>': en PowerShell 5.1 la salida de un programa redirigida a un archivo pasa por
+    # texto y el pack se corrompe.
+    Write-GitPackToFile -Path $Path -Objects $objects -OutPack $OutPack -Commit $commit
 
     return [pscustomobject]@{
         Commit       = $commit

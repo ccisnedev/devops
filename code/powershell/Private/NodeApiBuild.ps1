@@ -333,7 +333,9 @@ function Invoke-NodeApiLinuxBuild {
         if ($strategy -eq 'wsl') {
             $distro = Get-ValidWSLDistro
             $where = "WSL ($distro)"
-            $lines = @(& wsl.exe -d $distro -- bash (ConvertTo-WSLPath -winPath $scriptTmp -WSLDistro $distro) `
+            # -e: wsl.exe ejecuta bash con estos argumentos tal cual. Con --, los pasa por el shell de
+            # Linux, que expande $ y se rompe con una comilla en la ruta del componente.
+            $lines = @(& wsl.exe -d $distro -e bash (ConvertTo-WSLPath -winPath $scriptTmp -WSLDistro $distro) `
                     (ConvertTo-WSLPath -winPath $srcPack -WSLDistro $distro) `
                     (ConvertTo-WSLPath -winPath $srcRefs -WSLDistro $distro) $Entrypoint `
                     (ConvertTo-WSLPath -winPath $OutTarball -WSLDistro $distro) $Mode @pmArgs 2>&1 | & $show)
@@ -353,7 +355,8 @@ function Invoke-NodeApiLinuxBuild {
             throw "El armado del artefacto en $where terminó sin producir el tarball ($OutTarball)."
         }
     } finally {
-        Remove-Item -LiteralPath $srcPack, $srcRefs, $scriptTmp -ErrorAction SilentlyContinue
+        # -Force: un archivo de solo lectura no se borra sin él, y SilentlyContinue lo callaría.
+        Remove-Item -LiteralPath $srcPack, $srcRefs, $scriptTmp -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -412,7 +415,7 @@ function ConvertFrom-NodeVersionOutput {
 Versión de node del entorno de build, leída como la usa Build-NodeApiPackage.sh.
 
 .DESCRIPTION
-Corre el sondeo igual que el build (en Windows, wsl.exe -d <distro> -- bash <archivo>; en Linux,
+Corre el sondeo igual que el build (en Windows, wsl.exe -d <distro> -e bash <archivo>; en Linux,
 bash <archivo>), así que ve el mismo PATH. Devuelve lo de ConvertFrom-NodeVersionOutput, o $null.
 #>
 function Get-NodeApiBuildNodeVersion {
@@ -427,7 +430,7 @@ function Get-NodeApiBuildNodeVersion {
     try {
         $out = if ($Strategy -eq 'wsl') {
             if (-not $Distro) { return $null }
-            & wsl.exe -d $Distro -- bash (ConvertTo-WSLPath -winPath $probe -WSLDistro $Distro) 2>$null
+            & wsl.exe -d $Distro -e bash (ConvertTo-WSLPath -winPath $probe -WSLDistro $Distro) 2>$null
         } else {
             & bash $probe 2>$null
         }
