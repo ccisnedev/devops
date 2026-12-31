@@ -538,8 +538,10 @@ function Get-PgSchemaSeedScript {
     param([Parameter(Mandatory)][string]$Conn, [Parameter(Mandatory)][string[]]$Schemas)
 
     $only = ($Schemas | ForEach-Object { "--schema=$_" }) -join ' '
+    # Con --schema, pg_dump omite CREATE EXTENSION; --extension='*' las vuelve a incluir.
+    # Sin ellas, pgschema no valida un índice gin_trgm_ops ni una columna citext.
     return @(
-        "pg_dump '$Conn' --schema-only --no-owner --no-privileges --no-comments $only -f /tmp/seed.sql 2>/tmp/seed.err"
+        "pg_dump '$Conn' --schema-only --no-owner --no-privileges --no-comments $only --extension='*' -f /tmp/seed.sql 2>/tmp/seed.err"
         'dumped=$?'
         'psql -h 127.0.0.1 -U postgres -d postgres -X -q -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS plan WITH (FORCE)" -c "CREATE DATABASE plan" || exit 1'
         'if [ $dumped -ne 0 ]; then cat /tmp/seed.err; exit 3; fi'
