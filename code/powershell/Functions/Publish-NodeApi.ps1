@@ -14,6 +14,23 @@ El cmdlet `Publish-NodeApi` gestiona el ciclo completo de despliegue de APIs Typ
   compilados para Linux. Antes de subir verifica que exista el entrypoint. Solo lo versionado
   llega al build: un .npmrc gitignoreado no se usa (el plan avisa; el ~/.npmrc de WSL sí).
   macOS no sirve para armar.
+- El gestor de paquetes lo decide el campo packageManager del package.json más cercano que lo
+  tenga, desde la carpeta del componente hasta la raíz del repositorio (ADR 0034); no hay clave
+  en publish.yaml. Sin el campo, o con npm@..., npm como arriba. Con pnpm@X.Y.Z (pnpm 10 o
+  posterior, versión exacta): archiva el repositorio entero en HEAD (la raíz del workspace, con
+  el lockfile, pnpm-workspace.yaml y los parches, puede estar arriba del componente), instala esa
+  versión con npm install --prefix <tmp>/pm, y en la carpeta del componente corre
+  pnpm install --frozen-lockfile (los dos modos), pnpm run build (build:true) y
+  pnpm --filter . deploy --prod --config.force-legacy-deploy=false <tmp>/prod. El paquete lleva
+  la salida del build, package.json y el ecosystem de la carpeta del componente, y node_modules
+  de la carpeta de deploy. Si el lockfile o un parche no coinciden, falla el install congelado y
+  se muestra el mensaje de pnpm. Cualquier otro valor (yarn@..., bun@..., pnpm@9..., un rango, un
+  tag, un sufijo +sha) es un bloqueante de -Plan y -Apply se niega antes de compilar, conectarse
+  o subir nada. Límites: lo que el build escriba dentro de node_modules no viaja (genérelo en la
+  salida del build); pnpm deploy necesita un workspace (un proyecto de un paquete agrega un
+  pnpm-workspace.yaml) y, de pnpm 10.0 a 12.1, injectWorkspacePackages: true; los paquetes
+  internos viajan como los publicaría pnpm pack; un addon nativo tiene que venir de un registro
+  (pnpm deploy no corre los scripts de instalación de un paquete del workspace ni de un file:).
 - El major de Node del entorno de build (WSL) tiene que ser el del servidor (fila Node del plan
   y del resumen): si difieren, o si no se puede leer alguno de los dos, -Plan lo marca como
   bloqueante y -Apply se niega antes de compilar. No hay opt-out. En el servidor, node se busca
@@ -70,13 +87,15 @@ desplegar se comprueba que el servidor tenga las claves que .env.example declara
 .PARAMETER DeployReport
 Muestra las acciones que realizará -Publish sin ejecutarlas.
 Consulta el servidor para mostrar: versión actual, si la release existe, estado del servicio.
-Dice también desde qué commit y dónde se arma el artefacto (fila Origen), y la versión de Node
+Dice también desde qué commit, qué árbol, con qué gestor de paquetes (y su versión y el archivo
+que lo declara) y dónde se arma el artefacto (fila Origen), y la versión de Node
 del build y del servidor (fila Node): si los majors difieren, es un bloqueante.
 
 .PARAMETER AllowDirty
-Con cambios sin commitear en la carpeta del componente, -Apply se niega: el artefacto se arma
-desde HEAD y esos cambios no irían en el release. -AllowDirty despliega HEAD igual, sin esos
-cambios, y marca el release -dirty. Vale para build:true y build:false.
+Con cambios sin commitear en lo que se archiva, -Apply se niega: el artefacto se arma desde HEAD
+y esos cambios no irían en el release. Con npm es la carpeta del componente; con pnpm, el
+repositorio entero (un lockfile o un parche sin commitear tampoco irían). -AllowDirty despliega
+HEAD igual, sin esos cambios, y marca el release -dirty. Vale para build:true y build:false.
 
 .PARAMETER ShowReleases
 Lista los releases del servidor (fecha, tamaño, si están completos), marca `current` y
@@ -142,7 +161,8 @@ Autor: @ccisnedev
 Requiere:
   - Configuración del host en ~/.ssh/config (Host, HostName, User, Port, IdentityFile)
   - Un repositorio git: el artefacto se arma desde HEAD, con el lockfile versionado
-  - Node.js y npm en Linux para el build: en Windows, dentro de WSL; en Linux, los del equipo
+  - Node.js y npm en Linux para el build: en Windows, dentro de WSL; en Linux, los del equipo.
+    Con pnpm, npm instala la versión declarada en el temporal del build (sin Corepack)
   - Node.js en el servidor remoto (solo runtime, no necesita internet), del mismo major que el
     del build
   - PM2 o systemd según la configuración de publish.yaml
@@ -430,10 +450,18 @@ function Publish-NodeApi {
                     throw "No se encontró tsconfig.json en $cwd (requerido en modo build:true). Para una API sin build declare 'runtime.build: false' en publish.yaml."
                 }
 
+                # ─── Gestor de paquetes: el campo packageManager (issue #191, ADR 0034) ───
+                # Antes de compilar, conectarse o subir nada: con un valor que no sea npm ni
+                # pnpm >= 10 exacto, npm ignoraría el lockfile y los parches de pnpm sin avisar.
+                $packageManager = Resolve-NodeApiPackageManager -ProjectRoot $cwd
+                if ($packageManager.Error) { throw "Publish-NodeApi no despliega: $($packageManager.Error)" }
+
                 # ─── Identidad de release: v{version}+{shortSha} (ADR 0003, ADR 0031) ───
                 # build:true y build:false arman el artefacto desde HEAD (git archive), así que
                 # los dos exigen el árbol limpio, salvo -AllowDirty (despliega HEAD, marca -dirty).
-                $source = Resolve-ReleaseIdentity -FromHead -ProjectRoot $cwd -Version $appVersion -AllowDirty:$AllowDirty -Artifact 'El artefacto'
+                # El guard cubre lo que se archiva: el componente con npm, el repositorio entero con
+                # pnpm (un lockfile o un parche sin commitear no irían en el release).
+                $source = Resolve-ReleaseIdentity -FromHead -ProjectRoot $packageManager.ArchiveRoot -Version $appVersion -AllowDirty:$AllowDirty -Artifact 'El artefacto'
                 $gitSha = $source.GitSha
                 $release = $source.ReleaseId
 
@@ -553,7 +581,7 @@ function Publish-NodeApi {
                 Write-Host "  Proyecto:   $appName" -ForegroundColor Cyan
                 Write-Host "  Release:    $release" -ForegroundColor Cyan
                 Write-Host "  Runtime:    $(if ($runtime.Build) { 'build (TypeScript)' } else { 'no-build (source)' }) → $entrypoint" -ForegroundColor Cyan
-                Write-Host "  Origen:     commit $($source.Commit) (HEAD), se arma en $($buildEnv.Location)" -ForegroundColor Cyan
+                Write-Host "  Origen:     $(Get-NodeApiOriginText -Commit $source.Commit -Location $buildEnv.Location -PackageManager $packageManager)" -ForegroundColor Cyan
                 Write-Host "  Node:       $($nodeCheck.Versions)" -ForegroundColor $(if ($nodeCheck.Level -eq 'ok') { 'Cyan' } else { 'Red' })
                 $npmrcWarning = Get-NodeApiUntrackedNpmrc -ProjectRoot $cwd -BuildWhere $buildWhere
                 if ($npmrcWarning) {
@@ -600,17 +628,18 @@ function Publish-NodeApi {
                     return
                 }
 
-                # ─── 5. Preparar artefactos (ADR 0031) ───────
+                # ─── 5. Preparar artefactos (ADR 0031, ADR 0034) ───────
                 # build:true y build:false arman el artefacto igual: git archive de HEAD,
                 # desempaquetado en un directorio temporal de Linux (WSL en Windows, ext4 y no
-                # /mnt/c), y ahí npm ci / npm run build / npm ci --omit=dev. La carpeta del
+                # /mnt/c), y ahí npm ci / npm run build / npm ci --omit=dev, o con pnpm
+                # pnpm install --frozen-lockfile / pnpm run build / pnpm deploy --prod. La carpeta del
                 # proyecto solo se lee: su node_modules y su dist no se tocan (issue #189), y los
                 # módulos nativos salen compilados para Linux. Antes de subir se verifica el
                 # entrypoint.
                 $localTarball = Join-Path ([System.IO.Path]::GetTempPath()) $tarballName
                 $buildMode = if ($runtime.Build) { 'build' } else { 'source' }
                 Write-Host "  Armando el artefacto desde $($source.Commit) en $($buildEnv.Location)..." -ForegroundColor Cyan
-                Invoke-NodeApiLinuxBuild -ProjectRoot $cwd -Mode $buildMode -Entrypoint $entrypoint `
+                Invoke-NodeApiLinuxBuild -PackageManager $packageManager -Mode $buildMode -Entrypoint $entrypoint `
                     -OutTarball $localTarball -IsWindowsHost $isWindowsHost
                 Write-Host "    Artefacto listo — la carpeta del proyecto no se tocó" -ForegroundColor Green
 
@@ -837,9 +866,13 @@ function Publish-NodeApi {
                     }
                 }
 
+                # El gestor de paquetes (ADR 0034): un valor no admitido es un bloqueante del plan.
+                $packageManager = Resolve-NodeApiPackageManager -ProjectRoot $cwd
+
                 # Mismo cálculo que -Apply (ADR 0031): el release sale de HEAD; con el árbol sucio
-                # el plan no falla, marca -dirty y avisa lo que hará -Apply.
-                $source = Resolve-ReleaseIdentity -FromHead -ProjectRoot $cwd -Version $appVersion -Lenient
+                # el plan no falla, marca -dirty y avisa lo que hará -Apply. Con pnpm, el árbol es
+                # el repositorio entero.
+                $source = Resolve-ReleaseIdentity -FromHead -ProjectRoot $packageManager.ArchiveRoot -Version $appVersion -Lenient
                 $release = $source.ReleaseId
 
                 # Dónde se arma el artefacto. Si no se puede (Windows sin WSL, macOS), el plan lo dice
@@ -895,11 +928,15 @@ function Publish-NodeApi {
                 Write-Host "  Runtime:    $(if ($runtime.Build) { 'build (TypeScript)' } else { 'no-build (source)' }) → $entrypoint" -ForegroundColor White
                 if (-not $source.InGitRepo) {
                     Write-Host "  BLOQUEANTE: $cwd no es un repositorio git con commits: -Apply arma el artefacto desde HEAD (git archive) y no procederá" -ForegroundColor Red
-                } else {
-                    Write-Host "  Origen:     commit $($source.Commit) (HEAD), se arma en $buildLocation" -ForegroundColor White
+                } elseif (-not $packageManager.Error) {
+                    Write-Host "  Origen:     $(Get-NodeApiOriginText -Commit $source.Commit -Location $buildLocation -PackageManager $packageManager)" -ForegroundColor White
+                }
+                if ($packageManager.Error) {
+                    Write-Host "  BLOQUEANTE: $($packageManager.Error) -Apply no procederá." -ForegroundColor Red
                 }
                 if ($source.Dirty) {
-                    Write-Host "  AVISO:      el árbol tiene cambios sin commitear: no van en el release, y -Apply no procederá sin -AllowDirty" -ForegroundColor Yellow
+                    $tree = if ($packageManager.Name -eq 'pnpm') { 'el repositorio tiene cambios sin commitear (con pnpm se archiva entero)' } else { 'el árbol tiene cambios sin commitear' }
+                    Write-Host "  AVISO:      ${tree}: no van en el release, y -Apply no procederá sin -AllowDirty (el release se marcaría -dirty)" -ForegroundColor Yellow
                 }
                 if ($buildLocationError) {
                     Write-Host "  BLOQUEANTE: $buildLocationError" -ForegroundColor Red
@@ -1109,8 +1146,12 @@ $envKeysBlock
                 # ─── 6. Acciones que realizará -Apply ──────
                 # Lista derivada de la config real (no genérica): el paso de build y el
                 # archivo de entorno reflejan runtime.build y -EnvFile efectivamente resueltos.
-                $acciones = @(Get-NodeApiBuildPlanSteps -Build $runtime.Build -Commit $source.Commit `
-                    -Location $buildLocation -Entrypoint $entrypoint)
+                $acciones = if ($packageManager.Error) {
+                    @("Armar el artefacto: no se puede con ese packageManager (ver el BLOQUEANTE)")
+                } else {
+                    @(Get-NodeApiBuildPlanSteps -Build $runtime.Build -Commit $source.Commit `
+                        -Location $buildLocation -Entrypoint $entrypoint -PackageManager $packageManager)
+                }
                 # Lo que el plan anuncia tiene que ser lo que apply hace: con el .env en shared/
                 # ya no se sube nada de configuración desde esta máquina.
                 if ($envEsSharedPlan) {
