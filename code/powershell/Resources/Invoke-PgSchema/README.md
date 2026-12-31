@@ -109,8 +109,10 @@ elimina los contenedores y la red. Todo el flujo es igual para una persona y par
 1. Levanta la sesión (red, base de planificación, proxy si corresponde) y espera a que el destino responda.
 2. Toma un candado consultivo: si hay otro despliegue sobre la misma base, falla.
 3. Copia a la base de planificación la estructura de los esquemas de `pgschema.yaml` (`schemas`
-   y `plan_seed_schemas`), para que las referencias entre esquemas se resuelvan. No lee ningún
-   otro esquema de la base.
+   y `plan_seed_schemas`), para que las referencias entre esquemas se resuelvan, y las
+   extensiones del destino (`pg_trgm`, `citext`), para que se validen los índices y columnas
+   que las usan. No lee ningún otro esquema de la base. Una extensión que la imagen de
+   planificación no trae no se crea; si hacía falta, el error de pgschema lo dice.
 4. Planifica todos los esquemas antes de aplicar el primero y guarda cada plan con la huella
    del esquema. Un esquema que depende de otro que todavía no existe no se puede planificar:
    queda diferido. Pasa con un objeto (una tabla o vista de otro esquema) y con una columna

@@ -586,6 +586,13 @@ Describe 'Semilla de la base de planificación' {
         $script | Should -Match 'exit 3'
     }
 
+    It 'la orden de copia incluye las extensiones del destino' {
+        # Con --schema, pg_dump deja fuera CREATE EXTENSION. Sin la extensión en la base de
+        # planificación, pgschema no puede validar un índice gin_trgm_ops o una columna citext.
+        $script = InModuleScope macss-devops { Get-PgSchemaSeedScript -Conn 'host=h dbname=d' -Schemas 'catalogo' }
+        $script | Should -Match "pg_dump .*--schema=catalogo --extension='\*' "
+    }
+
     It 'rechaza un nombre de esquema que no es un identificador simple' {
         $dir = New-PgSchemaFixture -Yaml @"
 database: demo
