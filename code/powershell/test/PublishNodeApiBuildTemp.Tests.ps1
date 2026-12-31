@@ -170,6 +170,9 @@ BeforeAll {
         } finally { Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue }
     }
 
+    # npm sin packageManager: lo que Resolve-NodeApiPackageManager devuelve para estos proyectos.
+    $script:npm = [pscustomobject]@{ Name = 'npm'; Version = ''; Spec = 'npm'; Value = $null; DeclaredIn = $null; ArchiveRoot = '.'; Component = '.'; Error = $null }
+
     function New-OutTarball { Join-Path ([IO.Path]::GetTempPath()) "d189-out-$([guid]::NewGuid().ToString('N').Substring(0,8)).tar.gz" }
 }
 
@@ -351,7 +354,7 @@ Describe "El plan dice dónde y desde qué commit compila" {
     }
 
     It "build:true: compila en una copia de HEAD, con los tres pasos de npm, y no toca la carpeta" {
-        $steps = Get-NodeApiBuildPlanSteps -Build $true -Commit 'abc1234' -Location 'WSL (Ubuntu)' -Entrypoint 'dist/main.js'
+        $steps = Get-NodeApiBuildPlanSteps -Build $true -Commit 'abc1234' -Location 'WSL (Ubuntu)' -Entrypoint 'dist/main.js' -PackageManager $script:npm
         $all = $steps -join "`n"
         $all | Should -Match 'abc1234'
         $all | Should -Match 'git archive'
@@ -365,7 +368,7 @@ Describe "El plan dice dónde y desde qué commit compila" {
     }
 
     It "build:false: también dice el commit y dónde se instala" {
-        $all = (Get-NodeApiBuildPlanSteps -Build $false -Commit 'abc1234' -Location 'WSL (Ubuntu)' -Entrypoint 'server.js') -join "`n"
+        $all = (Get-NodeApiBuildPlanSteps -Build $false -Commit 'abc1234' -Location 'WSL (Ubuntu)' -Entrypoint 'server.js' -PackageManager $script:npm) -join "`n"
         $all | Should -Match 'abc1234'
         $all | Should -Match 'WSL \(Ubuntu\)'
         $all | Should -Match 'npm ci --omit=dev'
@@ -416,7 +419,7 @@ Describe "Invoke-NodeApiLinuxBuild — compila en una copia temporal del commit,
                     [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
             }
             try {
-                $script:buildOutput = Invoke-NodeApiLinuxBuild -ProjectRoot $script:proj -Mode build `
+                $script:buildOutput = Invoke-NodeApiLinuxBuild -PackageManager (Resolve-NodeApiPackageManager -ProjectRoot $script:proj) -Mode build `
                     -Entrypoint 'dist/main.js' -OutTarball $script:out 6>&1 | Out-String
             } finally {
                 if ($script:lock) { $script:lock.Dispose() }
@@ -476,7 +479,7 @@ Describe "Invoke-NodeApiLinuxBuild — compila en una copia temporal del commit,
                 'build/Release/oracledb-6.10.0-win32-x64.node' = 'pe'
             }
             $script:o = New-OutTarball
-            $out = Invoke-NodeApiLinuxBuild -ProjectRoot $script:p -Mode build -Entrypoint 'dist/main.js' -OutTarball $script:o 6>&1 | Out-String
+            $out = Invoke-NodeApiLinuxBuild -PackageManager (Resolve-NodeApiPackageManager -ProjectRoot $script:p) -Mode build -Entrypoint 'dist/main.js' -OutTarball $script:o 6>&1 | Out-String
             $out | Should -Not -Match 'ELF|Native modules'
             $e = Get-TarEntries $script:o
             $e | Should -Contain 'node_modules/fake-native/build/Release/addon.node'
@@ -486,7 +489,7 @@ Describe "Invoke-NodeApiLinuxBuild — compila en una copia temporal del commit,
         It "un build que no produce el entrypoint falla con un mensaje claro, y no deja tarball" {
             $script:p = New-BuildFixture -BuildWrites 'out/index.js'
             $script:o = New-OutTarball
-            { Invoke-NodeApiLinuxBuild -ProjectRoot $script:p -Mode build -Entrypoint 'dist/main.js' -OutTarball $script:o 6>$null } |
+            { Invoke-NodeApiLinuxBuild -PackageManager (Resolve-NodeApiPackageManager -ProjectRoot $script:p) -Mode build -Entrypoint 'dist/main.js' -OutTarball $script:o 6>$null } |
                 Should -Throw -ExpectedMessage "*entrypoint 'dist/main.js'*"
             Test-Path $script:o | Should -BeFalse
         }
@@ -494,7 +497,7 @@ Describe "Invoke-NodeApiLinuxBuild — compila en una copia temporal del commit,
         It "build:false sigue empaquetando el fuente de HEAD con node_modules de producción" {
             $script:p = New-BuildFixture
             $script:o = New-OutTarball
-            Invoke-NodeApiLinuxBuild -ProjectRoot $script:p -Mode source -Entrypoint 'build.js' -OutTarball $script:o 6>$null
+            Invoke-NodeApiLinuxBuild -PackageManager (Resolve-NodeApiPackageManager -ProjectRoot $script:p) -Mode source -Entrypoint 'build.js' -OutTarball $script:o 6>$null
             $e = Get-TarEntries $script:o
             $e | Should -Contain 'build.js'
             $e | Should -Contain 'src/main.ts'
@@ -517,14 +520,14 @@ Describe "Invoke-NodeApiLinuxBuild — CRLF y ecosystem" -Skip:(-not $script:has
             'scripts/build.sh' = "set -euo pipefail`nnode build.js`n"
         }
         $script:o = New-OutTarball
-        Invoke-NodeApiLinuxBuild -ProjectRoot $script:p -Mode build -Entrypoint 'dist/main.js' -OutTarball $script:o 6>$null
+        Invoke-NodeApiLinuxBuild -PackageManager (Resolve-NodeApiPackageManager -ProjectRoot $script:p) -Mode build -Entrypoint 'dist/main.js' -OutTarball $script:o 6>$null
         Get-TarFileText $script:o 'dist/main.js' | Should -Match 'built from the commit'
     }
 
     It "build:true empaqueta un ecosystem.config.cjs versionado, como build:false" {
         $script:p = New-BuildFixture -ExtraFiles @{ 'ecosystem.config.cjs' = "module.exports = { apps: [] };`n" }
         $script:o = New-OutTarball
-        Invoke-NodeApiLinuxBuild -ProjectRoot $script:p -Mode build -Entrypoint 'dist/main.js' -OutTarball $script:o 6>$null
+        Invoke-NodeApiLinuxBuild -PackageManager (Resolve-NodeApiPackageManager -ProjectRoot $script:p) -Mode build -Entrypoint 'dist/main.js' -OutTarball $script:o 6>$null
         Get-TarEntries $script:o | Should -Contain 'ecosystem.config.cjs'
     }
 }

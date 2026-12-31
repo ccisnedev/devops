@@ -2,18 +2,21 @@
 #
 # build:true y build:false siguen el mismo camino:
 #
-#   1. preparar el árbol   git archive de HEAD (el subárbol del componente) -> un .tar
+#   1. preparar el árbol   git archive de HEAD (el subárbol del componente con npm, el
+#                          repositorio entero con pnpm) -> un .tar
 #   2. instalar y compilar Build-NodeApiPackage.sh lo desempaqueta en un directorio temporal de
 #                          Linux (mktemp -d; en Windows, dentro de WSL y no en /mnt/c) y corre ahí
-#                          npm ci / npm run build / npm ci --omit=dev
+#                          npm ci / npm run build / npm ci --omit=dev, o
+#                          pnpm install --frozen-lockfile / pnpm run build / pnpm deploy --prod
 #   3. empaquetar          el mismo script verifica el entrypoint y escribe el .tar.gz
 #
 # La carpeta del proyecto solo se lee (git archive). Su node_modules, su dist y lo que haya
 # generado el desarrollador no se tocan (issue #189).
 #
 # Los tres pasos son funciones separadas del script bash (prepare_tree, install_and_build,
-# package_release), para que un gestor de paquetes distinto (pnpm, issue #191) cambie solo el
-# paso 2 y, si necesita la raíz del workspace, el 1.
+# package_release). El gestor de paquetes (npm o pnpm, issue #191, ADR 0034) lo decide el campo
+# packageManager (Resolve-NodeApiPackageManager) y cambia dos cosas: qué se archiva (el subárbol
+# del componente con npm, el repositorio entero con pnpm) y los comandos del paso 2.
 
 <#
 .SYNOPSIS
@@ -100,11 +103,107 @@ function Get-NodeApiUntrackedNpmrc {
 
 <#
 .SYNOPSIS
+El gestor de paquetes del componente: el campo packageManager del package.json más cercano que
+lo tenga, desde la carpeta del componente hasta la raíz del repositorio (issue #191, ADR 0034).
+
+.DESCRIPTION
+Es la búsqueda que hace Corepack. El módulo no la amplía ni la interpreta:
+
+  - sin el campo, o npm@...   npm, como antes (la versión declarada no se instala)
+  - pnpm@X.Y.Z, X >= 10       pnpm, en esa versión exacta
+  - cualquier otro valor      Error: yarn, bun, pnpm 9, un rango, un tag, un sufijo +sha...
+
+Devuelve:
+  Name, Version, Spec  'npm' / '' / 'npm', o 'pnpm' / '10.34.10' / 'pnpm@10.34.10'; Name es $null
+                       si hay Error
+  Value                el valor del campo tal como está ($null sin el campo)
+  DeclaredIn           el package.json que lo declara, relativo a la raíz del repositorio
+  ArchiveRoot          la carpeta que se archiva con git archive y que cubre el guard de árbol
+                       limpio: el componente con npm; la raíz del repositorio con pnpm, porque el
+                       lockfile, pnpm-workspace.yaml y los parches pueden estar por encima
+  Component            la carpeta del componente dentro de lo archivado ('.' con npm)
+  Error                $null, o qué archivo declara qué y un ejemplo válido
+
+.PARAMETER ProjectRoot
+La carpeta del componente (desde donde se corre Publish-NodeApi).
+#>
+function Resolve-NodeApiPackageManager {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$ProjectRoot)
+
+    $component = [IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\', '/')
+    $top = "$(& git -C $component rev-parse --show-toplevel 2>$null)".Trim()
+    $repoRoot = if ($LASTEXITCODE -eq 0 -and $top) { [IO.Path]::GetFullPath($top).TrimEnd('\', '/') } else { $component }
+    $prefix = "$(& git -C $component rev-parse --show-prefix 2>$null)".Trim().TrimEnd('/')
+
+    # Las carpetas candidatas salen del prefijo que da git (apps/api -> apps/api, apps, la raíz),
+    # no de comparar rutas: así la búsqueda nunca sale del repositorio.
+    $segments = @(if ($prefix) { $prefix.Split('/') })
+    $declaredIn = $null
+    $value = $null
+    for ($i = $segments.Count; $i -ge 0; $i--) {
+        $rel = if ($i -gt 0) { $segments[0..($i - 1)] -join '/' } else { '' }
+        $file = if ($rel) { Join-Path (Join-Path $repoRoot $rel) 'package.json' } else { Join-Path $repoRoot 'package.json' }
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+        $json = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+        if ($json.PSObject.Properties.Name -contains 'packageManager') {
+            $declaredIn = if ($rel) { "$rel/package.json" } else { 'package.json' }
+            $value = $json.packageManager
+            break
+        }
+    }
+
+    $r = [pscustomobject]@{
+        Name = 'npm'; Version = ''; Spec = 'npm'; Value = $value; DeclaredIn = $declaredIn
+        ArchiveRoot = $component; Component = '.'; Error = $null
+    }
+    if ($null -eq $declaredIn) { return $r }
+    if ($value -is [string] -and $value -match '^npm@') { return $r }
+    if ($value -is [string] -and $value -match '^pnpm@((\d+)\.\d+\.\d+)$' -and [int]$Matches[2] -ge 10) {
+        $r.Name = 'pnpm'; $r.Version = $Matches[1]; $r.Spec = "pnpm@$($Matches[1])"
+        $r.ArchiveRoot = $repoRoot
+        $r.Component = if ($prefix) { $prefix } else { '.' }
+        return $r
+    }
+
+    $shown = ConvertTo-Json -InputObject $value -Compress
+    $r.Name = $null; $r.Spec = $null
+    $r.Error = "$declaredIn declara `"packageManager`": $shown. Publish-NodeApi despliega con npm (sin el campo, o " +
+        "npm@...) o con pnpm 10 o posterior en una versión exacta X.Y.Z, sin rango, tag ni sufijo +sha; por ejemplo " +
+        "`"packageManager`": `"pnpm@10.34.10`". Yarn, bun y pnpm 9 no se despliegan."
+    return $r
+}
+
+<#
+.SYNOPSIS
+La fila Origen del plan y del resumen de -Apply: el commit, el árbol, el gestor de paquetes y
+dónde se arma.
+#>
+function Get-NodeApiOriginText {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Commit,
+        [Parameter(Mandatory = $true)][string]$Location,
+        [Parameter(Mandatory = $true)]$PackageManager
+    )
+
+    $pm = $PackageManager
+    if ($pm.Name -eq 'pnpm') {
+        $tree = if ($pm.Component -eq '.') { 'el repositorio entero' } else { "el repositorio entero con el componente en $($pm.Component)" }
+        return "commit $Commit (HEAD), $tree, se arma en $Location; pnpm $($pm.Version) (packageManager de $($pm.DeclaredIn))"
+    }
+    $how = if ($pm.DeclaredIn) { "npm (packageManager `"$($pm.Value)`" de $($pm.DeclaredIn); se usa el npm del entorno de build)" } else { 'npm (sin packageManager)' }
+    return "commit $Commit (HEAD), se arma en $Location; $how"
+}
+
+<#
+.SYNOPSIS
 Pasos del armado del artefacto, tal como los lista -Plan.
 
 .DESCRIPTION
 Lo que el plan anuncia tiene que ser lo que -Apply hace (ADR 0009): el commit, el lugar, los
-comandos y los chequeos antes de subir.
+comandos y los chequeos antes de subir. Con pnpm, los comandos exactos de
+Build-NodeApiPackage.sh (ADR 0034).
 #>
 function Get-NodeApiBuildPlanSteps {
     [CmdletBinding()]
@@ -112,10 +211,28 @@ function Get-NodeApiBuildPlanSteps {
         [Parameter(Mandatory = $true)][bool]$Build,
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Commit,
         [Parameter(Mandatory = $true)][string]$Location,
-        [Parameter(Mandatory = $true)][string]$Entrypoint
+        [Parameter(Mandatory = $true)][string]$Entrypoint,
+        [Parameter(Mandatory = $true)]$PackageManager
     )
 
     $c = if ($Commit) { $Commit } else { 'HEAD (no hay repositorio git: bloqueante)' }
+    if ($PackageManager.Name -eq 'pnpm') {
+        $where = if ($PackageManager.Component -eq '.') { 'En la raíz' } else { "En $($PackageManager.Component)" }
+        $deploy = 'pnpm --filter . deploy --prod --config.force-legacy-deploy=false <tmp>/prod'
+        $steps = @(
+            "Copiar el commit $c (git archive de HEAD, el repositorio entero) a $Location; la carpeta del proyecto no se toca"
+            "Instalar pnpm $($PackageManager.Version) ahí: npm install --prefix <tmp>/pm $($PackageManager.Spec) (se borra con el temporal)"
+        )
+        if ($Build) {
+            $steps += "$where`: pnpm install --frozen-lockfile + pnpm run build, y $deploy (módulos nativos para Linux)"
+            $steps += "Verificar que exista $Entrypoint; empaquetar $(Get-NodeApiBuildOutputDir -Entrypoint $Entrypoint)/ + package.json (del componente) + node_modules (de <tmp>/prod) en tar.gz"
+        } else {
+            $steps += "$where (runtime.build=false): pnpm install --frozen-lockfile, y $deploy (módulos nativos para Linux)"
+            $steps += "Empaquetar el fuente del componente + node_modules (de <tmp>/prod) en tar.gz"
+        }
+        return $steps
+    }
+
     $steps = @("Copiar el commit $c (git archive de HEAD) a $Location; la carpeta del proyecto no se toca")
     if ($Build) {
         $steps += "Compilar ahí: npm ci (con devDependencies) + npm run build, y npm ci --omit=dev (módulos nativos para Linux)"
@@ -145,15 +262,20 @@ function Get-NodeApiBuildOutputDir {
 Arma el artefacto de Publish-NodeApi en Linux, desde HEAD, sin tocar la carpeta del proyecto.
 
 .DESCRIPTION
-Mode 'build' (runtime.build: true): npm ci + npm run build + npm ci --omit=dev; el tarball lleva
-la carpeta del entrypoint (dist/), node_modules de producción, package.json y el ecosystem de
-pm2 si está versionado (ecosystem.config.json, .cjs o .js).
+Mode 'build' (runtime.build: true): con npm, npm ci + npm run build + npm ci --omit=dev; con
+pnpm, pnpm install --frozen-lockfile + pnpm run build + pnpm deploy --prod. El tarball lleva la
+carpeta del entrypoint (dist/), node_modules de producción, package.json y el ecosystem de pm2 si
+está versionado (ecosystem.config.json, .cjs o .js).
 
-Mode 'source' (runtime.build: false): npm ci --omit=dev; el tarball lleva el fuente del commit y
-node_modules de producción.
+Mode 'source' (runtime.build: false): npm ci --omit=dev, o pnpm install --frozen-lockfile +
+pnpm deploy --prod; el tarball lleva el fuente del componente y node_modules de producción.
+
+Lo que se archiva y en qué carpeta corren los comandos lo dice -PackageManager (lo que devuelve
+Resolve-NodeApiPackageManager): el subárbol del componente con npm, el repositorio entero con pnpm.
 
 En los dos, antes de escribir el tarball, el script comprueba que el entrypoint exista. Si algo
-falla no queda tarball, y el error repite las líneas ERROR del script.
+falla no queda tarball, y el error repite las líneas ERROR del script; la salida de npm o pnpm se
+muestra tal cual.
 
 En Windows corre en WSL; en Linux, con bash. La única escritura fuera del directorio temporal de
 Linux es el tarball de salida.
@@ -161,7 +283,7 @@ Linux es el tarball de salida.
 function Invoke-NodeApiLinuxBuild {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory = $true)][string]$ProjectRoot,
+        [Parameter(Mandatory = $true)]$PackageManager,
         [Parameter(Mandatory = $true)][ValidateSet('build', 'source')][string]$Mode,
         [Parameter(Mandatory = $true)][string]$Entrypoint,
         [Parameter(Mandatory = $true)][string]$OutTarball,
@@ -180,9 +302,11 @@ function Invoke-NodeApiLinuxBuild {
     [System.IO.File]::WriteAllText($scriptTmp, $script, (New-Object System.Text.UTF8Encoding $false))
     Remove-Item -LiteralPath $OutTarball -ErrorAction SilentlyContinue
 
+    $pmArgs = @($PackageManager.Spec, $PackageManager.Component)
+
     try {
-        # 1. Preparar el árbol: el commit, no la carpeta.
-        Export-GitSubtreeTar -Path $ProjectRoot -OutTar $srcTar
+        # 1. Preparar el árbol: el commit, no la carpeta (con pnpm, el repositorio entero).
+        Export-GitSubtreeTar -Path $PackageManager.ArchiveRoot -OutTar $srcTar
 
         # 2 y 3. Instalar, compilar, verificar y empaquetar, en Linux.
         $show = {
@@ -198,10 +322,10 @@ function Invoke-NodeApiLinuxBuild {
             $where = "WSL ($distro)"
             $lines = @(& wsl.exe -d $distro -- bash (ConvertTo-WSLPath -winPath $scriptTmp -WSLDistro $distro) `
                     (ConvertTo-WSLPath -winPath $srcTar -WSLDistro $distro) $Entrypoint `
-                    (ConvertTo-WSLPath -winPath $OutTarball -WSLDistro $distro) $Mode 2>&1 | & $show)
+                    (ConvertTo-WSLPath -winPath $OutTarball -WSLDistro $distro) $Mode @pmArgs 2>&1 | & $show)
         } else {
             $where = 'Linux'
-            $lines = @(& bash $scriptTmp $srcTar $Entrypoint $OutTarball $Mode 2>&1 | & $show)
+            $lines = @(& bash $scriptTmp $srcTar $Entrypoint $OutTarball $Mode @pmArgs 2>&1 | & $show)
         }
         $code = $LASTEXITCODE
 
