@@ -8,6 +8,13 @@ Después de 10.9.2, las entradas las genera Release Please a partir de los títu
 (Conventional Commits, en inglés), y la versión la sube su PR de release (ADR 0030). Las entradas
 de 10.9.2 y anteriores se escribieron a mano y quedan como estaban.
 
+## [11.1.1](https://github.com/ccisnedev/devops/compare/macss-devops-v11.1.0...macss-devops-v11.1.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **nodeapi:** build in a shallow git clone of HEAD so build scripts that call git keep working ([#227](https://github.com/ccisnedev/devops/issues/227)) ([d1a2b2e](https://github.com/ccisnedev/devops/commit/d1a2b2e43cb982a4c4bc97ffa42d86b670a0023f))
+
 ## [11.1.0](https://github.com/ccisnedev/devops/compare/macss-devops-v11.0.1...macss-devops-v11.1.0) (2026-12-31)
 
 
