@@ -2,21 +2,23 @@
 #
 # build:true y build:false siguen el mismo camino:
 #
-#   1. preparar el árbol   git archive de HEAD (el subárbol del componente con npm, el
-#                          repositorio entero con pnpm) -> un .tar
-#   2. instalar y compilar Build-NodeApiPackage.sh lo desempaqueta en un directorio temporal de
-#                          Linux (mktemp -d; en Windows, dentro de WSL y no en /mnt/c) y corre ahí
+#   1. preparar el árbol   Export-GitHeadPack lee del repositorio el commit HEAD (un pack, sin la
+#                          historia, y sus refs); Build-NodeApiPackage.sh arma con eso un clon
+#                          superficial del repositorio entero en un directorio temporal de Linux
+#                          (mktemp -d; en Windows, dentro de WSL y no en /mnt/c), con su .git
+#                          (issue #221)
+#   2. instalar y compilar en la carpeta del componente dentro del clon:
 #                          npm ci / npm run build / npm ci --omit=dev, o
 #                          pnpm install --frozen-lockfile / pnpm run build / pnpm deploy --prod
 #   3. empaquetar          el mismo script verifica el entrypoint y escribe el .tar.gz
 #
-# La carpeta del proyecto solo se lee (git archive). Su node_modules, su dist y lo que haya
-# generado el desarrollador no se tocan (issue #189).
+# La carpeta del proyecto solo se lee (objetos y refs de git). Su node_modules, su dist y lo que
+# haya generado el desarrollador no se tocan (issue #189), y en su .git no se escribe nada.
 #
 # Los tres pasos son funciones separadas del script bash (prepare_tree, install_and_build,
 # package_release). El gestor de paquetes (npm o pnpm, issue #191, ADR 0034) lo decide el campo
-# packageManager (Resolve-NodeApiPackageManager) y cambia dos cosas: qué se archiva (el subárbol
-# del componente con npm, el repositorio entero con pnpm) y los comandos del paso 2.
+# packageManager (Resolve-NodeApiPackageManager) y cambia dos cosas: qué cubre el guard de árbol
+# limpio (el componente con npm, el repositorio entero con pnpm) y los comandos del paso 2.
 
 <#
 .SYNOPSIS
@@ -83,7 +85,7 @@ function Get-NodeApiBuildEnvironment {
 Aviso del plan cuando el proyecto tiene un .npmrc que no está versionado.
 
 .DESCRIPTION
-El build corre sobre git archive de HEAD: un .npmrc gitignoreado (o sin commitear) no llega al
+El build corre en un clon de HEAD: un .npmrc gitignoreado (o sin commitear) no llega al
 directorio temporal, y npm ci no ve su registry ni su token. Devuelve el texto del aviso, o $null
 si no hay .npmrc o si está versionado.
 #>
@@ -118,7 +120,7 @@ Devuelve:
                        si hay Error
   Value                el valor del campo tal como está ($null sin el campo)
   DeclaredIn           el package.json que lo declara, relativo a la raíz del repositorio
-  ArchiveRoot          la carpeta que se archiva con git archive y que cubre el guard de árbol
+  ArchiveRoot          la carpeta de la que se lee HEAD para el clon y que cubre el guard de árbol
                        limpio: el componente con npm; la raíz del repositorio con pnpm, porque el
                        lockfile, pnpm-workspace.yaml y los parches pueden estar por encima
   Component            la carpeta del componente dentro de lo archivado ('.' con npm)
@@ -216,11 +218,12 @@ function Get-NodeApiBuildPlanSteps {
     )
 
     $c = if ($Commit) { $Commit } else { 'HEAD (no hay repositorio git: bloqueante)' }
+    $copy = "Copiar el commit $c como un clon superficial de git del repositorio entero (solo ese commit, con su .git: el build puede usar git status, git archive o git rev-parse) a $Location; la carpeta del proyecto no se toca, solo se lee"
     if ($PackageManager.Name -eq 'pnpm') {
         $where = if ($PackageManager.Component -eq '.') { 'En la raíz' } else { "En $($PackageManager.Component)" }
         $deploy = 'pnpm --filter . deploy --prod --config.force-legacy-deploy=false <tmp>/prod'
         $steps = @(
-            "Copiar el commit $c (git archive de HEAD, el repositorio entero) a $Location; la carpeta del proyecto no se toca"
+            $copy
             "Instalar pnpm $($PackageManager.Version) ahí: npm install --prefix <tmp>/pm $($PackageManager.Spec) (se borra con el temporal)"
         )
         if ($Build) {
@@ -228,18 +231,18 @@ function Get-NodeApiBuildPlanSteps {
             $steps += "Verificar que exista $Entrypoint; empaquetar $(Get-NodeApiBuildOutputDir -Entrypoint $Entrypoint)/ + package.json (del componente) + node_modules (de <tmp>/prod) en tar.gz"
         } else {
             $steps += "$where (runtime.build=false): pnpm install --frozen-lockfile, y $deploy (módulos nativos para Linux)"
-            $steps += "Empaquetar el fuente del componente + node_modules (de <tmp>/prod) en tar.gz"
+            $steps += "Empaquetar el fuente del componente (sin su .git) + node_modules (de <tmp>/prod) en tar.gz"
         }
         return $steps
     }
 
-    $steps = @("Copiar el commit $c (git archive de HEAD) a $Location; la carpeta del proyecto no se toca")
+    $steps = @($copy)
     if ($Build) {
-        $steps += "Compilar ahí: npm ci (con devDependencies) + npm run build, y npm ci --omit=dev (módulos nativos para Linux)"
+        $steps += "Compilar ahí, en la carpeta del componente: npm ci (con devDependencies) + npm run build, y npm ci --omit=dev (módulos nativos para Linux)"
         $steps += "Verificar que exista $Entrypoint; empaquetar $(Get-NodeApiBuildOutputDir -Entrypoint $Entrypoint)/ + node_modules(prod) + package.json en tar.gz"
     } else {
         $steps += "Sin build (runtime.build=false): npm ci --omit=dev ahí (módulos nativos para Linux)"
-        $steps += "Empaquetar el fuente del commit + node_modules(prod) en tar.gz"
+        $steps += "Empaquetar el fuente del commit (sin su .git) + node_modules(prod) en tar.gz"
     }
     return $steps
 }
@@ -270,15 +273,21 @@ está versionado (ecosystem.config.json, .cjs o .js).
 Mode 'source' (runtime.build: false): npm ci --omit=dev, o pnpm install --frozen-lockfile +
 pnpm deploy --prod; el tarball lleva el fuente del componente y node_modules de producción.
 
-Lo que se archiva y en qué carpeta corren los comandos lo dice -PackageManager (lo que devuelve
-Resolve-NodeApiPackageManager): el subárbol del componente con npm, el repositorio entero con pnpm.
+En qué carpeta del clon corren los comandos lo dice -PackageManager (lo que devuelve
+Resolve-NodeApiPackageManager): HEAD se lee de ArchiveRoot, y el build corre en la carpeta del
+componente, relativa a la raíz del repositorio.
 
 En los dos, antes de escribir el tarball, el script comprueba que el entrypoint exista. Si algo
 falla no queda tarball, y el error repite las líneas ERROR del script; la salida de npm o pnpm se
 muestra tal cual.
 
-En Windows corre en WSL; en Linux, con bash. La única escritura fuera del directorio temporal de
-Linux es el tarball de salida.
+El build corre en un clon superficial de HEAD (Export-GitHeadPack + prepare_tree del script), en
+la carpeta del componente dentro del clon: git funciona en el build como en la carpeta del
+proyecto (issue #221). Del proyecto solo se leen objetos y refs de git.
+
+En Windows corre en WSL; en Linux, con bash. Fuera del directorio temporal de Linux solo se
+escriben el tarball de salida y, en el temporal del equipo, el pack y las refs de HEAD y el
+script, que se borran al terminar.
 #>
 function Invoke-NodeApiLinuxBuild {
     [CmdletBinding()]
@@ -293,7 +302,8 @@ function Invoke-NodeApiLinuxBuild {
     $strategy = Get-ProdModulesPlan -IsWindowsHost $IsWindowsHost
     $id = [guid]::NewGuid().ToString('N').Substring(0, 8)
     $tmp = [System.IO.Path]::GetTempPath()
-    $srcTar = Join-Path $tmp "psdevops_src_$id.tar"
+    $srcPack = Join-Path $tmp "psdevops_src_$id.pack"
+    $srcRefs = Join-Path $tmp "psdevops_src_$id.refs"
     $scriptTmp = Join-Path $tmp "psdevops_build_$id.sh"
 
     # El script se materializa con LF y sin BOM, y se ejecuta como archivo: por stdin, PowerShell
@@ -302,11 +312,14 @@ function Invoke-NodeApiLinuxBuild {
     [System.IO.File]::WriteAllText($scriptTmp, $script, (New-Object System.Text.UTF8Encoding $false))
     Remove-Item -LiteralPath $OutTarball -ErrorAction SilentlyContinue
 
-    $pmArgs = @($PackageManager.Spec, $PackageManager.Component)
-
     try {
-        # 1. Preparar el árbol: el commit, no la carpeta (con pnpm, el repositorio entero).
-        Export-GitSubtreeTar -Path $PackageManager.ArchiveRoot -OutTar $srcTar
+        # 1. Preparar el árbol: el commit, no la carpeta. El clon se arma en Linux (prepare_tree).
+        $src = Export-GitHeadPack -Path $PackageManager.ArchiveRoot -OutPack $srcPack -OutRefs $srcRefs
+        # La carpeta del componente, relativa a la raíz del repositorio: ArchiveRoot (el componente
+        # con npm, la raíz con pnpm) más Component (relativo a ArchiveRoot).
+        $component = (@($src.ComponentDir, $PackageManager.Component) -ne '.') -join '/'
+        if (-not $component) { $component = '.' }
+        $pmArgs = @($PackageManager.Spec, $component, $src.Abbrev)
 
         # 2 y 3. Instalar, compilar, verificar y empaquetar, en Linux.
         $show = {
@@ -320,12 +333,15 @@ function Invoke-NodeApiLinuxBuild {
         if ($strategy -eq 'wsl') {
             $distro = Get-ValidWSLDistro
             $where = "WSL ($distro)"
-            $lines = @(& wsl.exe -d $distro -- bash (ConvertTo-WSLPath -winPath $scriptTmp -WSLDistro $distro) `
-                    (ConvertTo-WSLPath -winPath $srcTar -WSLDistro $distro) $Entrypoint `
+            # -e: wsl.exe ejecuta bash con estos argumentos tal cual. Con --, los pasa por el shell de
+            # Linux, que expande $ y se rompe con una comilla en la ruta del componente.
+            $lines = @(& wsl.exe -d $distro -e bash (ConvertTo-WSLPath -winPath $scriptTmp -WSLDistro $distro) `
+                    (ConvertTo-WSLPath -winPath $srcPack -WSLDistro $distro) `
+                    (ConvertTo-WSLPath -winPath $srcRefs -WSLDistro $distro) $Entrypoint `
                     (ConvertTo-WSLPath -winPath $OutTarball -WSLDistro $distro) $Mode @pmArgs 2>&1 | & $show)
         } else {
             $where = 'Linux'
-            $lines = @(& bash $scriptTmp $srcTar $Entrypoint $OutTarball $Mode @pmArgs 2>&1 | & $show)
+            $lines = @(& bash $scriptTmp $srcPack $srcRefs $Entrypoint $OutTarball $Mode @pmArgs 2>&1 | & $show)
         }
         $code = $LASTEXITCODE
 
@@ -339,7 +355,8 @@ function Invoke-NodeApiLinuxBuild {
             throw "El armado del artefacto en $where terminó sin producir el tarball ($OutTarball)."
         }
     } finally {
-        Remove-Item -LiteralPath $srcTar, $scriptTmp -ErrorAction SilentlyContinue
+        # -Force: un archivo de solo lectura no se borra sin él, y SilentlyContinue lo callaría.
+        Remove-Item -LiteralPath $srcPack, $srcRefs, $scriptTmp -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -398,7 +415,7 @@ function ConvertFrom-NodeVersionOutput {
 Versión de node del entorno de build, leída como la usa Build-NodeApiPackage.sh.
 
 .DESCRIPTION
-Corre el sondeo igual que el build (en Windows, wsl.exe -d <distro> -- bash <archivo>; en Linux,
+Corre el sondeo igual que el build (en Windows, wsl.exe -d <distro> -e bash <archivo>; en Linux,
 bash <archivo>), así que ve el mismo PATH. Devuelve lo de ConvertFrom-NodeVersionOutput, o $null.
 #>
 function Get-NodeApiBuildNodeVersion {
@@ -413,7 +430,7 @@ function Get-NodeApiBuildNodeVersion {
     try {
         $out = if ($Strategy -eq 'wsl') {
             if (-not $Distro) { return $null }
-            & wsl.exe -d $Distro -- bash (ConvertTo-WSLPath -winPath $probe -WSLDistro $Distro) 2>$null
+            & wsl.exe -d $Distro -e bash (ConvertTo-WSLPath -winPath $probe -WSLDistro $Distro) 2>$null
         } else {
             & bash $probe 2>$null
         }

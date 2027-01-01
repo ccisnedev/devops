@@ -389,7 +389,7 @@ function Test-EnvFileBashSourced {
     con EnvironmentFile=, y con un ecosystem (el generado desde runtime.env/runtime.processes, o uno
     escrito a mano que viaja con el release) pm2 toma el entorno del ecosystem y la app lee su .env.
     El ecosystem escrito a mano se busca en HEAD, en la carpeta del proyecto dentro del commit: el
-    paquete se arma con git archive de HEAD (Build-NodeApiPackage.sh), así que uno sin commitear no
+    paquete se arma en un clon de HEAD (Build-NodeApiPackage.sh), así que uno sin commitear no
     viaja y uno commiteado viaja aunque se haya borrado de la carpeta. Fuera de un repositorio git
     se busca en la carpeta.
     #>

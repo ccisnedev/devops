@@ -1,6 +1,15 @@
 # ADR 0031: Publish-NodeApi arma el artefacto de build:true en una copia temporal del commit, en Linux
 
-**Estado:** Propuesto (2026-12-29)
+**Estado:** Propuesto (2026-12-29) · **Enmendada** (2026-12-31, issue #221: la copia temporal es un
+clon superficial de HEAD, con su `.git`)
+
+> **Enmienda — la copia temporal es un clon de git, no solo los archivos del commit.**
+> Lo que sigue en pie: se arma desde HEAD, en un directorio temporal del sistema de archivos de
+> Linux, y la carpeta del proyecto solo se lee. Lo que cambia es cómo se llena ese directorio: ya
+> no con `git archive` del subárbol del componente (§1), que no traía `.git` y hacía fallar todo
+> `npm run build` que llamara a git, sino con un clon superficial del commit HEAD, y el build corre
+> en la carpeta del componente dentro del clon. El detalle, al final: [Enmienda: el build corre en
+> un clon superficial de HEAD](#enmienda-el-build-corre-en-un-clon-superficial-de-head-issue-221).
 
 **Relacionada con:** ADR 0003 (§3 dejó build:true fuera del armado en Linux), issue #189, issue #191
 (workspaces de pnpm, que extiende este mismo camino).
@@ -112,3 +121,103 @@ claro. Que la app funcione, incluidos sus módulos nativos, lo comprueba su `/he
   `PublishNodeApiBuild.container.test.ps1` (una API TypeScript con un addon N-API compilado en WSL,
   desplegada en un contenedor con sshd y pm2, que responde desde el addon; con un nvm de prueba que
   da Node 20 en el servidor, o sin node, el plan y `-Apply` bloquean antes de subir nada).
+
+## Enmienda: el build corre en un clon superficial de HEAD (issue #221)
+
+### Contexto
+
+Con §1, el directorio temporal tenía los archivos del commit pero no `.git`. Hasta 10.x el build
+corría en la carpeta del proyecto, que es un árbol de trabajo de git, y desde 11.0.0 fallaba todo
+`npm run build` que usara git: un script de empaquetado para una API sin compilación que exige el
+árbol limpio (`git status --porcelain`), copia lo commiteado con `git archive HEAD -- .` a `dist/`
+y registra `git rev-parse --short HEAD`; o un build que estampa la versión con `git describe`.
+
+### Decisión
+
+1. **El directorio temporal es un clon superficial del commit HEAD**, con su `.git`: `git status
+   --porcelain` está vacío, `git archive HEAD` funciona y `git rev-parse HEAD` da el sha real del
+   commit, no uno sintético. En un monorepo el build corre en la carpeta del componente dentro del
+   clon (`code/api`), así que un pathspec relativo (`git archive HEAD -- .`) se comporta como en la
+   carpeta del proyecto. El clon lleva todo el repositorio en ese commit, no solo el componente: un
+   build que lee un archivo de fuera del componente (un `tsconfig` base) ahora lo encuentra.
+2. **El repositorio del proyecto solo se lee, con el git del equipo.** `Export-GitHeadPack` corre
+   `rev-parse`, `symbolic-ref`, `for-each-ref`, `rev-list --objects --no-walk` y `pack-objects
+   --stdout`, que no escriben objetos, refs, config ni el índice; con `--stdout`, `pack-objects`
+   tampoco deja temporales en `objects/pack` (así funciona aunque esa carpeta sea de solo lectura
+   o el temporal esté en otro sistema de archivos), y el pack se copia byte a byte desde la salida
+   estándar, sin pasar por texto. Escribe en el temporal del equipo dos archivos, que se borran al
+   terminar:
+   un pack con el commit HEAD, su árbol entero y los tags anotados que apuntan a HEAD (sin la
+   historia), y la lista de refs (HEAD, su rama o nada con HEAD separado, y esos tags).
+   `Build-NodeApiPackage.sh` arma el clon con el git de Linux: `git init`, `git index-pack`, las
+   refs, `.git/shallow` (los padres del commit quedan cortados, como en `git clone --depth 1`),
+   `core.autocrlf=false`, `core.eol=lf` y un `reset --hard`. El clon no tiene remoto: no puede
+   leer ni escribir el repositorio del proyecto. Antes, el script descarta las variables de git
+   heredadas (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, las de `git rev-parse
+   --local-env-vars` y la config de `git -c`): si Publish-NodeApi corre desde un hook, el git del
+   build no actúa sobre otro repositorio. Si un paso del clon falla, el script sale con el código
+   17 y una línea `ERROR:` que dice cuál (por ejemplo, un repositorio sha256 con un git anterior a
+   2.29 en WSL). En Windows, el script corre con `wsl.exe -e bash`, que pasa las rutas tal cual:
+   con `wsl.exe -- bash`, el shell de Linux expandía un `$` y se rompía con una comilla. Funciona igual desde un worktree (`.git` es un archivo) y con HEAD
+   separado. Las pruebas comparan, antes y después del build, la huella de todos los archivos de
+   la carpeta, `.git` incluido, `git count-objects -v`, `git for-each-ref`, `git status
+   --porcelain` y el `config`.
+3. **El sha corto es el del release.** Con pocos objetos git abrevia a menos caracteres: el clon
+   toma como `core.abbrev` el largo de `git rev-parse --short HEAD` en el proyecto, y un build que
+   registra el sha corto da el mismo que `v{version}+{sha}`.
+4. **build:false empaqueta lo que daba `git archive`.** El fuente sale del mismo `git archive`
+   que antes, corrido en la raíz del clon: con npm, el árbol del componente (`git archive
+   HEAD:code/api`: aplican sus `.gitattributes`, no los de más arriba, y `export-subst` no se
+   expande); con pnpm, el repositorio entero y de él la carpeta del componente (aplican todos los
+   `.gitattributes`). Un `eol=crlf` da CRLF, y el `.git` del clon no viaja. Se le suma lo que la
+   instalación dejó sin versionar en la carpeta del componente (`node_modules`, archivos
+   generados), como antes. Un archivo versionado que un script de instalación modifique viaja como
+   está en HEAD. build:true sigue empaquetando la carpeta del entrypoint,
+   `node_modules`, `package.json` y el ecosystem.
+5. **git es requisito del entorno de build** (en Windows, dentro de WSL; Ubuntu lo trae). Sin git,
+   el script falla antes de `npm ci` con un mensaje que dice qué instalar (código 16).
+
+**Por qué no otras formas de clonar.** `git clone --depth 1` de una ruta local ignora `--depth`
+(hace falta `file://` o `--no-local`). Con `git clone --no-local --depth 1 file://...` desde WSL, el
+git de Linux leería el repositorio por `/mnt/c`, y el `.git` de un worktree apunta a una ruta de
+Windows (`gitdir: C:/...`) que no resuelve; hacer ese clon con el git de Windows y pasarlo a WSL
+deja en el clon la config de Windows (`core.filemode=false`, `core.symlinks=false`,
+`core.ignorecase=true`). `git bundle create` de HEAD lleva toda la historia; uno hecho desde un clon superficial pide ese
+clon intermedio en el equipo, y el repositorio que sale de él no queda marcado como superficial
+(`git log` falla por el padre que falta). El pack de un solo commit evita todo eso: el git de Windows solo lee, y el
+repositorio del clon lo crea el git de Linux.
+
+### Límites
+
+- **Sin historia.** El clon tiene un solo commit: `git log` muestra ese, y `git describe`
+  encuentra solo los tags que apuntan a HEAD (sin ellos falla, salvo con `--always`, que da el
+  sha). `git rev-list --count HEAD` da 1. No hay remoto ni otras ramas.
+- **Con npm, el build ve el repositorio entero.** Antes veía solo el subárbol del componente;
+  ahora una configuración que se busca hacia arriba desde la carpeta del componente (un
+  `.npmrc`, un `tsconfig`, un `.babelrc` o un `package.json` de la raíz) aplica, y un
+  `workspaces` en el `package.json` de la raíz puede cambiar lo que hace `npm ci`.
+- **Un clon parcial o un checkout disperso del componente no se usan.** Sin un remoto del que
+  pedir los objetos que falten, un clon parcial falla en cuanto git necesita uno (un `git archive
+  HEAD` del repositorio entero); se transfiere el árbol entero del commit, sin la historia. El
+  checkout disperso ahorraría disco, pero dejaría fuera los archivos de otros componentes que un
+  build puede leer. En un monorepo grande eso es más que el subárbol que copiaba §1.
+- **Submódulos:** quedan como carpetas vacías, como con `git archive`.
+- **Git LFS:** los archivos quedan como punteros (`GIT_LFS_SKIP_SMUDGE=1`): los objetos de LFS no
+  están en el pack. Con `git archive`, en un equipo con git-lfs y los objetos descargados, llegaba
+  el contenido. Un build que necesite esos archivos tiene que bajarlos él.
+- `export-ignore` y `export-subst` ya no se aplican al directorio del build (es un checkout, como
+  la carpeta del proyecto); siguen aplicando al paquete de build:false (punto 4).
+
+### Pruebas
+
+`PublishNodeApiBuildTemp.Tests.ps1` (`Export-GitHeadPack`: el commit, las refs, lo que no está
+commiteado no viaja, el repositorio y un worktree con HEAD separado quedan idénticos, también con
+`objects/pack` de solo lectura y con la salida en otro sistema de archivos; y, con WSL o Linux, un
+build en `code/api` que corre `git status --porcelain`, `git archive HEAD -- .`, `git rev-parse` y
+`git describe`, sin dejar nada en el temporal del equipo, y build:false en un componente con
+espacios, una comilla y un `$` en la ruta y un archivo `eol=crlf`),
+`BuildNodeApiPackage.container.test.sh` (el script en un contenedor Linux: el mismo build,
+build:false en el componente con los finales de línea byte a byte, un worktree, el directorio
+temporal borrado también cuando el build falla, sin git, un `GIT_DIR` heredado y un paso del clon
+que falla) y `PublishNodeApiBuild.container.test.ps1` (el
+build de la API TypeScript también escribe `git rev-parse --short HEAD`, y el release lo lleva).

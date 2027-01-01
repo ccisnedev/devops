@@ -198,7 +198,7 @@ Describe "Test-CleanWorktree scoped to component (monorepo, REQ-7)" {
     }
 }
 
-Describe "Export-GitSubtreeTar (monorepo subdir packaging, REQ-8)" {
+Describe "Export-GitHeadPack (monorepo subdir packaging, REQ-8)" {
 
     BeforeAll {
         $script:xrepo = Join-Path ([IO.Path]::GetTempPath()) "xtar-$([guid]::NewGuid().ToString('N').Substring(0,8))"
@@ -216,30 +216,20 @@ Describe "Export-GitSubtreeTar (monorepo subdir packaging, REQ-8)" {
 
     AfterAll { Remove-Item -Recurse -Force -Path $script:xrepo -ErrorAction SilentlyContinue }
 
-    It "REQ-8: packages a NON-EMPTY subtree tar (regression: cwd-relative treeish -> empty tar)" {
-        $out = Join-Path ([IO.Path]::GetTempPath()) "sub-$([guid]::NewGuid().ToString('N').Substring(0,8)).tar"
+    It "REQ-8: from a component subdir, the build runs in that subdir of the clone (ComponentDir)" {
+        $base = Join-Path ([IO.Path]::GetTempPath()) "sub-$([guid]::NewGuid().ToString('N').Substring(0,8))"
         try {
-            Export-GitSubtreeTar -Path $script:xapi -OutTar $out
-            Test-Path $out | Should -BeTrue
-            # el bug (treeish relativo al cwd en un subdir) producia un tar VACIO -> 0 entradas.
-            # (No sirve chequear tamaño: tar rellena al blocking factor de 10240 bytes, asi que
-            #  un tar vacio y uno con archivos chicos pesan igual.)
-            Push-Location (Split-Path $out -Parent)
-            try { $entries = @(& tar -tf (Split-Path $out -Leaf)) } finally { Pop-Location }
-            $entries.Count | Should -BeGreaterThan 0
-        } finally { Remove-Item -Force $out -ErrorAction SilentlyContinue }
+            $r = Export-GitHeadPack -Path $script:xapi -OutPack "$base.pack" -OutRefs "$base.refs"
+            $r.ComponentDir | Should -Be 'code/api'
+            (Get-Item "$base.pack").Length | Should -BeGreaterThan 0
+        } finally { Remove-Item -Force "$base.pack", "$base.refs" -ErrorAction SilentlyContinue }
     }
 
-    It "REQ-8: places component files at the ROOT of the tar (excludes repo-root files)" {
-        $out = Join-Path ([IO.Path]::GetTempPath()) "sub-$([guid]::NewGuid().ToString('N').Substring(0,8)).tar"
+    It "REQ-8: from the repo root, ComponentDir is '.'" {
+        $base = Join-Path ([IO.Path]::GetTempPath()) "sub-$([guid]::NewGuid().ToString('N').Substring(0,8))"
         try {
-            Export-GitSubtreeTar -Path $script:xapi -OutTar $out
-            # Push-Location + nombre relativo: evita que 'tar' interprete 'C:' como host remoto.
-            Push-Location (Split-Path $out -Parent)
-            try { $entries = & tar -tf (Split-Path $out -Leaf) } finally { Pop-Location }
-            $entries | Should -Contain 'server.js'
-            $entries | Should -Not -Contain 'README.md'
-        } finally { Remove-Item -Force $out -ErrorAction SilentlyContinue }
+            (Export-GitHeadPack -Path $script:xrepo -OutPack "$base.pack" -OutRefs "$base.refs").ComponentDir | Should -Be '.'
+        } finally { Remove-Item -Force "$base.pack", "$base.refs" -ErrorAction SilentlyContinue }
     }
 }
 

@@ -634,7 +634,7 @@ function Resolve-NodeRuntime {
 
     # sharedPaths (ADR 0003): archivos/directorios que la app necesita en runtime pero
     # que NO estan versionados en git (secretos, claves, certs) y por tanto NO viajan en
-    # el tarball (git archive HEAD). Se stagean una vez en $REMOTE_ROOT/$NAME/shared/<path>
+    # el tarball (armado desde un clon de HEAD). Se stagean una vez en $REMOTE_ROOT/$NAME/shared/<path>
     # y el instalador los symlinkea dentro de cada release. Se normalizan como el entrypoint.
     $sharedPaths = @()
     if ($runtime -and $runtime.sharedPaths) {
@@ -1135,7 +1135,7 @@ function Get-ReleaseId {
 Indica si el arbol de trabajo de git esta limpio (ADR 0003).
 
 .DESCRIPTION
-En modo build:false el tarball se arma desde HEAD (git archive), asi que un arbol
+En modo build:false el tarball se arma desde HEAD (un clon del commit), asi que un arbol
 sucio desplegaria algo distinto de lo que se ve. Este guard permite que -Apply exija
 un arbol limpio (salvo -AllowDirty). Retorna $true si no hay cambios pendientes.
 
@@ -1177,8 +1177,8 @@ commitear daria un release cuyo sha no describe lo desplegado.
 -Lenient (para -Plan) no falla: marca el release como -dirty y sigue, porque un plan existe para
 mostrar lo que pasaria, no para negarse (ADR 0009).
 
--FromHead es el criterio de Publish-NodeApi (ADR 0031), que compila y empaqueta HEAD con git
-archive y no el working dir: sin repositorio git falla (no hay commit del cual compilar; con
+-FromHead es el criterio de Publish-NodeApi (ADR 0031), que compila y empaqueta HEAD en un clon
+del commit y no el working dir: sin repositorio git falla (no hay commit del cual compilar; con
 -Lenient devuelve InGitRepo = $false para que el plan lo muestre como bloqueante), y los mensajes
 dicen que los cambios sin commitear no van en el release.
 
@@ -1210,7 +1210,7 @@ function Resolve-ReleaseIdentity {
     $sha = "$(& git -C $ProjectRoot rev-parse --short HEAD 2>$null)".Trim()
     if ($LASTEXITCODE -ne 0 -or -not $sha) {
         if ($FromHead -and -not $Lenient) {
-            throw "$Artifact se compila y se empaqueta desde HEAD (git archive): hace falta un repositorio git con al menos un commit, y no se detectó uno en $ProjectRoot."
+            throw "$Artifact se compila y se empaqueta desde HEAD (un clon del commit): hace falta un repositorio git con al menos un commit, y no se detectó uno en $ProjectRoot."
         }
         return [pscustomobject]@{
             ReleaseId = "v$baseVersion"
@@ -1226,7 +1226,7 @@ function Resolve-ReleaseIdentity {
     if ($dirty) {
         if (-not $AllowDirty -and -not $Lenient) {
             if ($FromHead) {
-                throw "El árbol de trabajo tiene cambios sin commitear en $ProjectRoot. $Artifact se arma desde HEAD ($commit, git archive), así que esos cambios no irían en el release. Commitee los cambios, o use -AllowDirty para desplegar HEAD sin ellos (el release se marca -dirty)."
+                throw "El árbol de trabajo tiene cambios sin commitear en $ProjectRoot. $Artifact se arma desde HEAD ($commit, en un clon del commit), así que esos cambios no irían en el release. Commitee los cambios, o use -AllowDirty para desplegar HEAD sin ellos (el release se marca -dirty)."
             }
             throw "El árbol de trabajo tiene cambios sin commitear. $Artifact se arma con lo que hay en disco y el release se identifica por el commit; commitee los cambios o use -AllowDirty."
         }
@@ -1251,46 +1251,174 @@ function Resolve-ReleaseIdentity {
 
 <#
 .SYNOPSIS
-Empaqueta como tar el subarbol versionado (HEAD) del directorio indicado, con sus
-archivos en la RAIZ del tar. Agnostico a la profundidad del subdir en el repo.
+Escribe en OutPack el pack de los objetos indicados, con git pack-objects --stdout, sin archivos
+temporales y sin pasar los bytes por texto.
 
 .DESCRIPTION
-En build:false el tarball se arma con 'git archive' desde HEAD. En un monorepo el
-componente vive en un subdir (p. ej. code/api), asi que hay que archivar ese
-SUBARBOL con sus archivos en la raiz del tar.
+La lista de objetos va por la entrada estándar y el pack sale por la salida estándar, copiado
+byte a byte con System.Diagnostics.Process: en PowerShell 5.1, redirigir la salida de un
+programa a un archivo la pasa por texto. En .NET Framework, la entrada estándar de Process usa
+la codificación de la consola, y con UTF-8 antepone un BOM que git toma como parte del primer
+objeto: mientras corre, la codificación de entrada de la consola es UTF-8 sin BOM.
 
-Clave: 'git archive' se corre desde el TOPLEVEL del repo. Si se corriera con -C en
-el subdir, git resuelve 'HEAD:<prefix>' relativo al cwd (=> <prefix>/<prefix>,
-arbol inexistente => tar VACIO => el entrypoint "no aparece"). Con --show-prefix
-(ruta raiz->cwd) y --show-toplevel (raiz del repo), el empaquetado funciona igual
-sin importar cuantas carpetas arriba este el .git.
-
-.PARAMETER Path
-Directorio del componente a empaquetar (desde donde se corre Publish-NodeApi).
-
-.PARAMETER OutTar
-Ruta del archivo .tar de salida.
-
-.EXAMPLE
-Export-GitSubtreeTar -Path (Get-Location) -OutTar $srcTar
+Si git falla, borra OutPack y lanza un error con el mensaje de git.
 #>
-function Export-GitSubtreeTar {
+function Write-GitPackToFile {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$Path,
-        [Parameter(Mandatory = $true)][string]$OutTar
+        [Parameter(Mandatory = $true)][string[]]$Objects,
+        [Parameter(Mandatory = $true)][string]$OutPack,
+        [string]$Commit = 'HEAD'
     )
 
-    $prefix   = "$(& git -C $Path rev-parse --show-prefix   2>$null)".Trim()
-    $toplevel = "$(& git -C $Path rev-parse --show-toplevel 2>$null)".Trim()
-    if (-not $toplevel) { $toplevel = $Path }
-    $treeish  = if ($prefix) { "HEAD:$($prefix.TrimEnd('/'))" } else { 'HEAD' }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $psi.Arguments = 'pack-objects -q --stdout'
+    $psi.WorkingDirectory = (Resolve-Path -LiteralPath $Path).ProviderPath
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $noBom = New-Object System.Text.UTF8Encoding $false
+    $restore = $null
+    if ($psi.PSObject.Properties['StandardInputEncoding']) {
+        $psi.StandardInputEncoding = $noBom
+    } else {
+        try {
+            if ([Console]::InputEncoding.GetPreamble().Length -gt 0) {
+                $restore = [Console]::InputEncoding
+                [Console]::InputEncoding = $noBom
+            }
+        } catch { $restore = $null }
+    }
 
-    # Sin conversión de fines de línea: con core.autocrlf=true (el valor habitual en Windows) git
-    # archive emite CRLF, y un .sh que corre el build en Linux falla. El tar lleva lo versionado.
-    & git -C $toplevel -c core.autocrlf=false -c core.eol=lf archive --format=tar -o $OutTar $treeish
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $OutTar)) {
-        throw "git archive fallo (treeish=$treeish, toplevel=$toplevel)."
+    $code = -1
+    $stderr = ''
+    $out = [System.IO.File]::Create($OutPack)
+    $p = $null
+    try {
+        try { $p = [System.Diagnostics.Process]::Start($psi) }
+        finally { if ($restore) { try { [Console]::InputEncoding = $restore } catch { } } }
+        $copy = $p.StandardOutput.BaseStream.CopyToAsync($out)
+        $err = $p.StandardError.ReadToEndAsync()
+        $bytes = [System.Text.Encoding]::ASCII.GetBytes((($Objects -join "`n") + "`n"))
+        try {
+            $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+            $p.StandardInput.BaseStream.Flush()
+        } catch { }
+        try { $p.StandardInput.Close() } catch { }
+        $copy.Wait()
+        $p.WaitForExit()
+        $code = $p.ExitCode
+        $stderr = "$($err.Result)".Trim()
+    } catch {
+        $out.Dispose()
+        Remove-Item -LiteralPath $OutPack -Force -ErrorAction SilentlyContinue
+        throw
+    } finally {
+        $out.Dispose()
+        if ($p) { $p.Dispose() }
+    }
+    if ($code -ne 0 -or (Get-Item -LiteralPath $OutPack).Length -eq 0) {
+        Remove-Item -LiteralPath $OutPack -Force -ErrorAction SilentlyContinue
+        throw "git pack-objects falló al empaquetar HEAD ($Commit) de ${Path} (código $code): $stderr"
+    }
+}
+
+<#
+.SYNOPSIS
+Lo necesario para armar en Linux un clon superficial del commit HEAD, leyendo el repositorio
+sin escribir en él (ADR 0031, issue #221).
+
+.DESCRIPTION
+Escribe dos archivos fuera del repositorio:
+
+  - OutPack: un pack de git con el commit HEAD y su árbol entero (todo el repositorio en ese
+    commit, no solo el componente), sin la historia, y los tags anotados que apuntan a HEAD.
+  - OutRefs: las refs, una por línea, '<sha> <ref>': primero '<sha> HEAD'; después la rama de
+    HEAD ('<sha> refs/heads/<rama>'; ninguna con HEAD separado) y los tags que apuntan a HEAD.
+
+Build-NodeApiPackage.sh arma con ellos, con el git de Linux, un repositorio superficial en el
+directorio temporal y hace el checkout ahí. Así el build tiene un .git de verdad: git status
+--porcelain limpio, git archive HEAD y git rev-parse HEAD con el sha real.
+
+Solo se leen objetos y refs (rev-parse, symbolic-ref, for-each-ref, rev-list, pack-objects): no
+se escriben objetos, refs, config ni el índice del repositorio, no se hace checkout ni se corre
+git status. Funciona igual desde un worktree (.git es un archivo) y con HEAD separado. El pack
+lleva los blobs tal como están en el commit: los fines de línea los resuelve el checkout en
+Linux, con core.autocrlf=false y el .gitattributes del repositorio.
+
+En un monorepo el componente vive en un subdir (p. ej. code/api): ComponentDir es esa ruta
+relativa a la raíz del repositorio ('.' si el componente es la raíz), y el build corre en esa
+carpeta del clon, así que un pathspec relativo (git archive HEAD -- .) funciona como en la
+carpeta del proyecto.
+
+Devuelve Commit (sha completo de HEAD), ComponentDir, Branch (refs/heads/<rama>, o vacío con
+HEAD separado), Abbrev (el largo de git rev-parse --short HEAD en el repositorio), Pack y Refs.
+Abbrev va al core.abbrev del clon: con pocos objetos, git acortaría el sha a menos caracteres que
+en el proyecto, y un build que registra el sha corto no daría el mismo que el release.
+
+.PARAMETER Path
+Directorio del componente (desde donde se corre Publish-NodeApi).
+
+.PARAMETER OutPack
+Ruta del pack de salida.
+
+.PARAMETER OutRefs
+Ruta del archivo de refs de salida.
+
+.EXAMPLE
+$src = Export-GitHeadPack -Path (Get-Location) -OutPack $srcPack -OutRefs $srcRefs
+#>
+function Export-GitHeadPack {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$OutPack,
+        [Parameter(Mandatory = $true)][string]$OutRefs
+    )
+
+    $commit = "$(& git -C $Path rev-parse --verify -q 'HEAD^{commit}' 2>$null)".Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $commit) {
+        throw "No se pudo leer HEAD en ${Path}: el artefacto se arma desde un clon del commit HEAD, y hace falta un repositorio git con al menos un commit."
+    }
+    $prefix = "$(& git -C $Path rev-parse --show-prefix 2>$null)".Trim().TrimEnd('/')
+    $abbrev = "$(& git -C $Path rev-parse --short HEAD 2>$null)".Trim().Length
+    $branch = "$(& git -C $Path symbolic-ref -q HEAD 2>$null)".Trim()
+    $tags = @(& git -C $Path for-each-ref --points-at $commit --format='%(objectname) %(refname)' refs/tags 2>$null |
+        Where-Object { $_ })
+
+    # Las refs, con LF y sin BOM: las lee bash.
+    $refs = @("$commit HEAD")
+    if ($branch) { $refs += "$commit $branch" }
+    $refs += $tags
+    [System.IO.File]::WriteAllText($OutRefs, (($refs -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding $false))
+
+    # Los objetos del commit (sin recorrer sus padres) y de los tags que apuntan a él.
+    $wants = @($commit) + @($tags | ForEach-Object { ($_ -split ' ', 2)[0] })
+    $objects = @(& git -C $Path rev-list --objects --no-object-names --no-walk @wants)
+    if ($LASTEXITCODE -ne 0 -or $objects.Count -eq 0) {
+        throw "git rev-list falló al listar los objetos de HEAD ($commit) en $Path."
+    }
+
+    # pack-objects --stdout: el pack sale por la salida estándar y se copia byte a byte a OutPack.
+    # Con un nombre de base, pack-objects escribe sus temporales (tmp_pack_*, tmp_idx_*) en
+    # objects/pack del repositorio y después los mueve: falla si esa carpeta es de solo lectura o
+    # si OutPack está en otro sistema de archivos, y deja basura en el .git si se corta. Además
+    # deja .idx y .rev de solo lectura junto a OutPack. Con --stdout no hay archivos temporales.
+    # Process y no '>': en PowerShell 5.1 la salida de un programa redirigida a un archivo pasa por
+    # texto y el pack se corrompe.
+    Write-GitPackToFile -Path $Path -Objects $objects -OutPack $OutPack -Commit $commit
+
+    return [pscustomobject]@{
+        Commit       = $commit
+        ComponentDir = if ($prefix) { $prefix } else { '.' }
+        Branch       = $branch
+        Abbrev       = $abbrev
+        Pack         = $OutPack
+        Refs         = $OutRefs
     }
 }
 
